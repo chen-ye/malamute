@@ -285,7 +285,7 @@ class SkiCueScheduler(
                     routeUuid = routeUuid,
                     stepUuid = current.stepId,
                     type = CueType.LIFT_BOARDING,
-                    spokenText = "On $liftDisplay.",
+                    spokenText = "Riding on $liftDisplay.",
                     garminTitle = null,
                     garminBody = null,
                     distanceMeters = distanceToNextManeuverM,

@@ -2,6 +2,7 @@ package com.malamute.ski
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.malamute.ski.graph.DifficultyTier
 import com.malamute.ski.graph.EdgeKind
 import com.malamute.ski.graph.GeoPoint
 import com.malamute.ski.graph.GraphEdge
@@ -14,19 +15,25 @@ import com.malamute.ski.graph.SkiPoi
 import com.malamute.ski.map.MALAMUTE_TILE_USER_AGENT
 import com.malamute.ski.map.MapCameraMode
 import com.malamute.ski.map.MapLightingMode
+import com.malamute.ski.map.buildActiveRouteFeatures
 import com.malamute.ski.map.buildMapLibreOkHttpClient
 import com.malamute.ski.map.computeEffectiveCameraPadding
+import com.malamute.ski.map.computeRouteFocusKey
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.map.resolveEffectiveMinZoom
 import com.malamute.ski.pack.GradingSystem
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.pack.PackManifest
 import com.malamute.ski.pack.PackStats
+import com.malamute.ski.routing.BranchSide
+import com.malamute.ski.routing.DivergingBranch
 import com.malamute.ski.routing.GeoMath
 import com.malamute.ski.routing.RouteStepBuilder
+import com.malamute.ski.routing.RouteTradeOff
 import com.malamute.ski.routing.SkiManeuver
 import com.malamute.ski.routing.SkiManeuverModifier
 import com.malamute.ski.routing.SkiManeuverType
+import com.malamute.ski.routing.SkiRoute
 import com.malamute.ski.routing.SkiRouteStep
 import com.malamute.ski.routing.StepKind
 import com.malamute.ski.settings.MalamutePreferencesStore
@@ -590,25 +597,31 @@ class BaseDownAndPolishUnitTest {
         assertEquals(RoutePreviewMode.STEP_PREVIEW, defaults.routePreviewMode)
         assertEquals(1.0, defaults.defaultSimSpeed, 1e-6)
         assertTrue(defaults.worldBasemapEnabled)
+        assertTrue(defaults.showDifficultyOnRoute)
+        assertTrue(defaults.dimOffRouteTrails)
         assertEquals(
             "https://github.com/chen-ye/malamute/releases/download/packs/manifest.json",
             defaults.manifestUrl
         )
 
-        // Persist HIGH_FIDELITY_SIM + 3.0x speed + worldBasemapEnabled = false
+        // Persist HIGH_FIDELITY_SIM + 3.0x speed + worldBasemapEnabled = false + Wave 13B toggles = false
         store.save(
             defaults.copy(
                 routePreviewMode = RoutePreviewMode.HIGH_FIDELITY_SIM,
                 defaultSimSpeed = 3.0,
-                worldBasemapEnabled = false
+                worldBasemapEnabled = false,
+                showDifficultyOnRoute = false,
+                dimOffRouteTrails = false
             )
         )
         val reloaded3x = store.load()
         assertEquals(RoutePreviewMode.HIGH_FIDELITY_SIM, reloaded3x.routePreviewMode)
         assertEquals(3.0, reloaded3x.defaultSimSpeed, 1e-6)
         assertFalse(reloaded3x.worldBasemapEnabled)
+        assertFalse(reloaded3x.showDifficultyOnRoute)
+        assertFalse(reloaded3x.dimOffRouteTrails)
 
-        // Persist 5.0x speed + worldBasemapEnabled = true and verify preset normalization (1.0 / 3.0 / 5.0)
+        // Persist 5.0x speed + worldBasemapEnabled/showDifficultyOnRoute/dimOffRouteTrails = true
         assertEquals(1.0, MalamuteSettings.normalizeSimSpeed(0.2), 1e-6)
         assertEquals(1.0, MalamuteSettings.normalizeSimSpeed(1.9), 1e-6)
         assertEquals(3.0, MalamuteSettings.normalizeSimSpeed(2.6), 1e-6)
@@ -616,20 +629,178 @@ class BaseDownAndPolishUnitTest {
         assertEquals(5.0, MalamuteSettings.normalizeSimSpeed(4.1), 1e-6)
         assertEquals(5.0, MalamuteSettings.normalizeSimSpeed(10.0), 1e-6)
 
-        store.save(reloaded3x.copy(defaultSimSpeed = 4.6, worldBasemapEnabled = true))
+        store.save(
+            reloaded3x.copy(
+                defaultSimSpeed = 4.6,
+                worldBasemapEnabled = true,
+                showDifficultyOnRoute = true,
+                dimOffRouteTrails = true
+            )
+        )
         val reloaded5x = store.load()
         assertEquals(5.0, reloaded5x.defaultSimSpeed, 1e-6)
         assertTrue(reloaded5x.worldBasemapEnabled)
+        assertTrue(reloaded5x.showDifficultyOnRoute)
+        assertTrue(reloaded5x.dimOffRouteTrails)
 
         // Corrupted/legacy unnormalized stored values normalize safely on load()
         rawPrefs.edit()
             .putString("route_preview_mode", "UNKNOWN_MODE")
             .putFloat("default_sim_speed", 2.7f)
+            .remove("show_difficulty_on_route")
+            .remove("dim_off_route_trails")
             .commit()
         val recovered = store.load()
         assertEquals(RoutePreviewMode.STEP_PREVIEW, recovered.routePreviewMode)
         assertEquals(3.0, recovered.defaultSimSpeed, 1e-6)
         assertTrue(recovered.worldBasemapEnabled)
+        assertTrue(recovered.showDifficultyOnRoute)
+        assertTrue(recovered.dimOffRouteTrails)
+    }
+
+    @Test
+    fun routeFocusKeyAndActiveRouteFeaturesEnforceL1R3AndQ3Contracts() {
+        fun makeStep(
+            id: String,
+            kind: StepKind,
+            entityIds: List<String>,
+            name: String,
+            diff: RawDifficulty,
+            pisteRef: String = "",
+            branches: List<DivergingBranch> = emptyList(),
+            latOffset: Double = 0.0
+        ): SkiRouteStep = SkiRouteStep(
+            stepId = id,
+            kind = kind,
+            logicalEntityIds = entityIds,
+            primaryEntityId = entityIds.firstOrNull().orEmpty(),
+            name = name,
+            pisteRef = pisteRef,
+            difficulty = diff,
+            distanceMeters = 200.0,
+            durationSeconds = 30.0,
+            eleDeltaMeters = if (kind == StepKind.LIFT) 120.0 else -50.0,
+            geometry = listOf(GeoPoint(37.64 + latOffset, -119.03), GeoPoint(37.64 + latOffset + 0.002, -119.03)),
+            annotationsPerVertex = listOf(id, id),
+            maneuver = SkiManeuver(
+                type = SkiManeuverType.TURN,
+                modifier = SkiManeuverModifier.SLIGHT_RIGHT,
+                turnAngleDeg = 15.0,
+                bearingBeforeDeg = 0.0,
+                bearingAfterDeg = 15.0,
+                nextTitle = null,
+                nextDifficulty = null,
+                nextIsLift = false,
+                divergingBranches = branches
+            )
+        )
+
+        val steps = listOf(
+            makeStep(
+                "s0", StepKind.RUN, listOf("piste:1", "snap:1"), "Broadway", RawDifficulty.BLUE,
+                branches = listOf(
+                    DivergingBranch("Fork 0", difficulty = RawDifficulty.BLUE, isLift = false, side = BranchSide.LEFT, logicalEntityId = "piste:fork0"),
+                    DivergingBranch("Walk Spur", difficulty = RawDifficulty.WALK, isLift = false, side = BranchSide.RIGHT, logicalEntityId = "walk:ignored"),
+                    DivergingBranch("Dup Active", difficulty = RawDifficulty.BLUE, isLift = false, side = BranchSide.AHEAD, logicalEntityId = "piste:2")
+                ),
+                latOffset = 0.000
+            ),
+            makeStep(
+                "s1", StepKind.RUN, listOf("piste:1"), "Broadway", RawDifficulty.BLUE,
+                branches = listOf(
+                    DivergingBranch("Fork 1", difficulty = RawDifficulty.BLACK, isLift = false, side = BranchSide.RIGHT, logicalEntityId = "piste:fork1")
+                ),
+                latOffset = 0.002
+            ),
+            makeStep(
+                "s2", StepKind.LIFT, listOf("lift:10"), "Panorama Express", RawDifficulty.LIFT,
+                latOffset = 0.004
+            ),
+            makeStep(
+                "s3", StepKind.RUN, listOf("piste:2"), "Cornice Bowl", RawDifficulty.DOUBLE_BLACK,
+                branches = listOf(
+                    DivergingBranch("Distant Fork 3", difficulty = RawDifficulty.BLACK, isLift = false, side = BranchSide.LEFT, logicalEntityId = "piste:fork3")
+                ),
+                latOffset = 0.006
+            ),
+            makeStep(
+                "s4", StepKind.ARRIVE, emptyList(), "Base", RawDifficulty.WALK,
+                latOffset = 0.008
+            )
+        )
+        val primaryRoute = SkiRoute(
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Base",
+            steps = steps,
+            geometry = steps.flatMap { it.geometry },
+            canonicalEntitySignature = listOf("piste:1", "lift:10", "piste:2"),
+            totalDurationSeconds = 90.0,
+            totalDistanceMeters = 800.0,
+            verticalDropMeters = 100.0,
+            liftCount = 1,
+            maxDifficulty = DifficultyTier.DOUBLE_BLACK,
+            rawMaxDifficulty = RawDifficulty.DOUBLE_BLACK,
+            legRibbons = emptyList(),
+            edgeIdsUsed = listOf(1L, 2L, 3L)
+        )
+        val altRoute = primaryRoute.copy(
+            tradeOff = RouteTradeOff.EASIER,
+            steps = listOf(
+                makeStep("a0", StepKind.RUN, listOf("piste:alt", "piste:1", "plaza:x"), "Easy Way", RawDifficulty.GREEN),
+                makeStep("a1", StepKind.ARRIVE, emptyList(), "Base", RawDifficulty.WALK)
+            )
+        )
+
+        // 1. RouteFocusKey in Nav scopes forkEntityIds to current..current+2, strips synthetic IDs, deduplicates
+        val navKey = computeRouteFocusKey(
+            styleGeneration = 3,
+            lightingMode = MapLightingMode.AERIAL,
+            gradingSystem = GradingSystem.NA,
+            showDifficultyOnRoute = true,
+            dimOffRouteTrails = true,
+            isRoutePreview = false,
+            candidateRoutes = listOf(primaryRoute),
+            selectedRouteIndex = 0,
+            activeStepIndex = 0
+        )
+        assertEquals(setOf("piste:1", "lift:10", "piste:2"), navKey.activeEntityIds)
+        assertEquals(setOf("piste:fork0", "piste:fork1"), navKey.forkEntityIds)
+        assertFalse("Step 3 fork beyond current+2 must be excluded", "piste:fork3" in navKey.forkEntityIds)
+        assertFalse("Synthetic walk:* must be stripped", "walk:ignored" in navKey.forkEntityIds)
+        assertFalse("Active entity must not duplicate into forkEntityIds", "piste:2" in navKey.forkEntityIds)
+        assertTrue(navKey.altEntityIds.isEmpty())
+
+        // 2. RouteFocusKey in RoutePreview clears forkEntityIds and isolates altEntityIds
+        val previewKey = computeRouteFocusKey(
+            styleGeneration = 3,
+            lightingMode = MapLightingMode.DAYLIGHT,
+            gradingSystem = GradingSystem.NA,
+            showDifficultyOnRoute = true,
+            dimOffRouteTrails = true,
+            isRoutePreview = true,
+            candidateRoutes = listOf(primaryRoute, altRoute),
+            selectedRouteIndex = 0,
+            activeStepIndex = 0
+        )
+        assertTrue(previewKey.forkEntityIds.isEmpty())
+        assertEquals(setOf("piste:alt"), previewKey.altEntityIds)
+
+        // 3. Rich active-route features emit spine, segment, and coalesced route_label_line with step_priority
+        val feats = buildActiveRouteFeatures(primaryRoute, GradingSystem.NA, activeStepIndex = 2)
+        val spines = feats.filter { it.getStringProperty("feature_role") == "spine" }
+        val segments = feats.filter { it.getStringProperty("feature_role") == "segment" }
+        val labels = feats.filter { it.getStringProperty("feature_role") == "route_label_line" }
+
+        assertEquals(listOf("ski", "lift", "ski"), spines.map { it.getStringProperty("leg_kind") })
+        assertEquals(listOf("blue", "lift", "double_black"), segments.map { it.getStringProperty("difficulty") })
+        assertEquals(3, labels.size) // Two Broadway steps coalesced into 1 label line
+        assertEquals("Broadway", labels[0].getStringProperty("label"))
+        assertEquals("PANORAMA EXPRESS", labels[1].getStringProperty("label"))
+        assertEquals("Cornice Bowl", labels[2].getStringProperty("label"))
+        // Step 2 (current) priority 0.0 < Step 3 (upcoming) priority 1.0 < passed Step 0/1 priority >= 100.0
+        assertEquals(0.0, labels[1].getNumberProperty("step_priority").toDouble(), 1e-6)
+        assertEquals(1.0, labels[2].getNumberProperty("step_priority").toDouble(), 1e-6)
+        assertTrue(labels[0].getNumberProperty("step_priority").toDouble() >= 100.0)
     }
 
     @Test
@@ -701,5 +872,63 @@ class BaseDownAndPolishUnitTest {
             assertEquals("background", bgLayer["type"]!!.jsonPrimitive.content)
             assertEquals(expectedBg, bgLayer["paint"]!!.jsonObject["background-color"]!!.jsonPrimitive.content)
         }
+    }
+
+    @Test
+    fun visualPuckUsesUnsnappedRawGpsAndIsFlatOrCatwalkTrustsSqliteFlag() {
+        val rawTrip = uniffi.ferrostar.UserLocation(
+            coordinates = uniffi.ferrostar.GeographicCoordinate(37.6410, -119.0310),
+            horizontalAccuracy = 6.0,
+            courseOverGround = uniffi.ferrostar.CourseOverGround(123u, 5u),
+            timestamp = java.time.Instant.now(),
+            speed = null
+        )
+        val snappedTrip = uniffi.ferrostar.UserLocation(
+            coordinates = uniffi.ferrostar.GeographicCoordinate(37.6400, -119.0300),
+            horizontalAccuracy = 5.0,
+            courseOverGround = uniffi.ferrostar.CourseOverGround(245u, 5u),
+            timestamp = java.time.Instant.now(),
+            speed = null
+        )
+        val androidRaw = android.location.Location("gps").apply {
+            latitude = 37.6420
+            longitude = -119.0320
+            bearing = 88.0f
+        }
+
+        // 1. Raw trip location & bearing win over snapped trip location
+        val (pt1, brg1) = com.malamute.ski.nav.resolveVisualUserLocationAndBearing(rawTrip, snappedTrip, androidRaw)
+        assertEquals(37.6410, pt1.lat, 1e-6)
+        assertEquals(-119.0310, pt1.lon, 1e-6)
+        assertEquals(123.0, brg1!!, 1e-6)
+
+        // 2. When raw trip has no bearing, falls back to latestRawAndroidLocation before snapped bearing
+        val rawNoBearing = rawTrip.copy(courseOverGround = null)
+        val (pt2, brg2) = com.malamute.ski.nav.resolveVisualUserLocationAndBearing(rawNoBearing, snappedTrip, androidRaw)
+        assertEquals(37.6410, pt2.lat, 1e-6)
+        assertEquals(88.0, brg2!!, 1e-6)
+
+        // 3. When neither raw source has bearing, falls back to snapped bearing while keeping raw GeoPoint
+        val (pt3, brg3) = com.malamute.ski.nav.resolveVisualUserLocationAndBearing(rawNoBearing, snappedTrip, null)
+        assertEquals(37.6410, pt3.lat, 1e-6)
+        assertEquals(245.0, brg3!!, 1e-6)
+
+        // 4. Null raw trip falls back to latestRawAndroidLocation
+        val (pt4, brg4) = com.malamute.ski.nav.resolveVisualUserLocationAndBearing(null, snappedTrip, androidRaw)
+        assertEquals(37.6420, pt4.lat, 1e-6)
+        assertEquals(-119.0320, pt4.lon, 1e-6)
+        assertEquals(88.0, brg4!!, 1e-6)
+
+        // 5. GraphEdge.isFlatOrCatwalk trusts SQLite isCatwalk without re-flagging 20-50m flat lips
+        val flatLipEdge = GraphEdge(
+            edgeId = 1L, fromNode = 1L, toNode = 2L, fromIndex = 0, toIndex = 1,
+            logicalEntityId = "piste:lip", edgeKind = EdgeKind.RUN, name = "Steep Run",
+            pisteRef = "", difficulty = RawDifficulty.BLACK, baseDurationS = 4.0,
+            lengthM = 35.0, eleDeltaM = -0.35, avgGrade = -0.01,
+            isCatwalk = false, isSurfaceLift = false, allowDownload = false,
+            coords = listOf(GeoPoint(37.64, -119.03), GeoPoint(37.6403, -119.03))
+        )
+        assertFalse(flatLipEdge.isFlatOrCatwalk)
+        assertTrue(flatLipEdge.copy(isCatwalk = true).isFlatOrCatwalk)
     }
 }

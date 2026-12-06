@@ -204,12 +204,17 @@ private const val LAYER_CLOSED_BADGE = "closed-edges-badge"
 private const val LAYER_AVOIDED_BACKING = "avoided-edges-backing"
 private const val LAYER_AVOIDED_HATCH = "avoided-edges-hatch"
 private const val LAYER_AVOIDED_BADGE = "avoided-edges-badge"
+private const val LAYER_ALT_ROUTES_CASING = "alt-routes-casing"
 private const val LAYER_ALT_ROUTES = "alt-routes-line"
+private const val LAYER_ACTIVE_WASH = "active-route-wash"
+private const val LAYER_ACTIVE_COLLAR = "active-route-collar"
 private const val LAYER_ACTIVE_CASING = "active-route-casing"
 private const val LAYER_ACTIVE_CORE = "active-route-core"
+private const val LAYER_ACTIVE_DOUBLE_BLACK_DASH = "active-route-double-black-dash"
 private const val LAYER_ACTIVE_LIFT_CASING = "active-route-lift-casing"
 private const val LAYER_ACTIVE_LIFT_CORE = "active-route-lift-core"
 private const val LAYER_ACTIVE_CHEVRONS = "active-route-chevrons"
+private const val LAYER_ACTIVE_LABELS = "active-route-labels"
 private const val LAYER_ORIGIN_PUCK_DIR = "route-origin-dir-layer"
 private const val LAYER_ROUTE_PINS = "route-pins-layer"
 
@@ -315,6 +320,123 @@ internal fun computeEffectiveCameraPadding(
     )
 }
 
+internal data class RouteFocusKey(
+    val styleGeneration: Int,
+    val lightingMode: MapLightingMode,
+    val gradingSystem: GradingSystem,
+    val showDifficultyOnRoute: Boolean,
+    val dimOffRouteTrails: Boolean,
+    val isRoutePreview: Boolean,
+    val activeEntityIds: Set<String>,
+    val forkEntityIds: Set<String>,
+    val altEntityIds: Set<String>
+)
+
+private data class OverlayGeoJsonKey(
+    val styleGeneration: Int,
+    val graph: SkiGraph?,
+    val overlay: GraphOverlay,
+    val candidateRoutes: List<SkiRoute>,
+    val selectedRouteIndex: Int,
+    val activeStepIndex: Int?,
+    val gradingSystem: GradingSystem
+)
+
+internal fun isSyntheticFocusEntityId(entityId: String): Boolean =
+    entityId.isBlank() ||
+        entityId == "arrive" ||
+        entityId.startsWith("snap:") ||
+        entityId.startsWith("walk:") ||
+        entityId.startsWith("footway:") ||
+        entityId.startsWith("plaza:") ||
+        entityId.startsWith("poi_walk:")
+
+internal fun extractRealEntityIds(routes: List<SkiRoute>): Set<String> {
+    val out = LinkedHashSet<String>()
+    for (route in routes) {
+        for (step in route.steps) {
+            if (step.kind == StepKind.ARRIVE || step.kind == StepKind.WALK) continue
+            for (eid in step.logicalEntityIds) {
+                if (!isSyntheticFocusEntityId(eid)) {
+                    out.add(eid)
+                }
+            }
+            if (!isSyntheticFocusEntityId(step.primaryEntityId)) {
+                out.add(step.primaryEntityId)
+            }
+        }
+    }
+    return out
+}
+
+internal fun extractForkEntityIds(
+    route: SkiRoute?,
+    activeStepIndex: Int?,
+    activeEntityIds: Set<String>
+): Set<String> {
+    if (route == null || activeStepIndex == null || route.steps.isEmpty()) return emptySet()
+    val startIdx = activeStepIndex.coerceIn(0, route.steps.lastIndex)
+    val endIdx = minOf(route.steps.lastIndex, startIdx + 2)
+    val out = LinkedHashSet<String>()
+    for (i in startIdx..endIdx) {
+        val step = route.steps[i]
+        for (branch in step.maneuver.divergingBranches) {
+            val eid = branch.logicalEntityId
+            if (!isSyntheticFocusEntityId(eid) && eid !in activeEntityIds) {
+                out.add(eid)
+            }
+        }
+    }
+    return out
+}
+
+internal fun computeRouteFocusKey(
+    styleGeneration: Int,
+    lightingMode: MapLightingMode,
+    gradingSystem: GradingSystem,
+    showDifficultyOnRoute: Boolean,
+    dimOffRouteTrails: Boolean,
+    isRoutePreview: Boolean,
+    candidateRoutes: List<SkiRoute>,
+    selectedRouteIndex: Int,
+    activeStepIndex: Int?
+): RouteFocusKey {
+    if (candidateRoutes.isEmpty()) {
+        return RouteFocusKey(
+            styleGeneration = styleGeneration,
+            lightingMode = lightingMode,
+            gradingSystem = gradingSystem,
+            showDifficultyOnRoute = showDifficultyOnRoute,
+            dimOffRouteTrails = dimOffRouteTrails,
+            isRoutePreview = isRoutePreview,
+            activeEntityIds = emptySet(),
+            forkEntityIds = emptySet(),
+            altEntityIds = emptySet()
+        )
+    }
+    val safeIdx = selectedRouteIndex.coerceIn(0, candidateRoutes.lastIndex)
+    val selectedRoute = candidateRoutes[safeIdx]
+    val activeIds = extractRealEntityIds(listOf(selectedRoute))
+    val altRoutes = candidateRoutes.filterIndexed { idx, _ -> idx != safeIdx }
+    val altIds = if (altRoutes.isNotEmpty()) extractRealEntityIds(altRoutes) - activeIds else emptySet()
+    val forkIds = if (!isRoutePreview) {
+        extractForkEntityIds(selectedRoute, activeStepIndex, activeIds)
+    } else {
+        emptySet()
+    }
+    return RouteFocusKey(
+        styleGeneration = styleGeneration,
+        lightingMode = lightingMode,
+        gradingSystem = gradingSystem,
+        showDifficultyOnRoute = showDifficultyOnRoute,
+        dimOffRouteTrails = dimOffRouteTrails,
+        isRoutePreview = isRoutePreview,
+        activeEntityIds = activeIds,
+        forkEntityIds = forkIds,
+        altEntityIds = altIds
+    )
+}
+
 @Composable
 fun SkiMapView(
     styleUri: String,
@@ -354,7 +476,10 @@ fun SkiMapView(
     centerTriggerNonce: Int = 0,
     isNetworkValidated: Boolean = true,
     worldBasemapEnabled: Boolean = true,
-    onAerialTileErrorChanged: (Boolean) -> Unit = {}
+    onAerialTileErrorChanged: (Boolean) -> Unit = {},
+    showDifficultyOnRoute: Boolean = true,
+    dimOffRouteTrails: Boolean = true,
+    activeStepIndex: Int? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -373,6 +498,9 @@ fun SkiMapView(
     val latestLightingMode by rememberUpdatedState(lightingMode)
     val latestWorldBasemapEnabled by rememberUpdatedState(worldBasemapEnabled)
     val latestIsRoutePreview by rememberUpdatedState(previewBounds != null)
+    val latestShowDifficultyOnRoute by rememberUpdatedState(showDifficultyOnRoute)
+    val latestDimOffRouteTrails by rememberUpdatedState(dimOffRouteTrails)
+    val latestActiveStepIndex by rememberUpdatedState(activeStepIndex)
     val latestOnCameraModeChange by rememberUpdatedState(onCameraModeChange)
     val latestOnFeatureTap by rememberUpdatedState(onMapFeatureTap)
     val latestGesturesLocked by rememberUpdatedState(gesturesLocked)
@@ -392,7 +520,10 @@ fun SkiMapView(
     val styleLoadTokenRef = remember { AtomicInteger(0) }
     var loadedStyleLightingMode by remember { mutableStateOf<MapLightingMode?>(null) }
     var styleGeneration by remember { mutableIntStateOf(0) }
-    var appliedNightMode by remember { mutableStateOf<Boolean?>(null) }
+    var appliedLightingMode by remember { mutableStateOf<MapLightingMode?>(null) }
+    var appliedGradingSystem by remember { mutableStateOf<GradingSystem?>(null) }
+    var appliedShowDifficultyOnRoute by remember { mutableStateOf<Boolean?>(null) }
+    var lastAppliedFocusKey by remember { mutableStateOf<RouteFocusKey?>(null) }
     var packMinZoomFloor by remember { mutableDoubleStateOf(8.5) }
     var mapViewSize by remember { mutableStateOf(0 to 0) }
     var hasAppliedInitialCamera by remember { mutableStateOf(false) }
@@ -615,7 +746,6 @@ fun SkiMapView(
         if (styleUri.startsWith("asset://styles/style_aerial")) return@LaunchedEffect
         if (loadedStyleUri == styleUri && pendingStyleUri == styleUri) return@LaunchedEffect
 
-        val nightAtLoad = latestIsNight
         val lightingAtLoad = latestLightingMode
         val (baseBuilder, detectedMinZoomFloor) = when {
             styleUri.trimStart().startsWith("{") -> {
@@ -652,31 +782,55 @@ fun SkiMapView(
         )
         pendingStyleUri = styleUri
         val myToken = styleLoadTokenRef.incrementAndGet()
-        val builder = registerAllStyleSprites(baseBuilder, context, density, nightAtLoad)
+        val builder = registerAllStyleSprites(baseBuilder, context, density, lightingAtLoad)
         map.setStyle(builder) { style ->
             if (destroyed.get() || styleLoadTokenRef.get() != myToken) return@setStyle
             loadedStyleUri = styleUri
             loadedStyleLightingMode = lightingAtLoad
+            val activeLighting = latestLightingMode
+            val activeGrading = latestGraph?.manifest?.grading_system ?: GradingSystem.NA
+            val activeShowDiff = latestShowDifficultyOnRoute
             applyHillshadeVisibility(
                 style,
-                latestHillshadeVisible && latestLightingMode != MapLightingMode.AERIAL
+                latestHillshadeVisible && activeLighting != MapLightingMode.AERIAL
             )
-            ensureOverlayLayers(style, context, latestIsNight)
-            if (latestIsNight != nightAtLoad) {
-                applyOverlayThemeColors(style, context, latestIsNight)
-            }
-            appliedNightMode = latestIsNight
+            ensureOverlayLayers(style, context, activeLighting, activeGrading, activeShowDiff)
+            applyOverlayThemeColors(style, context, activeLighting, activeGrading, activeShowDiff)
+            appliedLightingMode = activeLighting
+            appliedGradingSystem = activeGrading
+            appliedShowDifficultyOnRoute = activeShowDiff
+            val nextGen = styleGeneration + 1
+            val focusKey = computeRouteFocusKey(
+                styleGeneration = nextGen,
+                lightingMode = activeLighting,
+                gradingSystem = activeGrading,
+                showDifficultyOnRoute = activeShowDiff,
+                dimOffRouteTrails = latestDimOffRouteTrails,
+                isRoutePreview = latestIsRoutePreview,
+                candidateRoutes = latestRoutes,
+                selectedRouteIndex = latestSelectedRouteIndex,
+                activeStepIndex = latestActiveStepIndex
+            )
             updateOverlaySources(
                 style = style,
                 graph = latestGraph,
                 overlay = latestOverlay,
                 candidateRoutes = latestRoutes,
                 selectedRouteIndex = latestSelectedRouteIndex,
+                activeStepIndex = latestActiveStepIndex,
+                gradingSystem = activeGrading
+            )
+            updateRoutePinsSource(
+                style = style,
+                candidateRoutes = latestRoutes,
+                selectedRouteIndex = latestSelectedRouteIndex,
                 pinnedLocation = latestPinnedLocation,
                 userLocation = latestUserLocation,
                 userBearingDeg = latestUserBearingDeg
             )
-            styleGeneration++
+            applyRouteFocusToSkiVector(style, focusKey)
+            lastAppliedFocusKey = focusKey
+            styleGeneration = nextGen
         }
     }
 
@@ -917,30 +1071,125 @@ fun SkiMapView(
         }
     }
 
-    LaunchedEffect(
-        mapLibreMap,
+    val activeGradingSystem = graph?.manifest?.grading_system ?: GradingSystem.NA
+    val isRoutePreview = previewBounds != null
+    val overlayGeoJsonKey = remember(
         styleGeneration,
         graph,
         graphOverlay,
         candidateRoutes,
         selectedRouteIndex,
-        pinnedLocation,
-        userLocation,
-        userBearingDeg,
-        isNight
+        activeStepIndex,
+        activeGradingSystem
     ) {
+        OverlayGeoJsonKey(
+            styleGeneration = styleGeneration,
+            graph = graph,
+            overlay = graphOverlay,
+            candidateRoutes = candidateRoutes,
+            selectedRouteIndex = selectedRouteIndex,
+            activeStepIndex = activeStepIndex,
+            gradingSystem = activeGradingSystem
+        )
+    }
+
+    LaunchedEffect(mapLibreMap, overlayGeoJsonKey) {
         val map = mapLibreMap ?: return@LaunchedEffect
+        if (overlayGeoJsonKey.styleGeneration == 0) return@LaunchedEffect
         map.getStyle { style ->
             if (destroyed.get() || !style.isFullyLoaded) return@getStyle
-            ensureOverlayLayers(style, context, isNight)
-            if (appliedNightMode != isNight) {
-                applyOverlayThemeColors(style, context, isNight)
-                appliedNightMode = isNight
-            }
+            ensureOverlayLayers(
+                style = style,
+                context = context,
+                lightingMode = latestLightingMode,
+                gradingSystem = overlayGeoJsonKey.gradingSystem,
+                showDifficultyOnRoute = latestShowDifficultyOnRoute
+            )
             updateOverlaySources(
                 style = style,
-                graph = graph,
-                overlay = graphOverlay,
+                graph = overlayGeoJsonKey.graph,
+                overlay = overlayGeoJsonKey.overlay,
+                candidateRoutes = overlayGeoJsonKey.candidateRoutes,
+                selectedRouteIndex = overlayGeoJsonKey.selectedRouteIndex,
+                activeStepIndex = overlayGeoJsonKey.activeStepIndex,
+                gradingSystem = overlayGeoJsonKey.gradingSystem
+            )
+        }
+    }
+
+    val routeFocusKey = remember(
+        styleGeneration,
+        lightingMode,
+        activeGradingSystem,
+        showDifficultyOnRoute,
+        dimOffRouteTrails,
+        isRoutePreview,
+        candidateRoutes,
+        selectedRouteIndex,
+        activeStepIndex
+    ) {
+        computeRouteFocusKey(
+            styleGeneration = styleGeneration,
+            lightingMode = lightingMode,
+            gradingSystem = activeGradingSystem,
+            showDifficultyOnRoute = showDifficultyOnRoute,
+            dimOffRouteTrails = dimOffRouteTrails,
+            isRoutePreview = isRoutePreview,
+            candidateRoutes = candidateRoutes,
+            selectedRouteIndex = selectedRouteIndex,
+            activeStepIndex = activeStepIndex
+        )
+    }
+
+    LaunchedEffect(mapLibreMap, routeFocusKey) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (routeFocusKey.styleGeneration == 0) return@LaunchedEffect
+        map.getStyle { style ->
+            if (destroyed.get() || !style.isFullyLoaded) return@getStyle
+            ensureOverlayLayers(
+                style = style,
+                context = context,
+                lightingMode = routeFocusKey.lightingMode,
+                gradingSystem = routeFocusKey.gradingSystem,
+                showDifficultyOnRoute = routeFocusKey.showDifficultyOnRoute
+            )
+            if (appliedLightingMode != routeFocusKey.lightingMode ||
+                appliedGradingSystem != routeFocusKey.gradingSystem ||
+                appliedShowDifficultyOnRoute != routeFocusKey.showDifficultyOnRoute
+            ) {
+                applyOverlayThemeColors(
+                    style = style,
+                    context = context,
+                    lightingMode = routeFocusKey.lightingMode,
+                    gradingSystem = routeFocusKey.gradingSystem,
+                    showDifficultyOnRoute = routeFocusKey.showDifficultyOnRoute
+                )
+                appliedLightingMode = routeFocusKey.lightingMode
+                appliedGradingSystem = routeFocusKey.gradingSystem
+                appliedShowDifficultyOnRoute = routeFocusKey.showDifficultyOnRoute
+            }
+            if (lastAppliedFocusKey != routeFocusKey) {
+                applyRouteFocusToSkiVector(style, routeFocusKey)
+                lastAppliedFocusKey = routeFocusKey
+            }
+        }
+    }
+
+    LaunchedEffect(
+        mapLibreMap,
+        styleGeneration,
+        candidateRoutes,
+        selectedRouteIndex,
+        pinnedLocation,
+        userLocation,
+        userBearingDeg
+    ) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (styleGeneration == 0) return@LaunchedEffect
+        map.getStyle { style ->
+            if (destroyed.get() || !style.isFullyLoaded) return@getStyle
+            updateRoutePinsSource(
+                style = style,
                 candidateRoutes = candidateRoutes,
                 selectedRouteIndex = selectedRouteIndex,
                 pinnedLocation = pinnedLocation,
@@ -1839,7 +2088,8 @@ private fun applyHillshadeVisibility(style: Style, visible: Boolean) {
 private fun normalizeDegrees(deg: Double): Double =
     ((deg % 360.0) + 360.0) % 360.0
 
-private fun applyCartographySprites(style: Style, density: Float, isNight: Boolean) {
+private fun applyCartographySprites(style: Style, density: Float, lightingMode: MapLightingMode) {
+    val isNight = lightingMode == MapLightingMode.FLAT_LIGHT
     style.addImage(IMG_LIFT_UPHILL_CHEVRON, drawLiftUphillChevronBitmap(density, isNight, isAerial = false))
     style.addImage(IMG_PEAK_TRIANGLE, drawPeakTriangleBitmap(density, isNight, isAerial = false))
     style.addImage(IMG_LODGE_MARKER, drawLodgeMarkerBitmap(density, isNight, isAerial = false))
@@ -1849,9 +2099,9 @@ private fun registerAllStyleSprites(
     builder: Style.Builder,
     context: Context,
     density: Float,
-    isNight: Boolean
+    lightingMode: MapLightingMode
 ): Style.Builder {
-    val sprites = buildAllStyleSpritesMap(context, density, isNight)
+    val sprites = buildAllStyleSpritesMap(context, density, lightingMode)
     var b = builder
     for ((id, bmp) in sprites) {
         b = b.withImage(id, bmp)
@@ -1862,35 +2112,222 @@ private fun registerAllStyleSprites(
 private fun buildAllStyleSpritesMap(
     context: Context,
     density: Float,
-    isNight: Boolean
-): Map<String, Bitmap> = linkedMapOf(
-    IMG_DIFF_NA_GREEN to drawDifficultyCircleSprite(density, "#15844A"),
-    IMG_DIFF_NA_BLUE to drawNaBlueSquareSprite(density),
-    IMG_DIFF_NA_BLACK to drawNaBlackDiamondSprite(density),
-    IMG_DIFF_NA_DOUBLE_BLACK to drawNaDoubleBlackSprite(density),
-    IMG_DIFF_NA_PARK to drawParkOvalSprite(density),
-    IMG_DIFF_EU_GREEN to drawDifficultyCircleSprite(density, "#15844A"),
-    IMG_DIFF_EU_BLUE to drawDifficultyCircleSprite(density, "#0E63E5"),
-    IMG_DIFF_EU_RED to drawDifficultyCircleSprite(density, "#D92626"),
-    IMG_DIFF_EU_BLACK to drawDifficultyCircleSprite(density, "#18202A"),
-    IMG_DIFF_EU_PARK to drawParkOvalSprite(density),
-    IMG_LIFT_UPHILL_CHEVRON to drawLiftUphillChevronBitmap(density, isNight, isAerial = false),
-    IMG_PEAK_TRIANGLE to drawPeakTriangleBitmap(density, isNight, isAerial = false),
-    IMG_LODGE_MARKER to drawLodgeMarkerBitmap(density, isNight, isAerial = false),
-    IMG_LIFTS_ARROWS_AERIAL to drawLiftUphillChevronBitmap(density, isNight = false, isAerial = true),
-    IMG_PEAK_TRIANGLE_AERIAL to drawPeakTriangleBitmap(density, isNight = false, isAerial = true),
-    IMG_LODGE_MARKER_AERIAL to drawLodgeMarkerBitmap(density, isNight = false, isAerial = true),
-    IMG_CLOSED_BADGE to drawClosedPillBadgeBitmap(density),
-    IMG_AVOIDED_BADGE to drawAvoidedPillBadgeBitmap(density, isNight),
-    IMG_ROUTE_CHEVRON to drawRouteChevronBitmap(density),
-    IMG_DEST_PIN to drawDestPinBitmap(context, density, isNight),
-    IMG_ORIGIN_PUCK to drawOriginPuckBitmap(density, isNight),
-    IMG_ORIGIN_PUCK_DIR to drawOriginPuckDirBitmap(density, isNight)
+    lightingMode: MapLightingMode
+): Map<String, Bitmap> {
+    val isNight = lightingMode == MapLightingMode.FLAT_LIGHT
+    return linkedMapOf(
+        IMG_DIFF_NA_GREEN to drawDifficultyCircleSprite(density, "#15844A"),
+        IMG_DIFF_NA_BLUE to drawNaBlueSquareSprite(density),
+        IMG_DIFF_NA_BLACK to drawNaBlackDiamondSprite(density),
+        IMG_DIFF_NA_DOUBLE_BLACK to drawNaDoubleBlackSprite(density),
+        IMG_DIFF_NA_PARK to drawParkOvalSprite(density),
+        IMG_DIFF_EU_GREEN to drawDifficultyCircleSprite(density, "#15844A"),
+        IMG_DIFF_EU_BLUE to drawDifficultyCircleSprite(density, "#0E63E5"),
+        IMG_DIFF_EU_RED to drawDifficultyCircleSprite(density, "#D92626"),
+        IMG_DIFF_EU_BLACK to drawDifficultyCircleSprite(density, "#18202A"),
+        IMG_DIFF_EU_PARK to drawParkOvalSprite(density),
+        IMG_LIFT_UPHILL_CHEVRON to drawLiftUphillChevronBitmap(density, isNight, isAerial = false),
+        IMG_PEAK_TRIANGLE to drawPeakTriangleBitmap(density, isNight, isAerial = false),
+        IMG_LODGE_MARKER to drawLodgeMarkerBitmap(density, isNight, isAerial = false),
+        IMG_LIFTS_ARROWS_AERIAL to drawLiftUphillChevronBitmap(density, isNight = false, isAerial = true),
+        IMG_PEAK_TRIANGLE_AERIAL to drawPeakTriangleBitmap(density, isNight = false, isAerial = true),
+        IMG_LODGE_MARKER_AERIAL to drawLodgeMarkerBitmap(density, isNight = false, isAerial = true),
+        IMG_CLOSED_BADGE to drawClosedPillBadgeBitmap(density),
+        IMG_AVOIDED_BADGE to drawAvoidedPillBadgeBitmap(density, lightingMode),
+        IMG_ROUTE_CHEVRON to drawRouteChevronBitmap(density, lightingMode),
+        IMG_DEST_PIN to drawDestPinBitmap(context, density, lightingMode),
+        IMG_ORIGIN_PUCK to drawOriginPuckBitmap(density, lightingMode),
+        IMG_ORIGIN_PUCK_DIR to drawOriginPuckDirBitmap(density, lightingMode)
+    )
+}
+
+private val BASE_RUNS_LABELS_FILTER: Expression = Expression.any(
+    Expression.neq(
+        Expression.coalesce(Expression.get("piste_ref"), Expression.literal("")),
+        Expression.literal("")
+    ),
+    Expression.all(
+        Expression.neq(
+            Expression.coalesce(Expression.get("name"), Expression.literal("")),
+            Expression.literal("")
+        ),
+        Expression.neq(
+            Expression.slice(
+                Expression.coalesce(Expression.get("name"), Expression.literal("")),
+                Expression.literal(0),
+                Expression.literal(4)
+            ),
+            Expression.literal("Run ")
+        )
+    )
 )
 
-private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean) {
+private val BASE_LIFTS_LABELS_FILTER: Expression = Expression.all(
+    Expression.neq(
+        Expression.coalesce(Expression.get("name"), Expression.literal("")),
+        Expression.literal("")
+    ),
+    Expression.neq(
+        Expression.slice(
+            Expression.coalesce(Expression.get("name"), Expression.literal("")),
+            Expression.literal(0),
+            Expression.literal(5)
+        ),
+        Expression.literal("Lift ")
+    )
+)
+
+private fun alpenglowHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#B81D52"
+    MapLightingMode.FLAT_LIGHT, MapLightingMode.AERIAL -> "#E5457B"
+}
+
+private fun casingHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#FFFFFF"
+    MapLightingMode.FLAT_LIGHT, MapLightingMode.AERIAL -> "#0B1017"
+}
+
+private fun collarHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT, MapLightingMode.AERIAL -> "#FFFFFF"
+    MapLightingMode.FLAT_LIGHT -> "#0B1017"
+}
+
+private fun altRouteLineHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#7B6674"
+    MapLightingMode.FLAT_LIGHT -> "#9E8898"
+    MapLightingMode.AERIAL -> "#C4B0BE"
+}
+
+private fun activeLiftCoreHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#4A5968"
+    MapLightingMode.FLAT_LIGHT -> "#A8C4E0"
+    MapLightingMode.AERIAL -> "#334155"
+}
+
+private fun activeLiftLabelHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#9E1444"
+    MapLightingMode.FLAT_LIGHT, MapLightingMode.AERIAL -> "#FFA3C2"
+}
+
+private fun buildRouteDifficultyColorExpression(
+    lightingMode: MapLightingMode,
+    gradingSystem: GradingSystem
+): Expression {
+    val green: String
+    val blue: String
+    val red: String
+    val black: String
+    val park: String
+    val walk: String
+    when (lightingMode) {
+        MapLightingMode.DAYLIGHT -> {
+            green = "#15844A"
+            blue = "#0E63E5"
+            red = if (gradingSystem == GradingSystem.EU) "#D92626" else "#0E63E5"
+            black = "#18202A"
+            park = "#E86A17"
+            walk = "#64748B"
+        }
+        MapLightingMode.FLAT_LIGHT -> {
+            green = "#31C274"
+            blue = "#4E9AFF"
+            red = if (gradingSystem == GradingSystem.EU) "#F25A5A" else "#4E9AFF"
+            black = "#F1F5F9"
+            park = "#E86A17"
+            walk = "#94A3B8"
+        }
+        MapLightingMode.AERIAL -> {
+            green = "#2EE07D"
+            blue = "#3B82F6"
+            red = if (gradingSystem == GradingSystem.EU) "#FF4D4D" else "#3B82F6"
+            black = "#141B24"
+            park = "#FF8533"
+            walk = "#CBD5E1"
+        }
+    }
+    return Expression.match(
+        Expression.get("difficulty"),
+        Expression.color(AndroidColor.parseColor(blue)),
+        Expression.stop("green", Expression.color(AndroidColor.parseColor(green))),
+        Expression.stop("blue", Expression.color(AndroidColor.parseColor(blue))),
+        Expression.stop("red", Expression.color(AndroidColor.parseColor(red))),
+        Expression.stop("black", Expression.color(AndroidColor.parseColor(black))),
+        Expression.stop("double_black", Expression.color(AndroidColor.parseColor(black))),
+        Expression.stop("snow_park", Expression.color(AndroidColor.parseColor(park))),
+        Expression.stop("walk", Expression.color(AndroidColor.parseColor(walk)))
+    )
+}
+
+private fun buildRouteLabelColorExpression(
+    lightingMode: MapLightingMode,
+    gradingSystem: GradingSystem
+): Expression {
+    val green: String
+    val blue: String
+    val red: String
+    val black: String
+    val park: String
+    when (lightingMode) {
+        MapLightingMode.DAYLIGHT -> {
+            green = "#15844A"
+            blue = "#0E63E5"
+            red = if (gradingSystem == GradingSystem.EU) "#D92626" else "#0E63E5"
+            black = "#18202A"
+            park = "#E86A17"
+        }
+        MapLightingMode.FLAT_LIGHT -> {
+            green = "#31C274"
+            blue = "#4E9AFF"
+            red = if (gradingSystem == GradingSystem.EU) "#F25A5A" else "#4E9AFF"
+            black = "#F1F5F9"
+            park = "#E86A17"
+        }
+        MapLightingMode.AERIAL -> {
+            green = "#2EE07D"
+            blue = "#60A5FA"
+            red = if (gradingSystem == GradingSystem.EU) "#FF6B6B" else "#60A5FA"
+            black = "#F8FAFC"
+            park = "#FF8533"
+        }
+    }
+    val liftColor = Expression.color(AndroidColor.parseColor(activeLiftLabelHexFor(lightingMode)))
+    val runColor = Expression.match(
+        Expression.get("difficulty"),
+        Expression.color(AndroidColor.parseColor(blue)),
+        Expression.stop("green", Expression.color(AndroidColor.parseColor(green))),
+        Expression.stop("blue", Expression.color(AndroidColor.parseColor(blue))),
+        Expression.stop("red", Expression.color(AndroidColor.parseColor(red))),
+        Expression.stop("black", Expression.color(AndroidColor.parseColor(black))),
+        Expression.stop("double_black", Expression.color(AndroidColor.parseColor(black))),
+        Expression.stop("snow_park", Expression.color(AndroidColor.parseColor(park)))
+    )
+    return Expression.switchCase(
+        Expression.eq(Expression.get("leg_kind"), Expression.literal("lift")),
+        liftColor,
+        runColor
+    )
+}
+
+private fun buildR3WashWidthExpression(lightingMode: MapLightingMode): Expression {
+    val baseW = if (lightingMode == MapLightingMode.DAYLIGHT) 14.5f else 15.0f
+    return Expression.interpolate(
+        Expression.linear(),
+        Expression.zoom(),
+        Expression.stop(11.5f, baseW * 0.78f),
+        Expression.stop(14.0f, baseW),
+        Expression.stop(16.0f, baseW * 1.15f)
+    )
+}
+
+private fun ensureOverlayLayers(
+    style: Style,
+    context: Context,
+    lightingMode: MapLightingMode,
+    gradingSystem: GradingSystem,
+    showDifficultyOnRoute: Boolean
+) {
     val density = context.resources.displayMetrics.density
-    for ((id, bmp) in buildAllStyleSpritesMap(context, density, isNight)) {
+    for ((id, bmp) in buildAllStyleSpritesMap(context, density, lightingMode)) {
         if (style.getImage(id) == null) {
             style.addImage(id, bmp)
         }
@@ -1976,6 +2413,13 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
         aboveLabelAnchorId = layer.id
     }
 
+    val isDarkOverlay = lightingMode != MapLightingMode.DAYLIGHT
+    val alpenglowHex = alpenglowHexFor(lightingMode)
+    val casingHex = casingHexFor(lightingMode)
+    val collarHex = collarHexFor(lightingMode)
+    val isDaylight = lightingMode == MapLightingMode.DAYLIGHT
+    val isAerial = lightingMode == MapLightingMode.AERIAL
+
     // 1. Live closed edges line layers (below bowls-labels)
     addUnderLabelLayer(
         LineLayer(LAYER_CLOSED_BACKING, SRC_CLOSED_EDGES).withProperties(
@@ -1988,7 +2432,7 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
     addUnderLabelLayer(
         LineLayer(LAYER_CLOSED_HATCH, SRC_CLOSED_EDGES).withProperties(
             PropertyFactory.lineWidth(5.5f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#F25A5A" else "#D92626")),
+            PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#F25A5A" else "#D92626")),
             PropertyFactory.lineDasharray(arrayOf(1.8f, 1.4f)),
             PropertyFactory.lineCap(Property.LINE_CAP_BUTT),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
@@ -1999,7 +2443,7 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
     addUnderLabelLayer(
         LineLayer(LAYER_AVOIDED_BACKING, SRC_AVOIDED_EDGES).withProperties(
             PropertyFactory.lineWidth(8f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#0B1017" else "#111821")),
+            PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#0B1017" else "#111821")),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
         ).withFilter(Expression.eq(Expression.geometryType(), Expression.literal("LineString")))
@@ -2007,59 +2451,138 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
     addUnderLabelLayer(
         LineLayer(LAYER_AVOIDED_HATCH, SRC_AVOIDED_EDGES).withProperties(
             PropertyFactory.lineWidth(4.5f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#94A3B8" else "#E8EEF3")),
+            PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#94A3B8" else "#E8EEF3")),
             PropertyFactory.lineDasharray(arrayOf(1.4f, 1.4f)),
             PropertyFactory.lineCap(Property.LINE_CAP_BUTT),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
         ).withFilter(Expression.eq(Expression.geometryType(), Expression.literal("LineString")))
     )
 
-    // 2. Alternate (unselected) candidate routes (below bowls-labels)
+    // 2. Alternate (unselected) candidate routes: casing + solid plum-slate line (below bowls-labels)
+    addUnderLabelLayer(
+        LineLayer(LAYER_ALT_ROUTES_CASING, SRC_ALT_ROUTES).withProperties(
+            PropertyFactory.lineWidth(7.2f),
+            PropertyFactory.lineColor(AndroidColor.parseColor(casingHex)),
+            PropertyFactory.lineOpacity(if (isDaylight) 0.78f else 0.80f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        )
+    )
     addUnderLabelLayer(
         LineLayer(LAYER_ALT_ROUTES, SRC_ALT_ROUTES).withProperties(
-            PropertyFactory.lineWidth(4.0f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#8B99AA" else "#586675")),
-            PropertyFactory.lineOpacity(0.65f),
-            PropertyFactory.lineDasharray(arrayOf(2.0f, 1.5f)),
+            PropertyFactory.lineWidth(4.2f),
+            PropertyFactory.lineColor(AndroidColor.parseColor(altRouteLineHexFor(lightingMode))),
+            PropertyFactory.lineOpacity(0.78f),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
         )
     )
 
-    // 3. Active selected route casing + ski core + lift hollow dashed styling + chevrons
-    //    Strictly below bowls-labels / runs-badges / runs-labels / lifts-labels (DESIGN.md §390)
+    // 3. Active selected route R3/R0 polylines + chevrons (strictly below bowls-labels)
     addUnderLabelLayer(
-        LineLayer(LAYER_ACTIVE_CASING, SRC_ACTIVE_ROUTE).withProperties(
-            PropertyFactory.lineWidth(11.0f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#10151C" else "#FFFFFF")),
+        LineLayer(LAYER_ACTIVE_WASH, SRC_ACTIVE_ROUTE).withProperties(
+            PropertyFactory.visibility(if (showDifficultyOnRoute) Property.VISIBLE else Property.NONE),
+            PropertyFactory.lineWidth(buildR3WashWidthExpression(lightingMode)),
+            PropertyFactory.lineColor(AndroidColor.parseColor(alpenglowHex)),
+            PropertyFactory.lineOpacity(
+                when (lightingMode) {
+                    MapLightingMode.DAYLIGHT -> 0.34f
+                    MapLightingMode.FLAT_LIGHT -> 0.42f
+                    MapLightingMode.AERIAL -> 0.50f
+                }
+            ),
+            PropertyFactory.lineBlur(0.0f),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
-        )
+        ).withFilter(Expression.eq(Expression.get("feature_role"), Expression.literal("spine")))
+    )
+    addUnderLabelLayer(
+        LineLayer(LAYER_ACTIVE_COLLAR, SRC_ACTIVE_ROUTE).withProperties(
+            PropertyFactory.visibility(if (showDifficultyOnRoute) Property.VISIBLE else Property.NONE),
+            PropertyFactory.lineWidth(if (isDaylight) 6.8f else 7.2f),
+            PropertyFactory.lineColor(AndroidColor.parseColor(collarHex)),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        ).withFilter(Expression.eq(Expression.get("feature_role"), Expression.literal("spine")))
+    )
+    addUnderLabelLayer(
+        LineLayer(LAYER_ACTIVE_CASING, SRC_ACTIVE_ROUTE).withProperties(
+            PropertyFactory.visibility(if (showDifficultyOnRoute) Property.NONE else Property.VISIBLE),
+            PropertyFactory.lineWidth(11.0f),
+            PropertyFactory.lineColor(AndroidColor.parseColor(casingHex)),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        ).withFilter(Expression.eq(Expression.get("feature_role"), Expression.literal("spine")))
     )
     addUnderLabelLayer(
         LineLayer(LAYER_ACTIVE_CORE, SRC_ACTIVE_ROUTE).withProperties(
-            PropertyFactory.lineWidth(6.5f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52")),
+            PropertyFactory.lineWidth(if (showDifficultyOnRoute) 4.4f else 6.5f),
+            PropertyFactory.lineColor(
+                if (showDifficultyOnRoute) {
+                    buildRouteDifficultyColorExpression(lightingMode, gradingSystem)
+                } else {
+                    Expression.color(AndroidColor.parseColor(alpenglowHex))
+                }
+            ),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
-        ).withFilter(Expression.eq(Expression.get("leg_kind"), Expression.literal("ski")))
+        ).withFilter(
+            Expression.all(
+                Expression.eq(
+                    Expression.get("feature_role"),
+                    Expression.literal(if (showDifficultyOnRoute) "segment" else "spine")
+                ),
+                Expression.eq(Expression.get("leg_kind"), Expression.literal("ski"))
+            )
+        )
+    )
+    addUnderLabelLayer(
+        LineLayer(LAYER_ACTIVE_DOUBLE_BLACK_DASH, SRC_ACTIVE_ROUTE).withProperties(
+            PropertyFactory.visibility(if (showDifficultyOnRoute) Property.VISIBLE else Property.NONE),
+            PropertyFactory.lineWidth(1.4f),
+            PropertyFactory.lineColor(AndroidColor.parseColor(if (isDaylight) "#FFFFFF" else "#F59E0B")),
+            PropertyFactory.lineDasharray(arrayOf(2.0f, 2.5f)),
+            PropertyFactory.lineCap(Property.LINE_CAP_BUTT),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        ).withFilter(
+            Expression.all(
+                Expression.eq(Expression.get("feature_role"), Expression.literal("segment")),
+                Expression.eq(Expression.get("leg_kind"), Expression.literal("ski")),
+                Expression.eq(Expression.get("difficulty"), Expression.literal("double_black"))
+            )
+        )
     )
     addUnderLabelLayer(
         LineLayer(LAYER_ACTIVE_LIFT_CASING, SRC_ACTIVE_ROUTE).withProperties(
+            PropertyFactory.visibility(if (showDifficultyOnRoute) Property.NONE else Property.VISIBLE),
             PropertyFactory.lineWidth(7.5f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52")),
+            PropertyFactory.lineColor(AndroidColor.parseColor(alpenglowHex)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
-        ).withFilter(Expression.eq(Expression.get("leg_kind"), Expression.literal("lift")))
+        ).withFilter(
+            Expression.all(
+                Expression.eq(Expression.get("feature_role"), Expression.literal("segment")),
+                Expression.eq(Expression.get("leg_kind"), Expression.literal("lift"))
+            )
+        )
     )
     addUnderLabelLayer(
         LineLayer(LAYER_ACTIVE_LIFT_CORE, SRC_ACTIVE_ROUTE).withProperties(
-            PropertyFactory.lineWidth(3.5f),
-            PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#10151C" else "#FFFFFF")),
-            PropertyFactory.lineDasharray(arrayOf(2.0f, 1.6f)),
+            PropertyFactory.lineWidth(if (showDifficultyOnRoute) 3.2f else 3.5f),
+            PropertyFactory.lineColor(
+                AndroidColor.parseColor(
+                    if (showDifficultyOnRoute) activeLiftCoreHexFor(lightingMode) else casingHex
+                )
+            ),
+            PropertyFactory.lineDasharray(if (showDifficultyOnRoute) arrayOf(2.2f, 1.8f) else arrayOf(2.0f, 1.6f)),
             PropertyFactory.lineCap(Property.LINE_CAP_BUTT),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
-        ).withFilter(Expression.eq(Expression.get("leg_kind"), Expression.literal("lift")))
+        ).withFilter(
+            Expression.all(
+                Expression.eq(Expression.get("feature_role"), Expression.literal("segment")),
+                Expression.eq(Expression.get("leg_kind"), Expression.literal("lift"))
+            )
+        )
     )
     addUnderLabelLayer(
         SymbolLayer(LAYER_ACTIVE_CHEVRONS, SRC_ACTIVE_ROUTE).withProperties(
@@ -2071,8 +2594,56 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
             PropertyFactory.iconKeepUpright(false),
             PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
             PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP)
-        ).withFilter(Expression.eq(Expression.get("leg_kind"), Expression.literal("ski")))
+        ).withFilter(
+            if (showDifficultyOnRoute) {
+                Expression.eq(Expression.get("feature_role"), Expression.literal("spine"))
+            } else {
+                Expression.all(
+                    Expression.eq(Expression.get("feature_role"), Expression.literal("spine")),
+                    Expression.eq(Expression.get("leg_kind"), Expression.literal("ski"))
+                )
+            }
+        )
     )
+
+    // 3b. L1 Active route priority labels: strictly above pois-labels and below peaks-labels
+    if (style.getLayer(LAYER_ACTIVE_LABELS) == null) {
+        val activeLabelsLayer = SymbolLayer(LAYER_ACTIVE_LABELS, SRC_ACTIVE_ROUTE).withProperties(
+            PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_LINE),
+            PropertyFactory.symbolSpacing(220f),
+            PropertyFactory.symbolSortKey(Expression.get("step_priority")),
+            PropertyFactory.textField(Expression.get("label")),
+            PropertyFactory.textFont(arrayOf("Roboto Bold")),
+            PropertyFactory.textSize(
+                Expression.interpolate(
+                    Expression.linear(),
+                    Expression.zoom(),
+                    Expression.stop(11.5f, 11.5f),
+                    Expression.stop(13.5f, 13.0f),
+                    Expression.stop(15.5f, 15.0f)
+                )
+            ),
+            PropertyFactory.textMaxAngle(42f),
+            PropertyFactory.textPadding(6f),
+            PropertyFactory.textOffset(
+                Expression.match(
+                    Expression.get("leg_kind"),
+                    Expression.literal(arrayOf<Any>(0f, 0f)),
+                    Expression.stop("lift", Expression.literal(arrayOf<Any>(0f, -1.35f)))
+                )
+            ),
+            PropertyFactory.textColor(buildRouteLabelColorExpression(lightingMode, gradingSystem)),
+            PropertyFactory.textHaloColor(AndroidColor.parseColor(casingHex)),
+            PropertyFactory.textHaloWidth(if (isAerial) 2.8f else 2.4f),
+            PropertyFactory.textHaloBlur(if (isAerial) 0.35f else 0.0f)
+        ).withFilter(Expression.eq(Expression.get("feature_role"), Expression.literal("route_label_line")))
+
+        when {
+            style.getLayer("peaks-labels") != null -> style.addLayerBelow(activeLabelsLayer, "peaks-labels")
+            style.getLayer("pois-labels") != null -> style.addLayerAbove(activeLabelsLayer, "pois-labels")
+            else -> addAboveLabelLayer(activeLabelsLayer)
+        }
+    }
 
     // 4. CLOSED / AVOIDED pill badges, directional origin cone/arrow & origin/destination pins ALWAYS render above peaks-labels
     addAboveLabelLayer(
@@ -2124,37 +2695,515 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
     )
 }
 
-private fun applyOverlayThemeColors(style: Style, context: Context, isNight: Boolean) {
+private fun applyOverlayThemeColors(
+    style: Style,
+    context: Context,
+    lightingMode: MapLightingMode,
+    gradingSystem: GradingSystem,
+    showDifficultyOnRoute: Boolean
+) {
     val density = context.resources.displayMetrics.density
-    applyCartographySprites(style, density, isNight)
-    style.addImage(IMG_AVOIDED_BADGE, drawAvoidedPillBadgeBitmap(density, isNight))
-    style.addImage(IMG_DEST_PIN, drawDestPinBitmap(context, density, isNight))
-    style.addImage(IMG_ORIGIN_PUCK, drawOriginPuckBitmap(density, isNight))
-    style.addImage(IMG_ORIGIN_PUCK_DIR, drawOriginPuckDirBitmap(density, isNight))
+    val isDarkOverlay = lightingMode != MapLightingMode.DAYLIGHT
+    val isDaylight = lightingMode == MapLightingMode.DAYLIGHT
+    val isAerial = lightingMode == MapLightingMode.AERIAL
+    val alpenglowHex = alpenglowHexFor(lightingMode)
+    val casingHex = casingHexFor(lightingMode)
+    val collarHex = collarHexFor(lightingMode)
+
+    applyCartographySprites(style, density, lightingMode)
+    style.addImage(IMG_AVOIDED_BADGE, drawAvoidedPillBadgeBitmap(density, lightingMode))
+    style.addImage(IMG_ROUTE_CHEVRON, drawRouteChevronBitmap(density, lightingMode))
+    style.addImage(IMG_DEST_PIN, drawDestPinBitmap(context, density, lightingMode))
+    style.addImage(IMG_ORIGIN_PUCK, drawOriginPuckBitmap(density, lightingMode))
+    style.addImage(IMG_ORIGIN_PUCK_DIR, drawOriginPuckDirBitmap(density, lightingMode))
+
     style.getLayerAs<LineLayer>(LAYER_CLOSED_HATCH)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#F25A5A" else "#D92626"))
+        PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#F25A5A" else "#D92626"))
     )
     style.getLayerAs<LineLayer>(LAYER_AVOIDED_BACKING)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#0B1017" else "#111821"))
+        PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#0B1017" else "#111821"))
     )
     style.getLayerAs<LineLayer>(LAYER_AVOIDED_HATCH)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#94A3B8" else "#E8EEF3"))
+        PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#94A3B8" else "#E8EEF3"))
+    )
+    style.getLayerAs<LineLayer>(LAYER_ALT_ROUTES_CASING)?.setProperties(
+        PropertyFactory.lineColor(AndroidColor.parseColor(casingHex)),
+        PropertyFactory.lineOpacity(if (isDaylight) 0.78f else 0.80f)
     )
     style.getLayerAs<LineLayer>(LAYER_ALT_ROUTES)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#8B99AA" else "#586675"))
+        PropertyFactory.lineColor(AndroidColor.parseColor(altRouteLineHexFor(lightingMode))),
+        PropertyFactory.lineOpacity(0.78f)
+    )
+    style.getLayerAs<LineLayer>(LAYER_ACTIVE_WASH)?.setProperties(
+        PropertyFactory.visibility(if (showDifficultyOnRoute) Property.VISIBLE else Property.NONE),
+        PropertyFactory.lineWidth(buildR3WashWidthExpression(lightingMode)),
+        PropertyFactory.lineColor(AndroidColor.parseColor(alpenglowHex)),
+        PropertyFactory.lineOpacity(
+            when (lightingMode) {
+                MapLightingMode.DAYLIGHT -> 0.34f
+                MapLightingMode.FLAT_LIGHT -> 0.42f
+                MapLightingMode.AERIAL -> 0.50f
+            }
+        )
+    )
+    style.getLayerAs<LineLayer>(LAYER_ACTIVE_COLLAR)?.setProperties(
+        PropertyFactory.visibility(if (showDifficultyOnRoute) Property.VISIBLE else Property.NONE),
+        PropertyFactory.lineWidth(if (isDaylight) 6.8f else 7.2f),
+        PropertyFactory.lineColor(AndroidColor.parseColor(collarHex))
     )
     style.getLayerAs<LineLayer>(LAYER_ACTIVE_CASING)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#10151C" else "#FFFFFF"))
+        PropertyFactory.visibility(if (showDifficultyOnRoute) Property.NONE else Property.VISIBLE),
+        PropertyFactory.lineColor(AndroidColor.parseColor(casingHex))
     )
-    style.getLayerAs<LineLayer>(LAYER_ACTIVE_CORE)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52"))
+    style.getLayerAs<LineLayer>(LAYER_ACTIVE_CORE)?.let { coreLayer ->
+        coreLayer.setFilter(
+            Expression.all(
+                Expression.eq(
+                    Expression.get("feature_role"),
+                    Expression.literal(if (showDifficultyOnRoute) "segment" else "spine")
+                ),
+                Expression.eq(Expression.get("leg_kind"), Expression.literal("ski"))
+            )
+        )
+        coreLayer.setProperties(
+            PropertyFactory.lineWidth(if (showDifficultyOnRoute) 4.4f else 6.5f),
+            PropertyFactory.lineColor(
+                if (showDifficultyOnRoute) {
+                    buildRouteDifficultyColorExpression(lightingMode, gradingSystem)
+                } else {
+                    Expression.color(AndroidColor.parseColor(alpenglowHex))
+                }
+            )
+        )
+    }
+    style.getLayerAs<LineLayer>(LAYER_ACTIVE_DOUBLE_BLACK_DASH)?.setProperties(
+        PropertyFactory.visibility(if (showDifficultyOnRoute) Property.VISIBLE else Property.NONE),
+        PropertyFactory.lineColor(AndroidColor.parseColor(if (isDaylight) "#FFFFFF" else "#F59E0B"))
     )
     style.getLayerAs<LineLayer>(LAYER_ACTIVE_LIFT_CASING)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52"))
+        PropertyFactory.visibility(if (showDifficultyOnRoute) Property.NONE else Property.VISIBLE),
+        PropertyFactory.lineColor(AndroidColor.parseColor(alpenglowHex))
     )
     style.getLayerAs<LineLayer>(LAYER_ACTIVE_LIFT_CORE)?.setProperties(
-        PropertyFactory.lineColor(AndroidColor.parseColor(if (isNight) "#10151C" else "#FFFFFF"))
+        PropertyFactory.lineWidth(if (showDifficultyOnRoute) 3.2f else 3.5f),
+        PropertyFactory.lineColor(
+            AndroidColor.parseColor(
+                if (showDifficultyOnRoute) activeLiftCoreHexFor(lightingMode) else casingHex
+            )
+        ),
+        PropertyFactory.lineDasharray(if (showDifficultyOnRoute) arrayOf(2.2f, 1.8f) else arrayOf(2.0f, 1.6f))
     )
+    style.getLayerAs<SymbolLayer>(LAYER_ACTIVE_CHEVRONS)?.setFilter(
+        if (showDifficultyOnRoute) {
+            Expression.eq(Expression.get("feature_role"), Expression.literal("spine"))
+        } else {
+            Expression.all(
+                Expression.eq(Expression.get("feature_role"), Expression.literal("spine")),
+                Expression.eq(Expression.get("leg_kind"), Expression.literal("ski"))
+            )
+        }
+    )
+    style.getLayerAs<SymbolLayer>(LAYER_ACTIVE_LABELS)?.setProperties(
+        PropertyFactory.textColor(buildRouteLabelColorExpression(lightingMode, gradingSystem)),
+        PropertyFactory.textHaloColor(AndroidColor.parseColor(casingHex)),
+        PropertyFactory.textHaloWidth(if (isAerial) 2.8f else 2.4f),
+        PropertyFactory.textHaloBlur(if (isAerial) 0.35f else 0.0f)
+    )
+}
+
+private fun buildEntityFloatMatchOrLiteral(
+    defaultVal: Float,
+    entries: List<Pair<Set<String>, Float>>
+): Expression {
+    val dedupedStops = LinkedHashMap<String, Float>()
+    for ((ids, value) in entries) {
+        for (rawId in ids) {
+            if (!isSyntheticFocusEntityId(rawId) && rawId !in dedupedStops) {
+                dedupedStops[rawId] = value
+            }
+        }
+    }
+    if (dedupedStops.isEmpty()) {
+        return Expression.literal(defaultVal)
+    }
+    val stops = dedupedStops.entries.map { (id, v) -> Expression.stop(id, v) }.toTypedArray()
+    return Expression.match(
+        Expression.coalesce(Expression.get("logical_entity_id"), Expression.literal("")),
+        Expression.literal(defaultVal),
+        *stops
+    )
+}
+
+private fun applyRouteFocusToSkiVector(style: Style, key: RouteFocusKey) {
+    val activeIds = key.activeEntityIds.filterTo(LinkedHashSet()) { !isSyntheticFocusEntityId(it) }
+    val forkIds = key.forkEntityIds.filterTo(LinkedHashSet()) { !isSyntheticFocusEntityId(it) && it !in activeIds }
+    val altIds = if (key.isRoutePreview) {
+        key.altEntityIds.filterTo(LinkedHashSet()) { !isSyntheticFocusEntityId(it) && it !in activeIds && it !in forkIds }
+    } else {
+        emptySet()
+    }
+    val hasActiveRoute = activeIds.isNotEmpty() || altIds.isNotEmpty()
+    val isAerial = key.lightingMode == MapLightingMode.AERIAL
+
+    // 1. L1 Label deduplication (activeEntityIds removed from base runs-labels / lifts-labels) + fork symbolSortKey
+    style.getLayerAs<SymbolLayer>("runs-labels")?.let { runsLabels ->
+        if (activeIds.isNotEmpty()) {
+            runsLabels.setFilter(
+                Expression.all(
+                    BASE_RUNS_LABELS_FILTER,
+                    Expression.not(
+                        Expression.`in`(
+                            Expression.coalesce(Expression.get("logical_entity_id"), Expression.literal("")),
+                            Expression.literal(activeIds.toTypedArray())
+                        )
+                    )
+                )
+            )
+        } else {
+            runsLabels.setFilter(BASE_RUNS_LABELS_FILTER)
+        }
+        val sortKeyExpr = if (forkIds.isNotEmpty()) {
+            buildEntityFloatMatchOrLiteral(5.0f, listOf(forkIds to 1.0f))
+        } else {
+            Expression.literal(0.0f)
+        }
+        runsLabels.setProperties(PropertyFactory.symbolSortKey(sortKeyExpr))
+    }
+
+    style.getLayerAs<SymbolLayer>("lifts-labels")?.let { liftsLabels ->
+        if (activeIds.isNotEmpty()) {
+            liftsLabels.setFilter(
+                Expression.all(
+                    BASE_LIFTS_LABELS_FILTER,
+                    Expression.not(
+                        Expression.`in`(
+                            Expression.coalesce(Expression.get("logical_entity_id"), Expression.literal("")),
+                            Expression.literal(activeIds.toTypedArray())
+                        )
+                    )
+                )
+            )
+        } else {
+            liftsLabels.setFilter(BASE_LIFTS_LABELS_FILTER)
+        }
+    }
+
+    style.getLayerAs<SymbolLayer>("runs-badges")?.let { runsBadges ->
+        val sortKeyExpr = if (forkIds.isNotEmpty()) {
+            buildEntityFloatMatchOrLiteral(5.0f, listOf(forkIds to 1.0f))
+        } else {
+            Expression.literal(0.0f)
+        }
+        runsBadges.setProperties(PropertyFactory.symbolSortKey(sortKeyExpr))
+    }
+
+    // 2. Q3 (gentle ~55-60%) vs Q1 (100% / baseline) off-route quieting
+    val baseLiftCasingOp = when (key.lightingMode) {
+        MapLightingMode.DAYLIGHT -> 0.78f
+        MapLightingMode.FLAT_LIGHT -> 0.86f
+        MapLightingMode.AERIAL -> 0.88f
+    }
+    val baseLiftSurfaceOp = when (key.lightingMode) {
+        MapLightingMode.DAYLIGHT -> 0.68f
+        MapLightingMode.FLAT_LIGHT -> 0.72f
+        MapLightingMode.AERIAL -> 0.78f
+    }
+    val baseBowlOutlineOp = when (key.lightingMode) {
+        MapLightingMode.DAYLIGHT -> 0.58f
+        MapLightingMode.FLAT_LIGHT -> 0.62f
+        MapLightingMode.AERIAL -> 0.72f
+    }
+
+    if (hasActiveRoute && key.dimOffRouteTrails) {
+        val altStrokeStops = if (altIds.isNotEmpty()) listOf(altIds to 0.82f) else emptyList()
+        val altHaloStops = if (altIds.isNotEmpty()) listOf(altIds to 0.78f) else emptyList()
+        val altLiftStops = if (altIds.isNotEmpty()) listOf(altIds to 0.80f) else emptyList()
+        val altLabelStops = if (altIds.isNotEmpty()) listOf(altIds to 0.85f) else emptyList()
+
+        style.getLayerAs<LineLayer>("runs-stroke")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.56f,
+                    entries = listOf(activeIds to 1.0f, forkIds to 0.95f) + altStrokeStops
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("runs-halo")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.56f else 0.50f,
+                    entries = listOf(activeIds to (if (isAerial) 0.94f else 1.0f), forkIds to 0.90f) + altHaloStops
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("runs-double-black-dash")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.56f,
+                    entries = listOf(activeIds to 1.0f, forkIds to 0.95f) + altStrokeStops
+                )
+            )
+        )
+        style.getLayerAs<SymbolLayer>("runs-badges")?.setProperties(
+            PropertyFactory.iconOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = 0.55f,
+                    entries = listOf(activeIds to 1.0f, forkIds to 0.92f) + altStrokeStops
+                )
+            )
+        )
+        style.getLayerAs<SymbolLayer>("runs-labels")?.setProperties(
+            PropertyFactory.textOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = 0.65f,
+                    entries = listOf(forkIds to 1.0f) + altLabelStops
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("lifts-casing")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.55f,
+                    entries = listOf(activeIds to baseLiftCasingOp) +
+                        if (altIds.isNotEmpty()) listOf(altIds to 0.72f) else emptyList()
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("lifts-gondola")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.55f,
+                    entries = listOf(activeIds to 1.0f) + altLiftStops
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("lifts")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.55f,
+                    entries = listOf(activeIds to 1.0f) + altLiftStops
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("lifts-surface")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.55f,
+                    entries = listOf(activeIds to baseLiftSurfaceOp) +
+                        if (altIds.isNotEmpty()) listOf(altIds to 0.65f) else emptyList()
+                )
+            )
+        )
+        style.getLayerAs<SymbolLayer>("lifts-arrows")?.setProperties(
+            PropertyFactory.iconOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = if (isAerial) 0.58f else 0.55f,
+                    entries = listOf(activeIds to 1.0f) + altLiftStops
+                )
+            )
+        )
+        style.getLayerAs<SymbolLayer>("lifts-labels")?.setProperties(
+            PropertyFactory.textOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = 0.65f,
+                    entries = altLabelStops
+                )
+            )
+        )
+        style.getLayerAs<LineLayer>("bowls-outline")?.setProperties(
+            PropertyFactory.lineOpacity(
+                buildEntityFloatMatchOrLiteral(
+                    defaultVal = 0.45f,
+                    entries = listOf(activeIds to baseBowlOutlineOp)
+                )
+            )
+        )
+    } else {
+        style.getLayerAs<LineLayer>("runs-stroke")?.setProperties(PropertyFactory.lineOpacity(1.0f))
+        style.getLayerAs<LineLayer>("runs-halo")?.setProperties(
+            PropertyFactory.lineOpacity(
+                if (isAerial) {
+                    Expression.match(
+                        Expression.get("difficulty"),
+                        Expression.literal(0.94f),
+                        Expression.stop("black", 0.92f),
+                        Expression.stop("double_black", 0.92f)
+                    )
+                } else {
+                    Expression.literal(1.0f)
+                }
+            )
+        )
+        style.getLayerAs<LineLayer>("runs-double-black-dash")?.setProperties(PropertyFactory.lineOpacity(1.0f))
+        style.getLayerAs<SymbolLayer>("runs-badges")?.setProperties(PropertyFactory.iconOpacity(1.0f))
+        style.getLayerAs<SymbolLayer>("runs-labels")?.setProperties(PropertyFactory.textOpacity(1.0f))
+        style.getLayerAs<LineLayer>("lifts-casing")?.setProperties(PropertyFactory.lineOpacity(baseLiftCasingOp))
+        style.getLayerAs<LineLayer>("lifts-gondola")?.setProperties(PropertyFactory.lineOpacity(1.0f))
+        style.getLayerAs<LineLayer>("lifts")?.setProperties(PropertyFactory.lineOpacity(1.0f))
+        style.getLayerAs<LineLayer>("lifts-surface")?.setProperties(PropertyFactory.lineOpacity(baseLiftSurfaceOp))
+        style.getLayerAs<SymbolLayer>("lifts-arrows")?.setProperties(PropertyFactory.iconOpacity(1.0f))
+        style.getLayerAs<SymbolLayer>("lifts-labels")?.setProperties(PropertyFactory.textOpacity(1.0f))
+        style.getLayerAs<LineLayer>("bowls-outline")?.setProperties(PropertyFactory.lineOpacity(baseBowlOutlineOp))
+    }
+}
+
+internal fun buildActiveRouteFeatures(
+    route: SkiRoute?,
+    gradingSystem: GradingSystem,
+    activeStepIndex: Int?
+): List<Feature> {
+    if (route == null) return emptyList()
+    val features = ArrayList<Feature>()
+
+    // 1. "spine" features: continuous per contiguous leg_kind ("ski" | "lift")
+    var currentSpineLegKind: String? = null
+    var spineCoords = ArrayList<Point>()
+
+    fun flushSpine() {
+        val kind = currentSpineLegKind ?: return
+        if (spineCoords.size >= 2) {
+            val f = Feature.fromGeometry(LineString.fromLngLats(spineCoords))
+            f.addStringProperty("feature_role", "spine")
+            f.addStringProperty("leg_kind", kind)
+            features += f
+        }
+        spineCoords = ArrayList()
+    }
+
+    // 2. "segment" features: per-difficulty LineString with difficulty + leg_kind
+    var currentSegKey: Pair<String, String>? = null
+    var segCoords = ArrayList<Point>()
+
+    fun flushSegment() {
+        val (kind, diff) = currentSegKey ?: return
+        if (segCoords.size >= 2) {
+            val f = Feature.fromGeometry(LineString.fromLngLats(segCoords))
+            f.addStringProperty("feature_role", "segment")
+            f.addStringProperty("leg_kind", kind)
+            f.addStringProperty("difficulty", diff)
+            features += f
+        }
+        segCoords = ArrayList()
+    }
+
+    // 3. "route_label_line" features: one continuous named LineString per coalesced run/lift leg
+    var currentLabelKey: Triple<String, String, String>? = null // (legKind, label, difficulty)
+    var currentLabelPriority = Double.MAX_VALUE
+    var labelCoords = ArrayList<Point>()
+
+    fun flushLabelLine() {
+        val key = currentLabelKey ?: return
+        if (labelCoords.size >= 2) {
+            val f = Feature.fromGeometry(LineString.fromLngLats(labelCoords))
+            f.addStringProperty("feature_role", "route_label_line")
+            f.addStringProperty("leg_kind", key.first)
+            f.addStringProperty("label", key.second)
+            f.addStringProperty("difficulty", key.third)
+            f.addNumberProperty("step_priority", currentLabelPriority)
+            features += f
+        }
+        labelCoords = ArrayList()
+        currentLabelPriority = Double.MAX_VALUE
+    }
+
+    fun appendStepPoints(dest: ArrayList<Point>, step: com.malamute.ski.routing.SkiRouteStep) {
+        for (pt in step.geometry) {
+            val mapPt = Point.fromLngLat(pt.lon, pt.lat)
+            if (dest.isEmpty() || dest.last() != mapPt) {
+                dest += mapPt
+            }
+        }
+    }
+
+    for (stepIdx in route.steps.indices) {
+        val step = route.steps[stepIdx]
+        if (step.kind == StepKind.ARRIVE || step.geometry.size < 2) continue
+
+        val legKind = if (step.kind == StepKind.LIFT) "lift" else "ski"
+        val segDiff = when (step.kind) {
+            StepKind.LIFT -> "lift"
+            StepKind.WALK -> "walk"
+            else -> step.difficulty.wireName
+        }
+
+        if (legKind != currentSpineLegKind) {
+            flushSpine()
+            currentSpineLegKind = legKind
+        }
+        appendStepPoints(spineCoords, step)
+
+        val segKey = legKind to segDiff
+        if (segKey != currentSegKey) {
+            flushSegment()
+            currentSegKey = segKey
+        }
+        appendStepPoints(segCoords, step)
+
+        val labelText = when (step.kind) {
+            StepKind.LIFT -> {
+                if (RouteStepBuilder.isUnnamedEntity(step.name)) "" else step.name.trim().uppercase()
+            }
+            StepKind.RUN, StepKind.BOWL -> {
+                val hasName = !RouteStepBuilder.isUnnamedEntity(step.name)
+                val ref = step.pisteRef.trim()
+                when {
+                    ref.isNotEmpty() && hasName -> "$ref · ${step.name.trim()}"
+                    ref.isNotEmpty() -> ref
+                    hasName -> step.name.trim()
+                    else -> ""
+                }
+            }
+            else -> ""
+        }
+        if (labelText.isNotEmpty()) {
+            val priority = if (activeStepIndex != null) {
+                if (stepIdx >= activeStepIndex) {
+                    (stepIdx - activeStepIndex).toDouble()
+                } else {
+                    (100 + (activeStepIndex - stepIdx)).toDouble()
+                }
+            } else {
+                stepIdx.toDouble()
+            }
+            val labelDiff = if (step.kind == StepKind.LIFT) {
+                "lift"
+            } else if (gradingSystem == GradingSystem.NA && step.difficulty == RawDifficulty.RED) {
+                RawDifficulty.BLUE.wireName
+            } else {
+                step.difficulty.wireName
+            }
+            val lKey = Triple(legKind, labelText, labelDiff)
+            if (lKey != currentLabelKey) {
+                flushLabelLine()
+                currentLabelKey = lKey
+            }
+            if (priority < currentLabelPriority) {
+                currentLabelPriority = priority
+            }
+            appendStepPoints(labelCoords, step)
+        } else {
+            flushLabelLine()
+            currentLabelKey = null
+        }
+    }
+    flushSpine()
+    flushSegment()
+    flushLabelLine()
+
+    if (features.none { it.getStringProperty("feature_role") == "spine" } && route.geometry.size >= 2) {
+        val pts = route.geometry.map { Point.fromLngLat(it.lon, it.lat) }
+        val spineF = Feature.fromGeometry(LineString.fromLngLats(pts))
+        spineF.addStringProperty("feature_role", "spine")
+        spineF.addStringProperty("leg_kind", "ski")
+        features += spineF
+
+        val segF = Feature.fromGeometry(LineString.fromLngLats(pts))
+        segF.addStringProperty("feature_role", "segment")
+        segF.addStringProperty("leg_kind", "ski")
+        segF.addStringProperty("difficulty", route.rawMaxDifficulty.wireName)
+        features += segF
+    }
+    return features
 }
 
 private fun updateOverlaySources(
@@ -2163,9 +3212,8 @@ private fun updateOverlaySources(
     overlay: GraphOverlay,
     candidateRoutes: List<SkiRoute>,
     selectedRouteIndex: Int,
-    pinnedLocation: GeoPoint?,
-    userLocation: GeoPoint?,
-    userBearingDeg: Double? = null
+    activeStepIndex: Int?,
+    gradingSystem: GradingSystem
 ) {
     // 1. Live closed edges & bowls (Crimson)
     val closedFeatures = ArrayList<Feature>()
@@ -2188,49 +3236,12 @@ private fun updateOverlaySources(
     style.getSourceAs<GeoJsonSource>(SRC_AVOIDED_EDGES)
         ?.setGeoJson(FeatureCollection.fromFeatures(avoidedFeatures))
 
-    // 2. Candidate & active routes (split selected route per step into leg_kind = "lift" | "ski")
+    // 2. Candidate & active routes
     val altFeatures = ArrayList<Feature>()
-    val activeFeatures = ArrayList<Feature>()
     val selectedRoute = if (candidateRoutes.isNotEmpty()) {
         val safeIdx = selectedRouteIndex.coerceIn(0, candidateRoutes.lastIndex)
         candidateRoutes.forEachIndexed { idx, route ->
-            if (idx == safeIdx) {
-                var currentLegKind: String? = null
-                var currentCoords = ArrayList<Point>()
-
-                fun flushActiveLeg() {
-                    val kind = currentLegKind ?: return
-                    if (currentCoords.size >= 2) {
-                        val f = Feature.fromGeometry(LineString.fromLngLats(currentCoords))
-                        f.addStringProperty("leg_kind", kind)
-                        activeFeatures += f
-                    }
-                    currentCoords = ArrayList()
-                }
-
-                for (step in route.steps) {
-                    if (step.kind == StepKind.ARRIVE || step.geometry.size < 2) continue
-                    val legKind = if (step.kind == StepKind.LIFT) "lift" else "ski"
-                    if (legKind != currentLegKind) {
-                        flushActiveLeg()
-                        currentLegKind = legKind
-                    }
-                    for (pt in step.geometry) {
-                        val mapPt = Point.fromLngLat(pt.lon, pt.lat)
-                        if (currentCoords.isEmpty() || currentCoords.last() != mapPt) {
-                            currentCoords += mapPt
-                        }
-                    }
-                }
-                flushActiveLeg()
-
-                if (activeFeatures.isEmpty() && route.geometry.size >= 2) {
-                    val pts = route.geometry.map { Point.fromLngLat(it.lon, it.lat) }
-                    val f = Feature.fromGeometry(LineString.fromLngLats(pts))
-                    f.addStringProperty("leg_kind", "ski")
-                    activeFeatures += f
-                }
-            } else if (route.geometry.size >= 2) {
+            if (idx != safeIdx && route.geometry.size >= 2) {
                 val pts = route.geometry.map { Point.fromLngLat(it.lon, it.lat) }
                 altFeatures += Feature.fromGeometry(LineString.fromLngLats(pts))
             }
@@ -2239,12 +3250,27 @@ private fun updateOverlaySources(
     } else {
         null
     }
+    val activeFeatures = buildActiveRouteFeatures(selectedRoute, gradingSystem, activeStepIndex)
+
     style.getSourceAs<GeoJsonSource>(SRC_ALT_ROUTES)
         ?.setGeoJson(FeatureCollection.fromFeatures(altFeatures))
     style.getSourceAs<GeoJsonSource>(SRC_ACTIVE_ROUTE)
         ?.setGeoJson(FeatureCollection.fromFeatures(activeFeatures))
+}
 
-    // 3. Origin & destination pins
+private fun updateRoutePinsSource(
+    style: Style,
+    candidateRoutes: List<SkiRoute>,
+    selectedRouteIndex: Int,
+    pinnedLocation: GeoPoint?,
+    userLocation: GeoPoint?,
+    userBearingDeg: Double? = null
+) {
+    val selectedRoute = if (candidateRoutes.isNotEmpty()) {
+        candidateRoutes[selectedRouteIndex.coerceIn(0, candidateRoutes.lastIndex)]
+    } else {
+        null
+    }
     val pinFeatures = ArrayList<Feature>()
     val originPt = userLocation ?: selectedRoute?.geometry?.firstOrNull()
     if (originPt != null) {
@@ -2639,7 +3665,8 @@ private fun drawClosedPillBadgeBitmap(density: Float): Bitmap {
  * Draws a Slate Ink (#111821 Day / #253040 Night) capsule pill with bold white "AVOIDED" text
  * and a 2dp slate (#94A3B8) keyline halo.
  */
-private fun drawAvoidedPillBadgeBitmap(density: Float, isNight: Boolean): Bitmap {
+private fun drawAvoidedPillBadgeBitmap(density: Float, lightingMode: MapLightingMode): Bitmap {
+    val isDarkOverlay = lightingMode != MapLightingMode.DAYLIGHT
     val haloPx = 2f * density
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
@@ -2668,7 +3695,7 @@ private fun drawAvoidedPillBadgeBitmap(density: Float, isNight: Boolean): Bitmap
 
     val innerRect = RectF(haloPx, haloPx, totalW - haloPx, totalH - haloPx)
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor(if (isNight) "#253040" else "#111821")
+        color = AndroidColor.parseColor(if (isDarkOverlay) "#253040" else "#111821")
         style = Paint.Style.FILL
     }
     canvas.drawRoundRect(innerRect, pillH / 2f, pillH / 2f, fillPaint)
@@ -2680,11 +3707,11 @@ private fun drawAvoidedPillBadgeBitmap(density: Float, isNight: Boolean): Bitmap
 }
 
 /**
- * Draws a crisp white forward chevron pointing RIGHT (+X east) so MapLibre
- * SYMBOL_PLACEMENT_LINE + ICON_ROTATION_ALIGNMENT_MAP aligns it along polyline direction.
+ * Draws a haloed directional chevron pointing RIGHT (+X east) with a 1.3dp dark outer stroke
+ * beneath a white inner stroke so chevrons never vanish over Night's light Black runs.
  */
-private fun drawRouteChevronBitmap(density: Float): Bitmap {
-    val size = (16f * density).roundToInt().coerceAtLeast(16)
+private fun drawRouteChevronBitmap(density: Float, lightingMode: MapLightingMode): Bitmap {
+    val size = (18f * density).roundToInt().coerceAtLeast(18)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
@@ -2693,10 +3720,23 @@ private fun drawRouteChevronBitmap(density: Float): Bitmap {
         lineTo(size * 0.72f, size * 0.50f)
         lineTo(size * 0.30f, size * 0.78f)
     }
+    val innerWidth = 2.2f * density
+    val haloWidth = innerWidth + 2.6f * density // 1.3dp outer stroke around each side
+    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(
+            if (lightingMode == MapLightingMode.DAYLIGHT) "#111821" else "#0B1017"
+        )
+        style = Paint.Style.STROKE
+        strokeWidth = haloWidth
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    canvas.drawPath(path, haloPaint)
+
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 2.4f * density
+        strokeWidth = innerWidth
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -2709,13 +3749,13 @@ private fun drawRouteChevronBitmap(density: Float): Bitmap {
  * optional daylight contact shadow ellipse, uniform 2dp white keyline halo, and
  * Alpenglow Magenta tinted body with evenOdd center cutout.
  */
-private fun drawDestPinBitmap(context: Context, density: Float, isNight: Boolean): Bitmap {
+private fun drawDestPinBitmap(context: Context, density: Float, lightingMode: MapLightingMode): Bitmap {
     val w = (32f * density).roundToInt().coerceAtLeast(32)
     val h = (40f * density).roundToInt().coerceAtLeast(40)
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    if (!isNight) {
+    if (lightingMode == MapLightingMode.DAYLIGHT) {
         val cx = w / 2f
         val cy = 38.4f * density
         val outerShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2744,7 +3784,7 @@ private fun drawDestPinBitmap(context: Context, density: Float, isNight: Boolean
 
     val bodyDrawable = ContextCompat.getDrawable(context, R.drawable.ic_map_dest_pin_body)?.mutate()
     if (bodyDrawable != null) {
-        bodyDrawable.setTint(AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52"))
+        bodyDrawable.setTint(AndroidColor.parseColor(alpenglowHexFor(lightingMode)))
         bodyDrawable.setBounds(0, 0, w, h)
         bodyDrawable.draw(canvas)
     }
@@ -2912,7 +3952,7 @@ private fun drawLodgeMarkerBitmap(
 /**
  * Draws a white-haloed rider origin puck with Slate Ink ring and Alpenglow core.
  */
-private fun drawOriginPuckBitmap(density: Float, isNight: Boolean): Bitmap {
+private fun drawOriginPuckBitmap(density: Float, lightingMode: MapLightingMode): Bitmap {
     val size = (24f * density).roundToInt().coerceAtLeast(24)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -2931,7 +3971,7 @@ private fun drawOriginPuckBitmap(density: Float, isNight: Boolean): Bitmap {
     canvas.drawCircle(c, c, size * 0.36f, ringPaint)
 
     val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52")
+        color = AndroidColor.parseColor(alpenglowHexFor(lightingMode))
         style = Paint.Style.FILL
     }
     canvas.drawCircle(c, c, size * 0.24f, corePaint)
@@ -2942,7 +3982,7 @@ private fun drawOriginPuckBitmap(density: Float, isNight: Boolean): Bitmap {
  * Draws a 20% Alpenglow heading cone + directional arrow pointing UP (0 deg North)
  * around the origin puck for map-aligned bearing rotation.
  */
-private fun drawOriginPuckDirBitmap(density: Float, isNight: Boolean): Bitmap {
+private fun drawOriginPuckDirBitmap(density: Float, lightingMode: MapLightingMode): Bitmap {
     val size = (56f * density).roundToInt().coerceAtLeast(56)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -2950,7 +3990,7 @@ private fun drawOriginPuckDirBitmap(density: Float, isNight: Boolean): Bitmap {
 
     val coneR = 26f * density
     val conePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isNight) {
+        color = if (lightingMode != MapLightingMode.DAYLIGHT) {
             AndroidColor.argb(76, 229, 69, 123)
         } else {
             AndroidColor.argb(51, 184, 29, 82)
@@ -2981,7 +4021,7 @@ private fun drawOriginPuckDirBitmap(density: Float, isNight: Boolean): Bitmap {
     canvas.drawPath(arrow, arrowHaloPaint)
 
     val arrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor(if (isNight) "#E5457B" else "#B81D52")
+        color = AndroidColor.parseColor(alpenglowHexFor(lightingMode))
         style = Paint.Style.FILL
     }
     canvas.drawPath(arrow, arrowFillPaint)

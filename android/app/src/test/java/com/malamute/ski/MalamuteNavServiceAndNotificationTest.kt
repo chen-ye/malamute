@@ -411,7 +411,7 @@ class MalamuteNavServiceAndNotificationTest {
         routeUuid = "r1",
         stepUuid = stepId,
         type = CueType.LIFT_BOARDING,
-        spokenText = "On Panorama Express.",
+        spokenText = "Riding on Panorama Express.",
         garminTitle = null,
         garminBody = null,
         distanceMeters = 900.0,

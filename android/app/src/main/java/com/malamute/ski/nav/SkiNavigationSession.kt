@@ -545,11 +545,12 @@ class SkiNavigationSession(
                     }
                 }
 
-                val preferredLoc = if (trip.deviation is RouteDeviation.NoDeviation) {
-                    trip.snappedUserLocation
-                } else {
-                    trip.userLocation
-                }
+                val rawAndroidLoc = locationProvider.latestRawLocation.value
+                val (rawUserGeoPoint, rawUserBearingDeg) = resolveVisualUserLocationAndBearing(
+                    rawTripLocation = trip.userLocation,
+                    snappedTripLocation = trip.snappedUserLocation,
+                    latestRawAndroidLocation = rawAndroidLoc
+                )
                 val isLift = curMeta?.kind == StepKind.LIFT
 
                 _uiState.value = ActiveNavUiSnapshot(
@@ -569,13 +570,30 @@ class SkiNavigationSession(
                     isOffRoute = isOffRoute,
                     isRecalculating = navState.isCalculatingNewRoute,
                     isMuted = cueScheduler.isMuted.value,
-                    userGeoPoint = GeoPoint(preferredLoc.coordinates.lat, preferredLoc.coordinates.lng),
-                    userBearingDeg = preferredLoc.courseOverGround?.degrees?.toDouble()
-                        ?: locationProvider.latestRawLocation.value?.takeIf { it.hasBearing() }?.bearing?.toDouble(),
+                    userGeoPoint = rawUserGeoPoint,
+                    userBearingDeg = rawUserBearingDeg,
                     lastCue = cueScheduler.lastCue.value,
                     destinationLabel = skiRoute?.destinationLabel ?: curMeta?.destinationLabel ?: ""
                 )
             }
         }
     }
+}
+
+internal fun resolveVisualUserLocationAndBearing(
+    rawTripLocation: uniffi.ferrostar.UserLocation?,
+    snappedTripLocation: uniffi.ferrostar.UserLocation,
+    latestRawAndroidLocation: Location?
+): Pair<GeoPoint, Double?> {
+    val rawGeoPoint = rawTripLocation?.let {
+        GeoPoint(it.coordinates.lat, it.coordinates.lng)
+    } ?: latestRawAndroidLocation?.let {
+        GeoPoint(it.latitude, it.longitude)
+    } ?: GeoPoint(snappedTripLocation.coordinates.lat, snappedTripLocation.coordinates.lng)
+
+    val rawBearingDeg = rawTripLocation?.courseOverGround?.degrees?.toDouble()
+        ?: latestRawAndroidLocation?.takeIf { it.hasBearing() }?.bearing?.toDouble()
+        ?: snappedTripLocation.courseOverGround?.degrees?.toDouble()
+
+    return rawGeoPoint to rawBearingDeg
 }

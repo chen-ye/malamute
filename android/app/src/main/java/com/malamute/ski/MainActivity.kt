@@ -1482,6 +1482,27 @@ fun MalamuteApp(
         }
     }
 
+    val activeMapStepIndex = remember(
+        navSessionMode,
+        stepPreviewIndex,
+        navUiState.activeSkiRoute,
+        navUiState.currentStepMeta?.stepId
+    ) {
+        when (navSessionMode) {
+            NavSessionMode.STEP_PREVIEW -> stepPreviewIndex
+            NavSessionMode.LIVE, NavSessionMode.HIGH_FIDELITY_SIM -> {
+                val route = navUiState.activeSkiRoute
+                val curId = navUiState.currentStepMeta?.stepId
+                if (route != null && curId != null) {
+                    route.steps.indexOfFirst { it.stepId == curId }.takeIf { it >= 0 }
+                } else {
+                    null
+                }
+            }
+            null -> null
+        }
+    }
+
     MalamuteTheme(forceNightMode = isNight) {
         Box(modifier = Modifier.fillMaxSize()) {
             // Continuously mounted MapLibre surface at index 0
@@ -1522,6 +1543,9 @@ fun MalamuteApp(
                 isNetworkValidated = isNetworkValidated,
                 worldBasemapEnabled = appSettings.worldBasemapEnabled,
                 onAerialTileErrorChanged = { hasError -> hasAerialTileError = hasError },
+                showDifficultyOnRoute = appSettings.showDifficultyOnRoute,
+                dimOffRouteTrails = appSettings.dimOffRouteTrails,
+                activeStepIndex = activeMapStepIndex,
                 gesturesLocked = isLockScreenMode,
                 onLockedGestureAttempt = {
                     navHintMessage = "Unlock phone to pan map"
@@ -2102,7 +2126,12 @@ fun MalamuteApp(
                 val prevOverlay = graphOverlay
                 val prevRoute = navUiState.activeSkiRoute
                 val cleanIds = idsToAvoid
-                    .filter { it.isNotBlank() && !it.startsWith("snap:") && !it.startsWith("walk:") }
+                    .filter {
+                        it.isNotBlank() &&
+                            !it.startsWith("snap:") &&
+                            !it.startsWith("walk:") &&
+                            !it.startsWith("plaza:")
+                    }
                     .ifEmpty { listOf(primaryEntityId) }
                 var nextOverlay = prevOverlay
                 for (eid in cleanIds) {
@@ -2166,7 +2195,12 @@ fun MalamuteApp(
                 )
                 val prevOverlay = graphOverlay
                 val cleanIds = idsToAvoid
-                    .filter { it.isNotBlank() && !it.startsWith("snap:") && !it.startsWith("walk:") }
+                    .filter {
+                        it.isNotBlank() &&
+                            !it.startsWith("snap:") &&
+                            !it.startsWith("walk:") &&
+                            !it.startsWith("plaza:")
+                    }
                     .ifEmpty { listOf(primaryEntityId) }
                 var nextOverlay = prevOverlay
                 for (eid in cleanIds) {
@@ -3183,7 +3217,8 @@ private fun isClosableStep(meta: SkiStepMeta?): Boolean =
         meta.kind != StepKind.WALK &&
         meta.primaryEntityId.isNotBlank() &&
         !meta.primaryEntityId.startsWith("snap:") &&
-        !meta.primaryEntityId.startsWith("walk:")
+        !meta.primaryEntityId.startsWith("walk:") &&
+        !meta.primaryEntityId.startsWith("plaza:")
 
 private fun isDebuggableApp(context: Context): Boolean =
     (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0

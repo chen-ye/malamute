@@ -183,7 +183,9 @@ data class SkiRoute(
     val maxDifficulty: DifficultyTier,
     val rawMaxDifficulty: RawDifficulty,
     val legRibbons: List<RouteLegRibbon>,
-    val edgeIdsUsed: List<Long>
+    val edgeIdsUsed: List<Long>,
+    val semanticRouteSignature: List<String> = canonicalEntitySignature,
+    val matchedTradeOffs: List<RouteTradeOff> = listOf(tradeOff)
 )
 
 data class RouteSearchResult(

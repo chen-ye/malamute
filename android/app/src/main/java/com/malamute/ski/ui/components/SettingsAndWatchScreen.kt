@@ -341,6 +341,24 @@ fun SettingsAndWatchScreen(
                                     onSettingsChange(settings.copy(worldBasemapEnabled = enabled))
                                 }
                             )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Show Trail Color on Route",
+                                subtitle = "Show difficulty colors along your route; turn off for a solid route line",
+                                checked = settings.showDifficultyOnRoute,
+                                onCheckedChange = { enabled ->
+                                    onSettingsChange(settings.copy(showDifficultyOnRoute = enabled))
+                                }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Dim Off-Route Trails",
+                                subtitle = "Soften unrelated runs and lifts while previewing or navigating",
+                                checked = settings.dimOffRouteTrails,
+                                onCheckedChange = { enabled ->
+                                    onSettingsChange(settings.copy(dimOffRouteTrails = enabled))
+                                }
+                            )
                         }
                     }
 

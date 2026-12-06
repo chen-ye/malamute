@@ -202,21 +202,21 @@ Built-in resorts live in `compiler/malamute_pack/resorts.py` (`RESORTS`):
 
 | ID | Resort Name | BBox `(min_lon, min_lat, max_lon, max_lat)` | Grading | Size Cap | Built Stats (`manifest.json`) |
 |---|---|---|---|---|---|
-| `mammoth` | Mammoth Mountain | `(-119.070, 37.610, -118.990, 37.665)` | `NA` | `8 MiB` | `3,100` nodes · `6,724` edges · `0` bowls · `80` POIs (`2,862,130 B`) |
-| `palisades` | Palisades Tahoe | `(-120.295, 39.155, -120.215, 39.210)` | `NA` | `8 MiB` | `4,279` nodes · `14,492` edges · `13` bowls · `94` POIs (`3,553,687 B`) |
-| `heavenly` | Heavenly Mountain Resort | `(-119.946, 38.911, -119.878, 38.970)` | `NA` | `8 MiB` | `3,818` nodes · `10,372` edges · `0` bowls · `150` POIs (`3,211,982 B`) |
-| `northstar` | Northstar California | `(-120.172, 39.235, -120.115, 39.281)` | `NA` | `8 MiB` | `1,974` nodes · `6,272` edges · `1` bowl · `72` POIs (`1,619,902 B`) |
-| `kirkwood` | Kirkwood Mountain Resort | `(-120.091, 38.655, -120.041, 38.696)` | `NA` | `8 MiB` | `920` nodes · `2,084` edges · `0` bowls · `54` POIs (`2,096,581 B`) |
-| `sugar_bowl` | Sugar Bowl Resort | `(-120.357, 39.285, -120.314, 39.316)` | `NA` | `8 MiB` | `1,342` nodes · `3,427` edges · `10` bowls · `49` POIs (`1,769,932 B`) |
-| `sierra_at_tahoe` | Sierra-at-Tahoe | `(-120.103, 38.785, -120.049, 38.807)` | `NA` | `8 MiB` | `728` nodes · `1,955` edges · `3` bowls · `31` POIs (`1,780,900 B`) |
-| `mt_rose` | Mt. Rose Ski Tahoe | `(-119.898, 39.308, -119.868, 39.3302)` | `NA` | `8 MiB` | `948` nodes · `2,062` edges · `2` bowls · `24` POIs (`1,297,542 B`) |
-| `crystal_mountain` | Crystal Mountain | `(-121.511, 46.907, -121.465, 46.965)` | `NA` | `8 MiB` | `1,539` nodes · `3,559` edges · `8` bowls · `67` POIs (`2,130,531 B`) |
-| `snoqualmie` | The Summit at Snoqualmie | `(-121.431, 47.379, -121.393, 47.428)` | `NA` | `8 MiB` | `1,474` nodes · `4,502` edges · `6` bowls · `60` POIs (`1,652,619 B`) |
-| `alpental` | Alpental | `(-121.464, 47.432, -121.416, 47.460)` | `NA` | `8 MiB` | `1,178` nodes · `2,904` edges · `6` bowls · `25` POIs (`1,633,060 B`) |
-| `stevens_pass` | Stevens Pass | `(-121.113, 47.723, -121.065, 47.748)` | `NA` | `8 MiB` | `1,316` nodes · `6,580` edges · `12` bowls · `22` POIs (`1,559,497 B`) |
-| `mt_baker` | Mt. Baker Ski Area | `(-121.688, 48.844, -121.644, 48.867)` | `NA` | `8 MiB` | `730` nodes · `1,702` edges · `1` bowl · `49` POIs (`1,434,628 B`) |
-| `mt_bachelor` | Mt. Bachelor | `(-121.725, 43.957, -121.643, 44.020)` | `NA` | `8 MiB` | `3,176` nodes · `6,701` edges · `15` bowls · `40` POIs (`2,266,764 B`) |
-| `whistler` | Whistler Blackcomb | `(-123.005, 50.045, -122.875, 50.130)` | `NA` | `12 MiB` | `21,211` nodes · `61,148` edges · `71` bowls · `276` POIs (`5,477,216 B`) |
+| `mammoth` | Mammoth Mountain | `(-119.070, 37.610, -118.990, 37.665)` | `NA` | `8 MiB` | `3,073` nodes · `4,685` edges · `0` bowls · `43` POIs (`2,787,316 B`) |
+| `palisades` | Palisades Tahoe | `(-120.295, 39.155, -120.215, 39.210)` | `NA` | `8 MiB` | `4,006` nodes · `6,399` edges · `13` bowls · `61` POIs (`3,255,330 B`) |
+| `heavenly` | Heavenly Mountain Resort | `(-119.946, 38.911, -119.878, 38.970)` | `NA` | `8 MiB` | `3,803` nodes · `5,701` edges · `0` bowls · `118` POIs (`3,046,614 B`) |
+| `northstar` | Northstar California | `(-120.172, 39.235, -120.115, 39.281)` | `NA` | `8 MiB` | `1,879` nodes · `2,812` edges · `1` bowl · `45` POIs (`1,498,243 B`) |
+| `kirkwood` | Kirkwood Mountain Resort | `(-120.091, 38.655, -120.041, 38.696)` | `NA` | `8 MiB` | `922` nodes · `1,205` edges · `0` bowls · `52` POIs (`2,067,586 B`) |
+| `sugar_bowl` | Sugar Bowl Resort | `(-120.357, 39.285, -120.314, 39.316)` | `NA` | `8 MiB` | `1,325` nodes · `2,060` edges · `10` bowls · `25` POIs (`1,719,075 B`) |
+| `sierra_at_tahoe` | Sierra-at-Tahoe | `(-120.103, 38.785, -120.049, 38.807)` | `NA` | `8 MiB` | `721` nodes · `1,044` edges · `3` bowls · `17` POIs (`1,750,316 B`) |
+| `mt_rose` | Mt. Rose Ski Tahoe | `(-119.898, 39.308, -119.868, 39.3302)` | `NA` | `8 MiB` | `939` nodes · `1,107` edges · `2` bowls · `12` POIs (`1,263,461 B`) |
+| `crystal_mountain` | Crystal Mountain | `(-121.511, 46.907, -121.465, 46.965)` | `NA` | `8 MiB` | `1,388` nodes · `1,864` edges · `8` bowls · `50` POIs (`2,064,569 B`) |
+| `snoqualmie` | The Summit at Snoqualmie | `(-121.431, 47.379, -121.393, 47.428)` | `NA` | `8 MiB` | `1,518` nodes · `2,144` edges · `6` bowls · `58` POIs (`1,572,248 B`) |
+| `alpental` | Alpental | `(-121.464, 47.432, -121.416, 47.460)` | `NA` | `8 MiB` | `1,177` nodes · `1,629` edges · `6` bowls · `18` POIs (`1,586,998 B`) |
+| `stevens_pass` | Stevens Pass | `(-121.113, 47.723, -121.065, 47.748)` | `NA` | `8 MiB` | `1,307` nodes · `2,415` edges · `12` bowls · `22` POIs (`1,419,543 B`) |
+| `mt_baker` | Mt. Baker Ski Area | `(-121.688, 48.844, -121.644, 48.867)` | `NA` | `8 MiB` | `729` nodes · `1,032` edges · `1` bowl · `49` POIs (`1,410,175 B`) |
+| `mt_bachelor` | Mt. Bachelor | `(-121.725, 43.957, -121.643, 44.020)` | `NA` | `8 MiB` | `3,163` nodes · `4,554` edges · `15` bowls · `24` POIs (`2,184,423 B`) |
+| `whistler` | Whistler Blackcomb | `(-123.005, 50.045, -122.875, 50.130)` | `NA` | `12 MiB` | `21,158` nodes · `34,254` edges · `71` bowls · `264` POIs (`4,483,267 B`) |
 
 To add a new resort:
 

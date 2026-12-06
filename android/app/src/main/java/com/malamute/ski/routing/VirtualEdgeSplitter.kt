@@ -71,6 +71,8 @@ data class SplitGraphQuery(
     val destLabel: String,
     val originNodeIndexExact: Int? = null,
     val destNodeIndexExact: Int? = null,
+    val destNodeIndicesExact: Set<Int> = emptySet(),
+    val destGoalRadiusM: Double = 0.0,
     val outgoingFromOrigin: List<OutgoingVirtualEdge> = emptyList(),
     val incomingToDest: List<IncomingVirtualEdge> = emptyList(),
     val directEdges: List<DirectVirtualEdge> = emptyList(),
@@ -79,7 +81,10 @@ data class SplitGraphQuery(
     val forcedMidLiftCabinNodeIdx: Int? = null,
     val forcedMidLiftEntityIds: Set<String> = emptySet(),
     val failureReason: String? = null
-)
+) {
+    fun isExactDestNode(nodeIdx: Int): Boolean =
+        destNodeIndexExact == nodeIdx || nodeIdx in destNodeIndicesExact
+}
 
 object VirtualEdgeSplitter {
     const val PISTE_MAX_SNAP_M = 50.0
@@ -120,7 +125,14 @@ object VirtualEdgeSplitter {
             if (overlay.isBlocked(e.logicalEntityId)) continue
 
             val proj = GeoMath.projectPointOntoPolyline(lat, lon, e.coords)
-            val maxDist = if (e.edgeKind == EdgeKind.WALK_CONNECTOR) WALK_MAX_SNAP_M else PISTE_MAX_SNAP_M
+            val maxDist = if (
+                e.edgeKind == EdgeKind.WALK_CONNECTOR &&
+                (e.logicalEntityId.startsWith("footway:") || e.logicalEntityId.startsWith("plaza:"))
+            ) {
+                WALK_MAX_SNAP_M
+            } else {
+                PISTE_MAX_SNAP_M
+            }
             if (proj.distanceM > maxDist) continue
 
             val fromEle = graph.nodes.getOrNull(e.fromIndex)?.eleM ?: 0.0
@@ -358,6 +370,8 @@ object VirtualEdgeSplitter {
         var destPt = originPt
         var destLabel = "Destination"
         var destNodeExact: Int? = null
+        var destNodeIndicesExact: Set<Int> = emptySet()
+        var destGoalRadiusM = 0.0
         var destSnaps: List<SnapCandidate> = emptyList()
         val incomingToDest = ArrayList<IncomingVirtualEdge>()
         var destBowlMatches: List<Pair<BowlPolygon, Double>> = emptyList()
@@ -395,7 +409,7 @@ object VirtualEdgeSplitter {
                         failureReason = reason
                     )
                 }
-                val targetNodeIdx = resolveEntityTargetNodeIndex(graph, destination)
+                val resolvedTarget = resolveEntityTargetNodes(graph, destination)
                     ?: return SplitGraphQuery(
                         originPoint = originPt,
                         destPoint = originPt,
@@ -403,9 +417,11 @@ object VirtualEdgeSplitter {
                         destLabel = destLabel,
                         failureReason = "Destination ${destination.label} has no routable graph node"
                     )
-                val targetNode = graph.nodes[targetNodeIdx]
+                val targetNode = graph.nodes[resolvedTarget.primaryNodeIndex]
                 destPt = GeoPoint(targetNode.lat, targetNode.lon)
-                destNodeExact = targetNodeIdx
+                destNodeExact = resolvedTarget.primaryNodeIndex
+                destNodeIndicesExact = resolvedTarget.acceptedNodeIndices
+                destGoalRadiusM = resolvedTarget.goalRadiusM
             }
 
             is RouteDestination.SurfacePoint -> {
@@ -518,6 +534,8 @@ object VirtualEdgeSplitter {
             destLabel = destLabel,
             originNodeIndexExact = originNodeExact,
             destNodeIndexExact = destNodeExact,
+            destNodeIndicesExact = destNodeIndicesExact,
+            destGoalRadiusM = destGoalRadiusM,
             outgoingFromOrigin = outgoingFromOrigin,
             incomingToDest = incomingToDest,
             directEdges = directEdges,
@@ -547,48 +565,72 @@ object VirtualEdgeSplitter {
         return rideEdges.minByOrNull { graph.nodes[it.fromIndex].eleM }
     }
 
-    private fun resolveEntityTargetNodeIndex(
+    private data class ResolvedEntityTarget(
+        val primaryNodeIndex: Int,
+        val acceptedNodeIndices: Set<Int>,
+        val goalRadiusM: Double
+    )
+
+    private fun resolveEntityTargetNodes(
         graph: SkiGraph,
         target: RouteDestination.LogicalEntityTarget
-    ): Int? {
+    ): ResolvedEntityTarget? {
         val edgeIndices = graph.edgesByLogicalEntityId[target.logicalEntityId] ?: return null
         val edges = edgeIndices.map { graph.edges[it] }
         if (edges.isEmpty()) return null
 
         if (target.logicalEntityId.startsWith("lift:")) {
-            if (target.preferTop) {
+            val idx = if (target.preferTop) {
                 edges.filter { it.edgeKind == EdgeKind.LIFT_ALIGHT && it.toIndex >= 0 }
                     .map { it.toIndex }
                     .maxByOrNull { graph.nodes[it].eleM }
-                    ?.let { return it }
-                edges.filter { it.edgeKind == EdgeKind.LIFT_RIDE && it.eleDeltaM >= 0.0 && it.toIndex >= 0 }
-                    .map { it.toIndex }
-                    .maxByOrNull { graph.nodes[it].eleM }
-                    ?.let { return it }
-                edges.filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
+                    ?: edges.filter { it.edgeKind == EdgeKind.LIFT_RIDE && it.eleDeltaM >= 0.0 && it.toIndex >= 0 }
+                        .map { it.toIndex }
+                        .maxByOrNull { graph.nodes[it].eleM }
+                    ?: edges.filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
+                        .map { it.fromIndex }
+                        .maxByOrNull { graph.nodes[it].eleM }
+                    ?: edges.map { it.toIndex }.filter { it >= 0 }.maxByOrNull { graph.nodes[it].eleM }
+            } else {
+                val groundIndices = edges
+                    .filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
                     .map { it.fromIndex }
-                    .maxByOrNull { graph.nodes[it].eleM }
-                    ?.let { return it }
-                return edges.map { it.toIndex }.filter { it >= 0 }.maxByOrNull { graph.nodes[it].eleM }
-            }
-            // Route to lowest GROUND_STATION for lift boarding
-            val groundIndices = edges
-                .filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
-                .map { it.fromIndex }
-            if (groundIndices.isNotEmpty()) {
-                return groundIndices.minByOrNull { graph.nodes[it].eleM }
-            }
-            return edges.firstOrNull { it.fromIndex >= 0 }?.fromIndex
+                if (groundIndices.isNotEmpty()) {
+                    groundIndices.minByOrNull { graph.nodes[it].eleM }
+                } else {
+                    edges.firstOrNull { it.fromIndex >= 0 }?.fromIndex
+                }
+            } ?: return null
+            return ResolvedEntityTarget(idx, setOf(idx), 0.0)
         }
 
-        // For runs or bowls: highest entry node (preferTop) or lowest exit node
+        // For runs or bowls: highest entry node (preferTop) or lowest exit node;
+        // preferTop runs accept any node in the top 15% of the run's vertical span.
         val surfaceEdges = edges.filter { it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE }
         val pool = if (surfaceEdges.isNotEmpty()) surfaceEdges else edges
-        return if (target.preferTop) {
-            pool.map { it.fromIndex }.filter { it >= 0 }.maxByOrNull { graph.nodes[it].eleM }
-        } else {
-            pool.map { it.toIndex }.filter { it >= 0 }.minByOrNull { graph.nodes[it].eleM }
+        if (!target.preferTop) {
+            val botIdx = pool.map { it.toIndex }.filter { it >= 0 }.minByOrNull { graph.nodes[it].eleM }
+                ?: return null
+            return ResolvedEntityTarget(botIdx, setOf(botIdx), 0.0)
         }
+        val topIdx = pool.map { it.fromIndex }.filter { it >= 0 }.maxByOrNull { graph.nodes[it].eleM }
+            ?: return null
+        val allPoolNodes = LinkedHashSet<Int>()
+        for (e in pool) {
+            if (e.fromIndex >= 0) allPoolNodes.add(e.fromIndex)
+            if (e.toIndex >= 0) allPoolNodes.add(e.toIndex)
+        }
+        val minEle = allPoolNodes.minOf { graph.nodes[it].eleM }
+        val maxEle = allPoolNodes.maxOf { graph.nodes[it].eleM }
+        val span = (maxEle - minEle).coerceAtLeast(0.0)
+        val cutoffEle = maxEle - 0.15 * span
+        val top15Set = allPoolNodes.filter { graph.nodes[it].eleM >= cutoffEle - 1e-6 }.toSet()
+        val topNode = graph.nodes[topIdx]
+        val radiusM = top15Set.maxOfOrNull { idx ->
+            val n = graph.nodes[idx]
+            GeoMath.haversineMeters(topNode.lat, topNode.lon, n.lat, n.lon)
+        } ?: 0.0
+        return ResolvedEntityTarget(topIdx, top15Set, radiusM)
     }
 
     private fun buildBowlVirtualConnectionsForOrigin(

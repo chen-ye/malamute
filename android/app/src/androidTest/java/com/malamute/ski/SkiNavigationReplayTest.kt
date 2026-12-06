@@ -715,6 +715,97 @@ class SkiNavigationReplayTest {
         }
     }
 
+    @Test
+    fun scenarioH_visualPuckUsesUnsnappedRawGpsWhileProgressUsesSnappedLocation() = runBlocking {
+        val advCenter = mammoth.pois.first { it.name == "Adventure Center" }
+        val dest = RouteDestination.PoiTarget(advCenter)
+        val profile = RiderProfile(maxDifficulty = DifficultyTier.BLACK)
+        val route = mammoth.edges
+            .asSequence()
+            .filter {
+                it.edgeKind == EdgeKind.RUN &&
+                    it.lengthM >= 180.0 &&
+                    !com.malamute.ski.routing.RouteStepBuilder.isUnnamedEntity(it.name) &&
+                    it.coords.size >= 2
+            }
+            .mapNotNull { edge ->
+                val p = GeoMath.slicePolyline(edge.coords, 0.1, 0.1).firstOrNull() ?: return@mapNotNull null
+                SkiRouter.route(mammoth, RouteOrigin.SurfacePoint(p.lat, p.lon), dest, profile)
+                    .routes
+                    .firstOrNull { r ->
+                        r.steps.size >= 3 &&
+                            r.steps[0].kind == StepKind.RUN &&
+                            r.steps[0].geometry.size >= 2 &&
+                            r.steps[0].distanceMeters >= 150.0
+                    }
+            }
+            .firstOrNull()
+            ?: error("Expected Mammoth route starting on >= 150m RUN step")
+
+        val firstStep = route.steps[0]
+        val startPt = firstStep.geometry.first()
+        val midProj = GeoMath.projectPointOntoPolyline(
+            GeoMath.slicePolyline(firstStep.geometry, 0.45, 0.45).first().lat,
+            GeoMath.slicePolyline(firstStep.geometry, 0.45, 0.45).first().lon,
+            firstStep.geometry
+        )
+        val midOnTrail = GeoMath.slicePolyline(firstStep.geometry, 0.45, 0.45).first()
+        val trailBearing = midProj.segmentBearingDeg
+        // 25m lateral offset stays well inside 55m offRouteThresholdRunM (NoDeviation) so Ferrostar snaps progress
+        val offCenterRawPt = offsetPoint(midOnTrail, (trailBearing + 90.0) % 360.0, 25.0)
+        val rawCourseDeg = ((trailBearing + 35.0) % 360.0).toFloat()
+
+        val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val gpxFactory = GpxReplayLocationProvider(emptyList())
+        val startLoc = gpxFactory.buildLocation(
+            0,
+            GpxTrackPoint(startPt.lat, startPt.lon, timeMs = 1_735_000_000_000L, speedMps = 12.0f, bearingDeg = trailBearing.toFloat())
+        )
+        val locProvider = SkiLocationProvider(initialLocation = startLoc, scope = sessionScope)
+        val session = SkiNavigationSession(
+            locationProvider = locProvider,
+            config = SkiNavigationConfig(minimumTimeBeforeRecalculation = 0.milliseconds),
+            graphProvider = { mammoth },
+            scope = sessionScope
+        )
+
+        try {
+            session.startNavigation(mammoth, route, dest, profile, GraphOverlay())
+            waitUntil(timeoutMs = 5_000L) {
+                session.uiState.value.isNavigating && session.uiState.value.currentStepMeta?.stepId == firstStep.stepId
+            }
+            val initialDist = session.uiState.value.distanceToNextManeuverM
+
+            val offCenterLoc = gpxFactory.buildLocation(
+                1,
+                GpxTrackPoint(offCenterRawPt.lat, offCenterRawPt.lon, timeMs = 1_735_000_005_000L, speedMps = 12.0f, bearingDeg = rawCourseDeg)
+            )
+            locProvider.emitLocation(offCenterLoc)
+            waitUntil(timeoutMs = 5_000L) {
+                val pt = session.uiState.value.userGeoPoint ?: return@waitUntil false
+                GeoMath.haversineMeters(pt.lat, pt.lon, offCenterRawPt.lat, offCenterRawPt.lon) < 2.0 &&
+                    session.uiState.value.distanceToNextManeuverM < initialDist - 15.0
+            }
+
+            val snap = session.uiState.value
+            val puck = snap.userGeoPoint!!
+            val distFromRaw = GeoMath.haversineMeters(puck.lat, puck.lon, offCenterRawPt.lat, offCenterRawPt.lon)
+            val distFromTrail = GeoMath.projectPointOntoPolyline(puck.lat, puck.lon, firstStep.geometry).distanceM
+            assertTrue("Visual puck must track unsnapped raw GPS (<2m away), was ${distFromRaw}m", distFromRaw < 2.0)
+            assertTrue("Visual puck must remain unsnapped (~25m off trail centerline), was ${distFromTrail}m", distFromTrail >= 18.0)
+            assertEquals("Expected zero reroutes within 25m corridor", 0, session.downhillRerouteTriggerCount)
+            assertFalse("Expected NoDeviation inside 25m corridor", snap.isOffRoute)
+            assertTrue(
+                "Ferrostar distanceToNextManeuverM (${snap.distanceToNextManeuverM}m) must reflect snapped progress below initial (${initialDist}m)",
+                snap.distanceToNextManeuverM < initialDist - 15.0
+            )
+        } finally {
+            session.stopNavigation()
+            locProvider.close()
+            sessionScope.cancel()
+        }
+    }
+
     private fun isFarFromRunEdges(graph: SkiGraph, lat: Double, lon: Double, minDistM: Double): Boolean {
         val pad = 0.0012
         for (ei in graph.surfaceEdgeIndices) {

@@ -5,6 +5,7 @@ import com.malamute.ski.graph.EdgeKind
 import com.malamute.ski.graph.GeoPoint
 import com.malamute.ski.graph.GraphEdge
 import com.malamute.ski.graph.GraphOverlay
+import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.pack.GradingSystem
@@ -38,15 +39,25 @@ object RouteStepBuilder {
     private const val NEARBY_FORK_DEDUP_METERS = 150.0
     private const val LOOKAHEAD_MAX_STEPS = 3
     private const val LOOKAHEAD_MAX_DIST_M = 400.0
+    private const val LIFT_APRON_FOLD_MAX_M = 35.0
+    private const val HUB_SLIVER_MAX_M = 35.0
 
     private val UNNAMED_RUN_REGEX = Regex("^Run \\d+$")
     private val UNNAMED_LIFT_REGEX = Regex("^Lift \\d+$")
     private val GENERIC_CONNECTOR_NAMES = setOf(
         "Connector",
         "Lift Plaza",
+        "Plaza",
         "Footway",
         "Mid-Station"
     )
+
+    private fun isSyntheticSegmentEntity(logicalEntityId: String): Boolean =
+        logicalEntityId.startsWith("snap:") ||
+            logicalEntityId.startsWith("walk:") ||
+            logicalEntityId.startsWith("footway:") ||
+            logicalEntityId.startsWith("plaza:") ||
+            logicalEntityId.startsWith("poi_walk:")
 
     fun isUnnamedEntity(name: String): Boolean {
         val trimmed = name.trim()
@@ -84,12 +95,42 @@ object RouteStepBuilder {
         if (step.kind == StepKind.ARRIVE) {
             return step.name.trim().ifBlank { "Arrive" }
         }
+        if (step.kind == StepKind.WALK) {
+            val target = step.maneuver.nextTitle?.trim()?.takeUnless { isUnnamedEntity(it) }
+                ?: step.lookahead?.targetName?.trim()?.takeUnless { isUnnamedEntity(it) }
+            val isHubPlazaWalk = step.logicalEntityIds.any {
+                it.startsWith("plaza:") || it.startsWith("walk:")
+            } || step.name.trim() in setOf("Plaza", "Lift Plaza")
+            val endsAtPoiWalk = step.logicalEntityIds.lastOrNull()?.startsWith("poi_walk:") == true
+            if (step.maneuver.type == SkiManeuverType.ARRIVE) {
+                if (isHubPlazaWalk && !endsAtPoiWalk && !target.isNullOrBlank()) {
+                    return "Walk across plaza toward $target"
+                }
+                val dest = step.maneuver.nextTitle?.trim()?.takeUnless { isUnnamedEntity(it) }
+                    ?: step.name.trim().takeUnless { isUnnamedEntity(it) }
+                if (!dest.isNullOrBlank() && !dest.equals("Pinned Location", ignoreCase = true)) {
+                    return "Walk to $dest"
+                }
+            }
+            if (!target.isNullOrBlank()) {
+                if (isHubPlazaWalk) {
+                    return "Walk across plaza toward $target"
+                }
+                if (includeLookahead || step.logicalEntityIds.any { it.startsWith("footway:") }) {
+                    return if (includeLookahead) "Toward $target" else "Walk toward $target"
+                }
+            }
+            if (!isUnnamedEntity(step.name)) {
+                return step.name.trim()
+            }
+            return "Connector"
+        }
         return formatEntityDisplayName(
             name = step.name,
             difficulty = step.difficulty,
             isLift = step.kind == StepKind.LIFT,
             gradingSystem = gradingSystem,
-            isWalk = step.kind == StepKind.WALK,
+            isWalk = false,
             lookaheadTargetName = if (includeLookahead) step.lookahead?.targetName else null
         )
     }
@@ -319,7 +360,7 @@ object RouteStepBuilder {
         for (i in normalizedSteps.indices) {
             val cur = normalizedSteps[i]
             val curGeom = stepGeoms[i]
-            val bBefore = endBearing(curGeom)
+            val bBefore = realEndBearing(cur, curGeom)
             val maneuver = if (i == normalizedSteps.lastIndex) {
                 SkiManeuver(
                     type = if (cur.kind == StepKind.LIFT) SkiManeuverType.UNLOAD_LIFT else SkiManeuverType.ARRIVE,
@@ -334,7 +375,7 @@ object RouteStepBuilder {
             } else {
                 val nxt = normalizedSteps[i + 1]
                 val nxtGeom = stepGeoms[i + 1]
-                val bAfter = startBearing(nxtGeom)
+                val bAfter = realStartBearing(nxt, nxtGeom)
                 val signedTurn = GeoMath.signedAngleDiffDegrees(bBefore, bAfter)
                 val modifier = classifyModifier(signedTurn)
                 val curEntity = cur.segments.lastOrNull {
@@ -390,10 +431,7 @@ object RouteStepBuilder {
             val annotations = List(curGeom.size) { stepId }
             val entityIds = cur.segments.map { it.logicalEntityId }.distinct()
             val primaryEntity = cur.segments.firstOrNull {
-                !it.logicalEntityId.startsWith("snap:") &&
-                    !it.logicalEntityId.startsWith("walk:") &&
-                    !it.logicalEntityId.startsWith("footway:") &&
-                    !it.logicalEntityId.startsWith("poi_walk:")
+                !isSyntheticSegmentEntity(it.logicalEntityId)
             }?.logicalEntityId ?: cur.segments.first().logicalEntityId
 
             builtTravelSteps.add(
@@ -423,6 +461,11 @@ object RouteStepBuilder {
         // Terminal Arrive step
         val arriveId = UUID.randomUUID().toString()
         val arriveGeom = listOf(endPoint)
+        val lastRealEndBearing = if (normalizedSteps.isNotEmpty() && stepGeoms.isNotEmpty()) {
+            realEndBearing(normalizedSteps.last(), stepGeoms.last())
+        } else {
+            0.0
+        }
         val arriveStep = SkiRouteStep(
             stepId = arriveId,
             kind = StepKind.ARRIVE,
@@ -440,8 +483,8 @@ object RouteStepBuilder {
                 type = SkiManeuverType.ARRIVE,
                 modifier = SkiManeuverModifier.STRAIGHT,
                 turnAngleDeg = 0.0,
-                bearingBeforeDeg = stepGeoms.lastOrNull()?.let { endBearing(it) } ?: 0.0,
-                bearingAfterDeg = stepGeoms.lastOrNull()?.let { endBearing(it) } ?: 0.0,
+                bearingBeforeDeg = lastRealEndBearing,
+                bearingAfterDeg = lastRealEndBearing,
                 nextTitle = destinationLabel,
                 nextDifficulty = null,
                 nextIsLift = false
@@ -491,7 +534,8 @@ object RouteStepBuilder {
             .map { it.difficulty.toRiderTier(graph.manifest.grading_system) }
             .maxByOrNull { it.rank } ?: DifficultyTier.GREEN
 
-        val signature = buildCanonicalSignature(segments)
+        val signature = buildCanonicalSignature(graph, segments)
+        val semanticSignature = buildSemanticSignature(graph, segments, signature)
         val ribbons = buildLegRibbons(enrichedSteps, graph.manifest.grading_system)
         val edgeIdsUsed = segments.map { it.edgeId }.filter { it > 0 }
 
@@ -508,7 +552,9 @@ object RouteStepBuilder {
             maxDifficulty = maxTier,
             rawMaxDifficulty = rawMaxDiff,
             legRibbons = ribbons,
-            edgeIdsUsed = edgeIdsUsed
+            edgeIdsUsed = edgeIdsUsed,
+            semanticRouteSignature = semanticSignature,
+            matchedTradeOffs = listOf(tradeOff)
         )
     }
 
@@ -557,7 +603,9 @@ object RouteStepBuilder {
         step.kind == StepKind.WALK &&
             step.distanceMeters < 40.0 &&
             step.segments.all {
-                it.logicalEntityId.startsWith("snap:") || it.logicalEntityId.startsWith("walk:")
+                it.logicalEntityId.startsWith("snap:") ||
+                    it.logicalEntityId.startsWith("walk:") ||
+                    it.logicalEntityId.startsWith("plaza:")
             }
 
     private fun appendPendingSegments(target: PendingStep, extra: PendingStep) {
@@ -565,7 +613,7 @@ object RouteStepBuilder {
         target.distanceMeters += extra.distanceMeters
         target.durationSeconds += extra.durationSeconds
         target.eleDeltaMeters += extra.eleDeltaMeters
-        if (isUnnamedEntity(target.name) && !isUnnamedEntity(extra.name)) {
+        if (target.kind != StepKind.LIFT && isUnnamedEntity(target.name) && !isUnnamedEntity(extra.name)) {
             target.name = extra.name
         }
     }
@@ -628,6 +676,11 @@ object RouteStepBuilder {
                                 }
                             }
                         }
+                    }
+
+                    prev != null && prev.kind == StepKind.LIFT && cur.distanceMeters < LIFT_APRON_FOLD_MAX_M -> {
+                        appendPendingSegments(prev, cur)
+                        pIdx++
                     }
 
                     prev != null && prev.kind == StepKind.LIFT && next != null -> {
@@ -903,14 +956,91 @@ object RouteStepBuilder {
         }
     }
 
-    private fun buildCanonicalSignature(segments: List<TraversedSegment>): List<String> {
+    private fun realStartBearing(step: PendingStep, fallbackGeom: List<GeoPoint>): Double {
+        val seg = if (step.kind == StepKind.LIFT) {
+            step.segments.firstOrNull { it.edgeKind == EdgeKind.LIFT_RIDE && it.coords.size >= 2 }
+        } else {
+            step.segments.firstOrNull {
+                it.edgeKind != EdgeKind.WALK_CONNECTOR &&
+                    !isSyntheticSegmentEntity(it.logicalEntityId) &&
+                    it.coords.size >= 2
+            }
+        }
+        return if (seg != null) startBearing(seg.coords) else startBearing(fallbackGeom)
+    }
+
+    private fun realEndBearing(step: PendingStep, fallbackGeom: List<GeoPoint>): Double {
+        val seg = if (step.kind == StepKind.LIFT) {
+            step.segments.lastOrNull { it.edgeKind == EdgeKind.LIFT_RIDE && it.coords.size >= 2 }
+        } else {
+            step.segments.lastOrNull {
+                it.edgeKind != EdgeKind.WALK_CONNECTOR &&
+                    !isSyntheticSegmentEntity(it.logicalEntityId) &&
+                    it.coords.size >= 2
+            }
+        }
+        return if (seg != null) endBearing(seg.coords) else endBearing(fallbackGeom)
+    }
+
+    private fun isHubEndpointNode(graph: SkiGraph, nodeIdx: Int): Boolean {
+        val k = graph.nodes.getOrNull(nodeIdx)?.kind ?: return false
+        return k == NodeKind.GROUND_STATION || k == NodeKind.HUB_PLAZA
+    }
+
+    private fun isHubNeighborSegment(seg: TraversedSegment?): Boolean =
+        seg != null && (seg.edgeKind == EdgeKind.WALK_CONNECTOR ||
+            seg.edgeKind == EdgeKind.LIFT_ALIGHT ||
+            seg.edgeKind == EdgeKind.LIFT_BOARD)
+
+    private fun buildCanonicalSignature(graph: SkiGraph, segments: List<TraversedSegment>): List<String> {
+        if (segments.isEmpty()) return emptyList()
+
+        data class SegmentRunBlock(
+            val entityId: String,
+            val edgeKind: EdgeKind,
+            val totalLengthM: Double,
+            val startIdx: Int,
+            val endIdx: Int
+        )
+
+        val blocks = ArrayList<SegmentRunBlock>()
+        var bStart = 0
+        while (bStart < segments.size) {
+            val first = segments[bStart]
+            var bEnd = bStart
+            var lenSum = first.lengthM
+            while (bEnd + 1 < segments.size &&
+                segments[bEnd + 1].logicalEntityId == first.logicalEntityId &&
+                segments[bEnd + 1].edgeKind == first.edgeKind
+            ) {
+                bEnd++
+                lenSum += segments[bEnd].lengthM
+            }
+            blocks.add(SegmentRunBlock(first.logicalEntityId, first.edgeKind, lenSum, bStart, bEnd))
+            bStart = bEnd + 1
+        }
+
         val raw = ArrayList<String>()
-        for (seg in segments) {
-            if (seg.logicalEntityId.startsWith("snap:") || seg.logicalEntityId.startsWith("walk:")) {
+        for (b in blocks) {
+            if (b.entityId.startsWith("snap:") ||
+                b.entityId.startsWith("walk:") ||
+                b.entityId.startsWith("plaza:")
+            ) {
                 continue
             }
-            if (raw.isEmpty() || raw.last() != seg.logicalEntityId) {
-                raw.add(seg.logicalEntityId)
+            if (b.edgeKind == EdgeKind.RUN && b.totalLengthM < HUB_SLIVER_MAX_M) {
+                val prevSeg = segments.getOrNull(b.startIdx - 1)
+                val nextSeg = segments.getOrNull(b.endIdx + 1)
+                val firstSeg = segments[b.startIdx]
+                val lastSeg = segments[b.endIdx]
+                val hubAdjacent = isHubNeighborSegment(prevSeg) ||
+                    isHubNeighborSegment(nextSeg) ||
+                    isHubEndpointNode(graph, firstSeg.fromIndex) ||
+                    isHubEndpointNode(graph, lastSeg.toIndex)
+                if (hubAdjacent) continue
+            }
+            if (raw.isEmpty() || raw.last() != b.entityId) {
+                raw.add(b.entityId)
             }
         }
         if (raw.isNotEmpty()) return raw
@@ -921,6 +1051,72 @@ object RouteStepBuilder {
             }
         }
         return fallback
+    }
+
+    internal fun buildSemanticSignature(
+        graph: SkiGraph,
+        segments: List<TraversedSegment>,
+        canonicalFallback: List<String> = buildCanonicalSignature(graph, segments)
+    ): List<String> {
+        if (segments.isEmpty()) return canonicalFallback
+
+        data class SemanticBlock(
+            val key: String,
+            val isLift: Boolean,
+            val totalLengthM: Double
+        )
+
+        val gradingSystem = graph.manifest.grading_system
+
+        fun extractKeyAndKind(seg: TraversedSegment): Pair<String, Boolean>? {
+            if (seg.edgeKind == EdgeKind.WALK_CONNECTOR ||
+                seg.edgeKind == EdgeKind.LIFT_BOARD ||
+                seg.edgeKind == EdgeKind.LIFT_ALIGHT ||
+                seg.edgeKind == EdgeKind.LIFT_STAY_ON ||
+                isSyntheticSegmentEntity(seg.logicalEntityId)
+            ) {
+                return null
+            }
+            val trimmedName = seg.name.trim()
+            if (isUnnamedEntity(trimmedName)) return null
+            val normName = trimmedName.lowercase()
+            return if (seg.edgeKind == EdgeKind.LIFT_RIDE) {
+                "lift:$normName" to true
+            } else {
+                val tier = seg.difficulty.toRiderTier(gradingSystem)
+                "run:$normName:${tier.name}" to false
+            }
+        }
+
+        val coalesced = ArrayList<SemanticBlock>()
+        for (seg in segments) {
+            val (key, isLift) = extractKeyAndKind(seg) ?: continue
+            val prev = coalesced.lastOrNull()
+            if (prev != null && prev.key == key && prev.isLift == isLift) {
+                coalesced[coalesced.lastIndex] = prev.copy(totalLengthM = prev.totalLengthM + seg.lengthM)
+            } else {
+                coalesced.add(SemanticBlock(key = key, isLift = isLift, totalLengthM = seg.lengthM))
+            }
+        }
+
+        val primary = ArrayList<String>(coalesced.size)
+        for (block in coalesced) {
+            if (!block.isLift && block.totalLengthM < 60.0) continue
+            if (primary.isEmpty() || primary.last() != block.key) {
+                primary.add(block.key)
+            }
+        }
+        if (primary.isNotEmpty()) return primary
+
+        val shortFallback = ArrayList<String>(coalesced.size)
+        for (block in coalesced) {
+            if (shortFallback.isEmpty() || shortFallback.last() != block.key) {
+                shortFallback.add(block.key)
+            }
+        }
+        if (shortFallback.isNotEmpty()) return shortFallback
+
+        return canonicalFallback
     }
 
     private fun buildLegRibbons(

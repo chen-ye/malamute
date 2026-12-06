@@ -117,21 +117,21 @@ adb install -r path/to/malamute.apk
 
 | Resort | Region | Grading | Coverage & Pack Size |
 |---|---|---|---|
-| **Mammoth Mountain** (`mammoth`) | California, USA | `NA` | 197 runs · 27 lifts · 80 POIs · 2.7 MB |
-| **Palisades Tahoe** (`palisades`) | California, USA | `NA` | 258 runs · 41 lifts · 13 bowls · 94 POIs · 3.4 MB |
-| **Heavenly Mountain Resort** (`heavenly`) | California / Nevada, USA | `NA` | 170 runs · 24 lifts · 150 POIs · 3.1 MB |
-| **Northstar California** (`northstar`) | California, USA | `NA` | 149 runs · 20 lifts · 1 bowl · 72 POIs · 1.5 MB |
-| **Kirkwood Mountain Resort** (`kirkwood`) | California, USA | `NA` | 74 runs · 13 lifts · 54 POIs · 2.0 MB |
-| **Sugar Bowl Resort** (`sugar_bowl`) | California, USA | `NA` | 123 runs · 13 lifts · 10 bowls · 49 POIs · 1.7 MB |
-| **Sierra-at-Tahoe** (`sierra_at_tahoe`) | California, USA | `NA` | 54 runs · 13 lifts · 3 bowls · 31 POIs · 1.7 MB |
-| **Mt. Rose Ski Tahoe** (`mt_rose`) | Nevada, USA | `NA` | 84 runs · 8 lifts · 2 bowls · 24 POIs · 1.2 MB |
-| **Crystal Mountain** (`crystal_mountain`) | Washington, USA | `NA` | 163 runs · 11 lifts · 8 bowls · 67 POIs · 2.0 MB |
-| **The Summit at Snoqualmie** (`snoqualmie`) | Washington, USA | `NA` | 116 runs · 20 lifts · 6 bowls · 60 POIs · 1.6 MB |
-| **Alpental** (`alpental`) | Washington, USA | `NA` | 101 runs · 6 lifts · 6 bowls · 25 POIs · 1.6 MB |
-| **Stevens Pass** (`stevens_pass`) | Washington, USA | `NA` | 152 runs · 14 lifts · 12 bowls · 22 POIs · 1.5 MB |
-| **Mt. Baker Ski Area** (`mt_baker`) | Washington, USA | `NA` | 68 runs · 10 lifts · 1 bowl · 49 POIs · 1.4 MB |
-| **Mt. Bachelor** (`mt_bachelor`) | Oregon, USA | `NA` | 144 runs · 15 lifts · 15 bowls · 40 POIs · 2.2 MB |
-| **Whistler Blackcomb** (`whistler`) | British Columbia, Canada | `NA` | 795 runs · 36 lifts · 71 bowls · 276 POIs · 5.2 MB |
+| **Mammoth Mountain** (`mammoth`) | California, USA | `NA` | 160 runs · 26 lifts · 43 POIs · 2.7 MB |
+| **Palisades Tahoe** (`palisades`) | California, USA | `NA` | 127 runs · 41 lifts · 13 bowls · 61 POIs · 3.1 MB |
+| **Heavenly Mountain Resort** (`heavenly`) | California / Nevada, USA | `NA` | 130 runs · 22 lifts · 118 POIs · 2.9 MB |
+| **Northstar California** (`northstar`) | California, USA | `NA` | 90 runs · 18 lifts · 1 bowl · 45 POIs · 1.4 MB |
+| **Kirkwood Mountain Resort** (`kirkwood`) | California, USA | `NA` | 74 runs · 13 lifts · 52 POIs · 2.0 MB |
+| **Sugar Bowl Resort** (`sugar_bowl`) | California, USA | `NA` | 104 runs · 12 lifts · 10 bowls · 25 POIs · 1.6 MB |
+| **Sierra-at-Tahoe** (`sierra_at_tahoe`) | California, USA | `NA` | 47 runs · 13 lifts · 3 bowls · 17 POIs · 1.7 MB |
+| **Mt. Rose Ski Tahoe** (`mt_rose`) | Nevada, USA | `NA` | 72 runs · 8 lifts · 2 bowls · 12 POIs · 1.2 MB |
+| **Crystal Mountain** (`crystal_mountain`) | Washington, USA | `NA` | 137 runs · 11 lifts · 8 bowls · 50 POIs · 2.0 MB |
+| **The Summit at Snoqualmie** (`snoqualmie`) | Washington, USA | `NA` | 82 runs · 19 lifts · 6 bowls · 58 POIs · 1.5 MB |
+| **Alpental** (`alpental`) | Washington, USA | `NA` | 86 runs · 6 lifts · 6 bowls · 18 POIs · 1.5 MB |
+| **Stevens Pass** (`stevens_pass`) | Washington, USA | `NA` | 65 runs · 10 lifts · 12 bowls · 22 POIs · 1.4 MB |
+| **Mt. Baker Ski Area** (`mt_baker`) | Washington, USA | `NA` | 36 runs · 10 lifts · 1 bowl · 49 POIs · 1.3 MB |
+| **Mt. Bachelor** (`mt_bachelor`) | Oregon, USA | `NA` | 97 runs · 15 lifts · 15 bowls · 24 POIs · 2.1 MB |
+| **Whistler Blackcomb** (`whistler`) | British Columbia, Canada | `NA` | 512 runs · 36 lifts · 71 bowls · 264 POIs · 4.3 MB |
 
 See [Architecture & Pack Compiler](./docs/architecture.md) to compile `.skipack` bundles for other resorts or add trail patches.
 
@@ -161,7 +161,7 @@ See [Architecture & Pack Compiler](./docs/architecture.md) to compile `.skipack`
 - **For Developers**
   - [Architecture & Pack Compiler](./docs/architecture.md) — System topology, `.skipack` SQLite & tile contract, `malamute-pack` build/validate/lint/manifest CLI, curation patches, and Android package layout
   - [Development, Testing & Screenshots](./docs/development.md) — Prerequisites, `pytest` & Gradle verification, release signing, `./scripts/install-debug.sh`, `./scripts/capture-screenshots.sh`, and CI/release workflows
-  - [Design System (`DESIGN.md`)](./DESIGN.md) — *Dolomiti Alpenglow* palette, typography, glove ergonomics, and UI component contracts
+  - [Design System (`DESIGN.md`)](./DESIGN.md) — Visual design system, palette, typography, glove controls, and component contracts
   - [Product Spec (`PRODUCT.md`)](./PRODUCT.md) — Positioning, operating context, accessibility rules, and non-goals
   - [Implementation Plan (`docs/PLAN.md`)](./docs/PLAN.md) — Milestone plan (`M1`–`M5`) and verification gates
 

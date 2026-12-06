@@ -2074,7 +2074,10 @@ private fun isShortSyntheticWalkStep(step: SkiRouteStep): Boolean =
         step.distanceMeters < 50.0 &&
         (RouteStepBuilder.isUnnamedEntity(step.name) ||
             step.logicalEntityIds.all {
-                it.startsWith("snap:") || it.startsWith("walk:") || it.startsWith("footway:")
+                it.startsWith("snap:") ||
+                    it.startsWith("walk:") ||
+                    it.startsWith("footway:") ||
+                    it.startsWith("plaza:")
             })
 
 private fun resolveThenTargetName(

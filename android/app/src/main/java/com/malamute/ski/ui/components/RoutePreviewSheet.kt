@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -75,6 +77,7 @@ import com.malamute.ski.map.MapLightingMode
 import com.malamute.ski.pack.GradingSystem
 import com.malamute.ski.routing.QueueWaitPreset
 import com.malamute.ski.routing.RiderProfile
+import com.malamute.ski.routing.RiderType
 import com.malamute.ski.routing.RouteLegRibbon
 import com.malamute.ski.routing.SkiRoute
 import com.malamute.ski.settings.RoutePreviewMode
@@ -779,6 +782,20 @@ private fun QueueWaitPill(
     }
 }
 
+private fun formatRouteAgreementBadge(
+    route: SkiRoute,
+    riderType: RiderType
+): String? {
+    val extras = route.matchedTradeOffs.filter { it != route.tradeOff }
+    if (extras.isEmpty()) return null
+    return if (route.matchedTradeOffs.size >= 3) {
+        "Best overall"
+    } else {
+        "Also ${extras.first().labelFor(riderType).lowercase()}"
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactSingleRouteCard(
     route: SkiRoute,
@@ -790,6 +807,9 @@ private fun CompactSingleRouteCard(
 ) {
     val bgColor = if (isNight) MalamuteColors.AlpenglowContainerNight else MalamuteColors.AlpenglowContainer
     val borderColor = if (isNight) MalamuteColors.AlpenglowNight else MalamuteColors.AlpenglowPrimary
+    val agreementPillBg = if (isNight) MalamuteColors.NightSubbar else MalamuteColors.PorcelainSurface.copy(alpha = 0.85f)
+    val agreementPillText = if (isNight) MalamuteColors.AlpenglowOnContainerNight else MalamuteColors.AlpenglowOnContainer
+    val agreementLabel = formatRouteAgreementBadge(route, riderProfile.riderType)
     val fontScale = LocalDensity.current.fontScale
     val liftLabel = when (route.liftCount) {
         0 -> "0 lifts"
@@ -819,9 +839,10 @@ private fun CompactSingleRouteCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         DifficultyBadge(
                             difficulty = route.rawMaxDifficulty,
@@ -840,6 +861,25 @@ private fun CompactSingleRouteCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (agreementLabel != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = agreementPillBg,
+                                border = BorderStroke(1.dp, borderColor.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = agreementLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = agreementPillText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
 
                     Text(
@@ -902,6 +942,7 @@ private fun RouteTradeOffCard(
         else -> MalamuteColors.SlateOutline
     }
     val borderWidth = if (selected) 2.dp else if (isNight) 1.dp else 1.5.dp
+    val agreementLabel = formatRouteAgreementBadge(route, riderProfile.riderType)
     val liftLabel = when (route.liftCount) {
         0 -> "0 lifts"
         1 -> "1 lift"
@@ -984,6 +1025,24 @@ private fun RouteTradeOffCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (agreementLabel != null) {
+                    Text(
+                        text = agreementLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (selected) {
+                            if (isNight) MalamuteColors.AlpenglowOnContainerNight else MalamuteColors.AlpenglowOnContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))

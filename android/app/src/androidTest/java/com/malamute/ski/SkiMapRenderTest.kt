@@ -1,7 +1,9 @@
 package com.malamute.ski
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
@@ -9,12 +11,18 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.malamute.ski.graph.DifficultyTier
 import com.malamute.ski.graph.EdgeKind
+import com.malamute.ski.graph.GeoPoint
 import com.malamute.ski.graph.GraphOverlay
+import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.graph.SkiGraphStore
 import com.malamute.ski.map.LAYER_WORLD_BOUNDARY
 import com.malamute.ski.map.LAYER_WORLD_HILLSHADE
@@ -39,16 +47,22 @@ import com.malamute.ski.map.SkiMapView
 import com.malamute.ski.map.WORLD_ALL_LAYER_IDS
 import com.malamute.ski.map.WORLD_ALL_SOURCE_IDS
 import com.malamute.ski.map.emptyPackStyleJson
-import org.maplibre.android.style.layers.FillLayer
-import org.maplibre.android.style.layers.LineLayer
-import org.maplibre.android.style.layers.SymbolLayer
 import com.malamute.ski.pack.PackExtractor
+import com.malamute.ski.routing.DestinationSearch
+import com.malamute.ski.routing.GeoMath
 import com.malamute.ski.routing.RiderProfile
 import com.malamute.ski.routing.RouteDestination
 import com.malamute.ski.routing.RouteOrigin
 import com.malamute.ski.routing.RouteStepBuilder
+import com.malamute.ski.routing.SkiRoute
 import com.malamute.ski.routing.SkiRouter
+import com.malamute.ski.routing.StepKind
+import com.malamute.ski.settings.MalamutePreferencesStore
+import com.malamute.ski.settings.MalamuteSettings
+import com.malamute.ski.settings.RoutePreviewMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,12 +71,18 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.tile.TileOperation
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -208,16 +228,35 @@ class SkiMapRenderTest {
                 for (spriteId in expectedSprites) {
                     assertTrue("Missing sprite image '$spriteId'", style.getImage(spriteId) != null)
                 }
-                val activeCoreIdx = layerIds.indexOf("active-route-core")
-                val activeLiftCoreIdx = layerIds.indexOf("active-route-lift-core")
+                val altCasingIdx = layerIds.indexOf("alt-routes-casing")
+                val altLineIdx = layerIds.indexOf("alt-routes-line")
+                val activeWashIdx = layerIds.indexOf("active-route-wash")
+                val activeCollarIdx = layerIds.indexOf("active-route-collar")
                 val activeCasingIdx = layerIds.indexOf("active-route-casing")
-                assertTrue(
-                    "active-route-casing must sit above lifts",
-                    activeCasingIdx > layerIds.indexOf("lifts")
-                )
+                val activeCoreIdx = layerIds.indexOf("active-route-core")
+                val activeDoubleBlackIdx = layerIds.indexOf("active-route-double-black-dash")
+                val activeLiftCasingIdx = layerIds.indexOf("active-route-lift-casing")
+                val activeLiftCoreIdx = layerIds.indexOf("active-route-lift-core")
+                val activeChevronsIdx = layerIds.indexOf("active-route-chevrons")
+                val activeLabelsIdx = layerIds.indexOf("active-route-labels")
+                val bowlsLabelsIdx = layerIds.indexOf("bowls-labels")
+                val poisLabelsIdx = layerIds.indexOf("pois-labels")
+                val peaksLabelsIdx = layerIds.indexOf("peaks-labels")
+
+                assertTrue("alt-routes-casing must sit above lifts", altCasingIdx > layerIds.indexOf("lifts"))
+                assertTrue("alt-routes-casing must sit below alt-routes-line", altCasingIdx < altLineIdx)
+                assertTrue("alt-routes-line must sit below active-route-wash", altLineIdx < activeWashIdx)
+                assertTrue("active-route-wash must sit below active-route-collar", activeWashIdx < activeCollarIdx)
+                assertTrue("active-route-collar must sit below active-route-casing", activeCollarIdx < activeCasingIdx)
+                assertTrue("active-route-casing must sit below active-route-core", activeCasingIdx < activeCoreIdx)
+                assertTrue("active-route-core must sit below active-route-double-black-dash", activeCoreIdx < activeDoubleBlackIdx)
+                assertTrue("active-route-double-black-dash must sit below active-route-lift-casing", activeDoubleBlackIdx < activeLiftCasingIdx)
+                assertTrue("active-route-lift-casing must sit below active-route-lift-core", activeLiftCasingIdx < activeLiftCoreIdx)
+                assertTrue("active-route-lift-core must sit below active-route-chevrons", activeLiftCoreIdx < activeChevronsIdx)
+                assertTrue("active-route-chevrons must sit below bowls-labels", activeChevronsIdx < bowlsLabelsIdx)
                 assertTrue(
                     "active-route-core must sit below bowls-labels",
-                    activeCoreIdx < layerIds.indexOf("bowls-labels")
+                    activeCoreIdx < bowlsLabelsIdx
                 )
                 assertTrue(
                     "active-route-core must sit below runs-badges",
@@ -236,20 +275,24 @@ class SkiMapRenderTest {
                     activeLiftCoreIdx < layerIds.indexOf("lifts-labels")
                 )
                 assertTrue(
+                    "active-route-labels must sit strictly above pois-labels ($poisLabelsIdx) and below peaks-labels ($peaksLabelsIdx)",
+                    activeLabelsIdx > poisLabelsIdx && activeLabelsIdx < peaksLabelsIdx
+                )
+                assertTrue(
                     "closed-edges-badge must sit above peaks-labels",
-                    layerIds.indexOf("closed-edges-badge") > layerIds.indexOf("peaks-labels")
+                    layerIds.indexOf("closed-edges-badge") > peaksLabelsIdx
                 )
                 assertTrue(
                     "avoided-edges-badge must sit above peaks-labels",
-                    layerIds.indexOf("avoided-edges-badge") > layerIds.indexOf("peaks-labels")
+                    layerIds.indexOf("avoided-edges-badge") > peaksLabelsIdx
                 )
                 assertTrue(
                     "route-pins-layer must sit above peaks-labels",
-                    layerIds.indexOf("route-pins-layer") > layerIds.indexOf("peaks-labels")
+                    layerIds.indexOf("route-pins-layer") > peaksLabelsIdx
                 )
                 assertTrue(
                     "route-origin-dir-layer must sit above peaks-labels",
-                    layerIds.indexOf("route-origin-dir-layer") > layerIds.indexOf("peaks-labels")
+                    layerIds.indexOf("route-origin-dir-layer") > peaksLabelsIdx
                 )
             }
             val bmpWithLabels = captureSnapshot(map)
@@ -949,6 +992,427 @@ class SkiMapRenderTest {
         } finally {
             packsRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun wave13bCartographyR3R0Q3Q1AndL1RenderContract() {
+        val testCtx = InstrumentationRegistry.getInstrumentation().context
+        val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+        val packsRoot = File(targetCtx.filesDir, "packs")
+        if (packsRoot.exists()) packsRoot.deleteRecursively()
+
+        val extracted = testCtx.assets.open("mammoth.skipack").use { input ->
+            PackExtractor.extractSkipack(targetCtx, input, verifyContentHash = true)
+        }
+        val mammoth = SkiGraphStore.load(extracted.rootDir)
+        val route = findRunAndLiftRoute(mammoth)
+        val midPt = route.steps.first { it.kind == StepKind.RUN }.geometry.first()
+
+        var lightingMode by mutableStateOf(MapLightingMode.DAYLIGHT)
+        var styleUri by mutableStateOf(android.net.Uri.fromFile(extracted.daylightStyleFile).toString())
+        var candidateRoutes by mutableStateOf(listOf(route))
+        var showDifficultyOnRoute by mutableStateOf(true)
+        var dimOffRouteTrails by mutableStateOf(true)
+        var activeStepIndex by mutableStateOf<Int?>(0)
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+        val failRef = AtomicReference<String?>(null)
+
+        try {
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        SkiMapView(
+                            styleUri = styleUri,
+                            cameraMode = MapCameraMode.FOLLOW_NORTH_UP,
+                            center = LatLng(midPt.lat, midPt.lon),
+                            zoom = 14.2,
+                            graph = mammoth,
+                            candidateRoutes = candidateRoutes,
+                            selectedRouteIndex = 0,
+                            userLocation = midPt,
+                            isNight = lightingMode == MapLightingMode.FLAT_LIGHT,
+                            lightingMode = lightingMode,
+                            showDifficultyOnRoute = showDifficultyOnRoute,
+                            dimOffRouteTrails = dimOffRouteTrails,
+                            activeStepIndex = activeStepIndex,
+                            onMapReady = { mv, map ->
+                                mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
+                                mapViewRef = mv
+                                mapRef = map
+                                mapReadyLatch.countDown()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+                val mv = mapViewRef!!
+                val map = mapRef!!
+                waitForStyleLoaded(map)
+                waitForStyleCondition(map) { style ->
+                    val features = style.getSourceAs<GeoJsonSource>("active-route-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    features.any { it.getStringProperty("feature_role") == "spine" } &&
+                        features.any { it.getStringProperty("feature_role") == "segment" } &&
+                        features.any { it.getStringProperty("feature_role") == "route_label_line" }
+                }
+                waitForMapRender(mv, map)
+                assertNull("MapLibre error loading Wave 13B style: ${failRef.get()}", failRef.get())
+
+                // 1. Verify R3 + Q3 + L1 active properties
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    val style = map.style!!
+                    assertEquals(Property.VISIBLE, style.getLayer("active-route-wash")?.visibility?.value)
+                    assertEquals(Property.VISIBLE, style.getLayer("active-route-collar")?.visibility?.value)
+                    assertEquals(Property.NONE, style.getLayer("active-route-casing")?.visibility?.value)
+                    assertEquals(Property.NONE, style.getLayer("active-route-lift-casing")?.visibility?.value)
+                    assertEquals(Property.VISIBLE, style.getLayer("active-route-double-black-dash")?.visibility?.value)
+
+                    val runsFilter = style.getLayerAs<SymbolLayer>("runs-labels")?.filter?.toString().orEmpty()
+                    val liftsFilter = style.getLayerAs<SymbolLayer>("lifts-labels")?.filter?.toString().orEmpty()
+                    assertTrue("runs-labels filter must exclude active entity IDs: $runsFilter", runsFilter.contains("in"))
+                    assertTrue("lifts-labels filter must exclude active entity IDs: $liftsFilter", liftsFilter.contains("in"))
+
+                    val runsStrokeOp = style.getLayerAs<LineLayer>("runs-stroke")?.lineOpacity?.expression?.toString().orEmpty()
+                    assertTrue("Q3 must apply match expression on runs-stroke: $runsStrokeOp", runsStrokeOp.contains("match"))
+
+                    // Never dimmed layers (remain at exact baseline opacity / unset default)
+                    assertEquals(0.88f, style.getLayerAs<LineLayer>("cliffs-line")?.lineOpacity?.value ?: -1f, 0.01f)
+                    val pinOp = style.getLayerAs<SymbolLayer>("route-pins-layer")?.iconOpacity?.value
+                    assertTrue("route-pins-layer must never be dimmed (was $pinOp)", pinOp == null || pinOp == 1.0f)
+                }
+                val bmpR3Q3 = captureSnapshot(map)
+
+                // 2. Toggle R0 (showDifficultyOnRoute = false) -> measurable diff + R0 layers visible
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    showDifficultyOnRoute = false
+                }
+                waitForStyleCondition(map) { style ->
+                    style.getLayer("active-route-wash")?.visibility?.value == Property.NONE &&
+                        style.getLayer("active-route-casing")?.visibility?.value == Property.VISIBLE &&
+                        style.getLayer("active-route-lift-casing")?.visibility?.value == Property.VISIBLE
+                }
+                waitForMapRender(mv, map)
+                val bmpR0Q3 = captureSnapshot(map)
+                val r3VsR0Diff = meanAbsPixelDiff(bmpR3Q3, bmpR0Q3)
+                assertTrue("R3 vs R0 toggle must produce visible map pixel diff (diff=$r3VsR0Diff)", r3VsR0Diff > 0.05)
+
+                // 3. Toggle Q1 (dimOffRouteTrails = false) -> restores 1.0f opacities + measurable pixel diff
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    showDifficultyOnRoute = true
+                    dimOffRouteTrails = false
+                }
+                waitForStyleCondition(map) { style ->
+                    style.getLayer("active-route-wash")?.visibility?.value == Property.VISIBLE &&
+                        (style.getLayerAs<LineLayer>("runs-stroke")?.lineOpacity?.value ?: -1f) == 1.0f
+                }
+                waitForMapRender(mv, map)
+                val bmpR3Q1 = captureSnapshot(map)
+                val q3VsQ1Diff = meanAbsPixelDiff(bmpR3Q3, bmpR3Q1)
+                assertTrue("Q3 vs Q1 toggle must produce visible map pixel diff (diff=$q3VsQ1Diff)", q3VsQ1Diff > 0.05)
+
+                // 4. Exit to Explore (candidateRoutes = emptyList()) -> restores base runs-labels/lifts-labels filters & clears sortKey
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    dimOffRouteTrails = true
+                    candidateRoutes = emptyList()
+                    activeStepIndex = null
+                }
+                waitForStyleCondition(map) { style ->
+                    val runsFilter = style.getLayerAs<SymbolLayer>("runs-labels")?.filter?.toString().orEmpty()
+                    !runsFilter.contains("piste:") &&
+                        (style.getLayerAs<LineLayer>("runs-stroke")?.lineOpacity?.value ?: -1f) == 1.0f
+                }
+
+                // 5. Switch to AERIAL style -> verifies Aerial Alpenglow #E5457B wash & #C4B0BE alt route & #0B1017 casing
+                val aerialFile = PackExtractor.resolveAerialStyleFile(targetCtx, extracted)!!
+                val prevStyle = getStyleInstance(map)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    candidateRoutes = listOf(route)
+                    activeStepIndex = 0
+                    lightingMode = MapLightingMode.AERIAL
+                    styleUri = android.net.Uri.fromFile(aerialFile).toString()
+                }
+                waitForStyleLoaded(map, previousStyle = prevStyle)
+                waitForStyleCondition(map) { style ->
+                    style.getLayer("aerial-imagery") != null &&
+                        style.getLayer("active-route-labels") != null
+                }
+                waitForMapRender(mv, map)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    val style = map.style!!
+                    assertEquals(Color.parseColor("#E5457B"), style.getLayerAs<LineLayer>("active-route-wash")?.lineColorAsInt)
+                    assertEquals(Color.parseColor("#C4B0BE"), style.getLayerAs<LineLayer>("alt-routes-line")?.lineColorAsInt)
+                    assertEquals(Color.parseColor("#0B1017"), style.getLayerAs<LineLayer>("alt-routes-casing")?.lineColorAsInt)
+                }
+            }
+        } finally {
+            packsRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun captureWave13bNavVerificationScreenshots() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val testCtx = inst.context
+        val targetCtx = inst.targetContext
+        val packsRoot = File(targetCtx.filesDir, "packs")
+        val prefs = MalamutePreferencesStore(targetCtx)
+        val originalSettings = prefs.load()
+        val originalProfile = prefs.loadRiderProfile()
+        val outDir = File(targetCtx.getExternalFilesDir(null), "w13_screenshots").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        val additionalOutputDir = InstrumentationRegistry.getArguments()
+            .getString("additionalTestOutputDir")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { raw -> File(raw).apply { mkdirs() }.takeIf { it.isDirectory && it.canWrite() } }
+
+        listOf(
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ).forEach { perm ->
+            runCatching { inst.uiAutomation.grantRuntimePermission(targetCtx.packageName, perm) }
+        }
+
+        fun loadPack(assetName: String): SkiGraph {
+            val tmp = File(targetCtx.cacheDir, "w13-cap-${assetName.removeSuffix(".skipack")}")
+            if (tmp.exists()) tmp.deleteRecursively()
+            testCtx.assets.open(assetName).use { PackExtractor.extractZipToDirectory(it, tmp) }
+            return SkiGraphStore.load(tmp)
+        }
+
+        fun captureFullUiPng(fileName: String) {
+            inst.waitForIdleSync()
+            val bmp = inst.uiAutomation.takeScreenshot()
+            assertNotNull("takeScreenshot returned null for $fileName", bmp)
+            val file = File(outDir, fileName)
+            FileOutputStream(file).use { fos ->
+                assertTrue(bmp!!.compress(Bitmap.CompressFormat.PNG, 100, fos))
+            }
+            additionalOutputDir?.let { utpDir ->
+                runCatching { file.copyTo(File(utpDir, fileName), overwrite = true) }
+            }
+            bmp?.recycle()
+            assertTrue("PNG $fileName missing or too small", file.isFile && file.length() > 20_000L)
+        }
+
+        fun waitText(scenario: ActivityScenario<DebugMapTestActivity>, text: String, prefix: Boolean = false) {
+            val deadline = System.currentTimeMillis() + 15_000L
+            while (System.currentTimeMillis() < deadline) {
+                var hit = false
+                scenario.onActivity { activity ->
+                    val content = activity.window.decorView.findViewById<ViewGroup>(android.R.id.content)
+                    val root = findRootForTestHelper(content) ?: return@onActivity
+                    val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                    hit = nodes.any { n ->
+                        n.config.getOrNull(SemanticsProperties.Text)?.any {
+                            if (prefix) it.text.startsWith(text) else it.text == text
+                        } == true
+                    }
+                }
+                if (hit) return
+                Thread.sleep(100L)
+            }
+            error("Timed out waiting for text '$text'")
+        }
+
+        fun settleMap(scenario: ActivityScenario<DebugMapTestActivity>, waitNetwork: Boolean) {
+            inst.waitForIdleSync()
+            var mv: MapView? = null
+            val dl = System.currentTimeMillis() + 8_000L
+            while (mv == null && System.currentTimeMillis() < dl) {
+                scenario.onActivity { act -> mv = findMapViewHelper(act.window.decorView) }
+                if (mv == null) Thread.sleep(100L)
+            }
+            val mapView = mv!!
+            val mapLatch = CountDownLatch(1)
+            var mapRef: MapLibreMap? = null
+            inst.runOnMainSync {
+                mapView.getMapAsync { m ->
+                    mapRef = m
+                    mapLatch.countDown()
+                }
+            }
+            assertTrue(mapLatch.await(10, TimeUnit.SECONDS))
+            val map = mapRef!!
+            waitForStyleLoaded(map)
+            if (waitNetwork) {
+                val startMs = System.currentTimeMillis()
+                val lastLoad = AtomicLong(startMs)
+                val listener = MapView.OnTileActionListener { op, _, _, _, _, _, _ ->
+                    if (op == TileOperation.LoadFromNetwork || op == TileOperation.LoadFromCache) {
+                        lastLoad.set(System.currentTimeMillis())
+                    }
+                }
+                inst.runOnMainSync {
+                    mapView.addOnTileActionListener(listener)
+                    map.triggerRepaint()
+                }
+                try {
+                    while (true) {
+                        val now = System.currentTimeMillis()
+                        if (now - startMs >= 6_000L) break
+                        if (now - startMs >= 2_000L && now - lastLoad.get() >= 1_000L) break
+                        Thread.sleep(150L)
+                    }
+                } finally {
+                    inst.runOnMainSync { mapView.removeOnTileActionListener(listener) }
+                }
+            }
+            waitForMapRender(mapView, map)
+            inst.waitForIdleSync()
+            Thread.sleep(400L)
+        }
+
+        try {
+            val mammoth = loadPack("mammoth.skipack")
+            val mSpec = findRunAndLiftRoute(mammoth)
+            val mOrigin = mSpec.steps.first().geometry.first()
+            val mDestQuery = mSpec.destinationLabel
+
+            val whistler = loadPack("whistler.skipack")
+            val wAdagio = whistler.edges.first { it.edgeKind == EdgeKind.RUN && it.name == "Adagio - Lower" }.coords.first()
+
+            // 1. w13_r3_day_nav.png
+            if (packsRoot.exists()) packsRoot.deleteRecursively()
+            testCtx.assets.open("mammoth.skipack").use { PackExtractor.extractSkipack(targetCtx, it, verifyContentHash = true) }
+            prefs.save(
+                MalamuteSettings(
+                    mapLightingMode = MapLightingMode.DAYLIGHT,
+                    showDifficultyOnRoute = true,
+                    dimOffRouteTrails = true,
+                    watchTurnAlertsEnabled = false
+                )
+            )
+            prefs.saveRiderProfile(RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK))
+            val dayIntent = Intent().apply {
+                putExtra("route_to", mDestQuery)
+                putExtra("origin_lat", mOrigin.lat)
+                putExtra("origin_lon", mOrigin.lon)
+                putExtra("lighting_mode", MapLightingMode.DAYLIGHT.name)
+                putExtra("auto_start_nav", true)
+                putExtra("simulate_nav", false)
+            }
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { it.setContent { MalamuteApp(launchIntent = dayIntent) } }
+                waitText(scenario, "DAY")
+                waitText(scenario, "DETOUR")
+                settleMap(scenario, waitNetwork = true)
+                captureFullUiPng("w13_r3_day_nav.png")
+            }
+
+            // 2. w13_r0_solid_toggle.png
+            prefs.save(
+                MalamuteSettings(
+                    mapLightingMode = MapLightingMode.DAYLIGHT,
+                    showDifficultyOnRoute = false,
+                    dimOffRouteTrails = false,
+                    watchTurnAlertsEnabled = false
+                )
+            )
+            val r0Intent = Intent().apply {
+                putExtra("route_to", mDestQuery)
+                putExtra("origin_lat", mOrigin.lat)
+                putExtra("origin_lon", mOrigin.lon)
+                putExtra("lighting_mode", MapLightingMode.DAYLIGHT.name)
+                putExtra("auto_start_nav", true)
+                putExtra("simulate_nav", false)
+            }
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { it.setContent { MalamuteApp(launchIntent = r0Intent) } }
+                waitText(scenario, "DAY")
+                waitText(scenario, "DETOUR")
+                settleMap(scenario, waitNetwork = true)
+                captureFullUiPng("w13_r0_solid_toggle.png")
+            }
+
+            // 3. w13_r3_aerial_nav.png
+            if (packsRoot.exists()) packsRoot.deleteRecursively()
+            testCtx.assets.open("whistler.skipack").use { PackExtractor.extractSkipack(targetCtx, it, verifyContentHash = true) }
+            prefs.save(
+                MalamuteSettings(
+                    mapLightingMode = MapLightingMode.AERIAL,
+                    showDifficultyOnRoute = true,
+                    dimOffRouteTrails = true,
+                    watchTurnAlertsEnabled = false
+                )
+            )
+            prefs.saveRiderProfile(RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK))
+            val aerialIntent = Intent().apply {
+                putExtra("route_to", "Lot 3")
+                putExtra("origin_lat", wAdagio.lat)
+                putExtra("origin_lon", wAdagio.lon)
+                putExtra("lighting_mode", MapLightingMode.AERIAL.name)
+                putExtra("auto_start_nav", true)
+                putExtra("simulate_nav", false)
+            }
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { it.setContent { MalamuteApp(launchIntent = aerialIntent) } }
+                waitText(scenario, "AERIAL")
+                waitText(scenario, "DETOUR")
+                settleMap(scenario, waitNetwork = true)
+                captureFullUiPng("w13_r3_aerial_nav.png")
+            }
+        } finally {
+            runCatching { com.malamute.ski.nav.MalamuteNavService.stop(targetCtx) }
+            prefs.save(originalSettings)
+            prefs.saveRiderProfile(originalProfile)
+            packsRoot.deleteRecursively()
+            File(targetCtx.cacheDir, "w13-cap-mammoth").deleteRecursively()
+            File(targetCtx.cacheDir, "w13-cap-whistler").deleteRecursively()
+        }
+    }
+
+    private fun findRunAndLiftRoute(graph: SkiGraph): SkiRoute {
+        val baseDest = graph.baseDestination?.toRouteDestination()
+        val dests = listOfNotNull(baseDest) + graph.pois.take(8).map { RouteDestination.PoiTarget(it) }
+        val runs = graph.edges.filter {
+            it.edgeKind == EdgeKind.RUN && it.lengthM >= 140.0 && !RouteStepBuilder.isUnnamedEntity(it.name)
+        }.distinctBy { it.logicalEntityId }.take(40)
+        for (e in runs) {
+            val pt = GeoMath.slicePolyline(e.coords, 0.2, 0.2).firstOrNull() ?: continue
+            for (d in dests) {
+                val res = SkiRouter.route(
+                    graph,
+                    RouteOrigin.SurfacePoint(pt.lat, pt.lon),
+                    d,
+                    RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
+                )
+                val match = res.routes.firstOrNull { r ->
+                    r.steps.size >= 3 &&
+                        r.steps.any { it.kind == StepKind.RUN } &&
+                        r.steps.any { it.kind == StepKind.LIFT }
+                }
+                if (match != null) return match
+            }
+        }
+        error("Expected route with RUN and LIFT steps")
+    }
+
+    private fun findMapViewHelper(view: android.view.View): MapView? {
+        if (view is MapView) return view
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findMapViewHelper(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findRootForTestHelper(view: android.view.View): RootForTest? {
+        if (view is RootForTest) return view
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findRootForTestHelper(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun waitForStyleCondition(

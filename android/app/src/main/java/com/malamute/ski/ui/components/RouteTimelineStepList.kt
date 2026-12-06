@@ -266,7 +266,8 @@ fun RouteTimelineStepList(
                         step.kind != StepKind.WALK &&
                         step.primaryEntityId.isNotBlank() &&
                         !step.primaryEntityId.startsWith("snap:") &&
-                        !step.primaryEntityId.startsWith("walk:")
+                        !step.primaryEntityId.startsWith("walk:") &&
+                        !step.primaryEntityId.startsWith("plaza:")
                     val showAvoid = onAvoidEntity != null &&
                         isAvoidable &&
                         seenAvoidableEntityIds.add(step.primaryEntityId)

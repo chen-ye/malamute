@@ -9,7 +9,8 @@ enum class NodeKind {
     CABIN_STATION,
     BOWL_PORTAL,
     BOWL_INTERIOR,
-    POI;
+    POI,
+    HUB_PLAZA;
 
     companion object {
         fun parse(raw: String): NodeKind = entries.firstOrNull { it.name == raw } ?: PISTE
@@ -126,10 +127,11 @@ data class GraphEdge(
             logicalEntityId.startsWith("snap:") ||
             logicalEntityId.startsWith("walk:") ||
             logicalEntityId.startsWith("footway:") ||
+            logicalEntityId.startsWith("plaza:") ||
             logicalEntityId.startsWith("poi_walk:")
 
     val isFlatOrCatwalk: Boolean
-        get() = isCatwalk || (edgeKind == EdgeKind.RUN && lengthM > 20.0 && avgGrade > -0.05)
+        get() = isCatwalk
 }
 
 data class PolygonWithHoles(

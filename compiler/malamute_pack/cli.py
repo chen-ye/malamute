@@ -17,7 +17,7 @@ from .dem import (
     extract_contours_geojson,
     fetch_terrarium_tiles,
 )
-from .graph_builder import build_graph_sqlite
+from .graph_builder import build_graph_sqlite, compute_coalesced_run_lift_counts
 from .linter import format_lint_json, format_lint_text, lint_skipack, should_fail
 from .osm import fetch_osm_xml, parse_osm_xml
 from .patches import export_osc as do_export_osc
@@ -51,7 +51,14 @@ def build_pack_for_resort(
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         graph_sqlite = work / "graph.sqlite"
-        graph_res = build_graph_sqlite(osm_data, sampler, graph_sqlite, patches=patches, bbox=cfg.bbox)
+        graph_res = build_graph_sqlite(
+            osm_data,
+            sampler,
+            graph_sqlite,
+            patches=patches,
+            bbox=cfg.bbox,
+            grading_system=cfg.grading_system,
+        )
 
         contours_gj = extract_contours_geojson(cfg.bbox, sampler)
         vector_mb = work / "vector.mbtiles"
@@ -213,12 +220,7 @@ def manifest(build_dir: Path, out: Path) -> None:
                 graph_path = Path(zf.extract("graph.sqlite", path=tmp))
             conn = sqlite3.connect(graph_path)
             try:
-                runs, lifts = conn.execute(
-                    """SELECT
-                      COUNT(DISTINCT CASE WHEN edge_kind IN ('RUN', 'BOWL_EDGE') AND logical_entity_id NOT LIKE 'snap:%' THEN logical_entity_id END),
-                      COUNT(DISTINCT CASE WHEN edge_kind IN ('LIFT_RIDE', 'LIFT_BOARD') AND logical_entity_id LIKE 'lift:%' THEN logical_entity_id END)
-                    FROM edges"""
-                ).fetchone()
+                runs, lifts = compute_coalesced_run_lift_counts(conn)
             finally:
                 conn.close()
         stats = m.setdefault("stats", {})

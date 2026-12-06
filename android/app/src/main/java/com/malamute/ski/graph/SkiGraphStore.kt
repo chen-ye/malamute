@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.pack.PackManifest
+import com.malamute.ski.routing.GeoMath
 import java.io.File
 import java.sql.DriverManager
 import java.sql.ResultSet
@@ -145,23 +146,23 @@ object SkiGraphStore {
         }
 
         val enrichedManifest = if (manifest.stats.runs == 0 && manifest.stats.lifts == 0 && edges.isNotEmpty()) {
-            val runIds = HashSet<String>()
-            val liftIds = HashSet<String>()
-            for (e in edges) {
-                if ((e.edgeKind == EdgeKind.RUN || e.edgeKind == EdgeKind.BOWL_EDGE) &&
-                    !e.logicalEntityId.startsWith("snap:")
-                ) {
-                    runIds.add(e.logicalEntityId)
-                } else if ((e.edgeKind == EdgeKind.LIFT_RIDE || e.edgeKind == EdgeKind.LIFT_BOARD) &&
-                    e.logicalEntityId.startsWith("lift:")
-                ) {
-                    liftIds.add(e.logicalEntityId)
+            val (runs, lifts) = computeCoalescedRunLiftCounts(
+                nodeCoords = nodes.associate { it.nodeId to (it.lat to it.lon) },
+                edges = edges.map { e ->
+                    CountEdge(
+                        fromNode = e.fromNode,
+                        toNode = e.toNode,
+                        logicalEntityId = e.logicalEntityId,
+                        edgeKind = e.edgeKind.name,
+                        name = e.name,
+                        difficulty = e.difficulty.wireName
+                    )
                 }
-            }
+            )
             manifest.copy(
                 stats = manifest.stats.copy(
-                    runs = runIds.size,
-                    lifts = liftIds.size
+                    runs = runs,
+                    lifts = lifts
                 )
             )
         } else {
@@ -184,20 +185,134 @@ object SkiGraphStore {
         if (!graphSqliteFile.exists() || !graphSqliteFile.isFile) return null
         return runCatching {
             driver.openReadOnly(graphSqliteFile).use { conn ->
-                var runs = 0
-                var lifts = 0
-                conn.query(
-                    """SELECT
-                        COUNT(DISTINCT CASE WHEN edge_kind IN ('RUN', 'BOWL_EDGE') AND logical_entity_id NOT LIKE 'snap:%' THEN logical_entity_id END),
-                        COUNT(DISTINCT CASE WHEN edge_kind IN ('LIFT_RIDE', 'LIFT_BOARD') AND logical_entity_id LIKE 'lift:%' THEN logical_entity_id END)
-                       FROM edges"""
-                ) { row ->
-                    runs = row.getLong(0).toInt()
-                    lifts = row.getLong(1).toInt()
+                val nodeCoords = HashMap<Long, Pair<Double, Double>>()
+                conn.query("SELECT node_id, lat, lon FROM nodes") { row ->
+                    nodeCoords[row.getLong(0)] = row.getDouble(1) to row.getDouble(2)
                 }
-                runs to lifts
+                val edgeList = ArrayList<CountEdge>()
+                conn.query(
+                    """SELECT from_node, to_node, logical_entity_id, edge_kind, name, difficulty
+                       FROM edges
+                       WHERE (edge_kind = 'RUN' AND logical_entity_id NOT LIKE 'snap:%')
+                          OR (edge_kind IN ('LIFT_RIDE', 'LIFT_BOARD') AND logical_entity_id LIKE 'lift:%')"""
+                ) { row ->
+                    edgeList.add(
+                        CountEdge(
+                            fromNode = row.getLong(0),
+                            toNode = row.getLong(1),
+                            logicalEntityId = row.getString(2),
+                            edgeKind = row.getString(3),
+                            name = row.getString(4),
+                            difficulty = row.getString(5)
+                        )
+                    )
+                }
+                computeCoalescedRunLiftCounts(nodeCoords, edgeList)
             }
         }.getOrNull()
+    }
+
+    private data class CountEdge(
+        val fromNode: Long,
+        val toNode: Long,
+        val logicalEntityId: String,
+        val edgeKind: String,
+        val name: String,
+        val difficulty: String
+    )
+
+    private val UNNAMED_RUN_REGEX = Regex("""^Run \d+$""")
+    private val UNNAMED_LIFT_REGEX = Regex("""^Lift \d+$""")
+
+    private fun computeCoalescedRunLiftCounts(
+        nodeCoords: Map<Long, Pair<Double, Double>>,
+        edges: List<CountEdge>
+    ): Pair<Int, Int> {
+        val runGroups = HashMap<Pair<String, String>, MutableList<CountEdge>>()
+        val liftGroups = HashMap<String, MutableList<CountEdge>>()
+        for (e in edges) {
+            val trimmedName = e.name.trim()
+            if (trimmedName.isEmpty()) continue
+            when {
+                e.edgeKind == "RUN" && !e.logicalEntityId.startsWith("snap:") -> {
+                    if (UNNAMED_RUN_REGEX.matches(trimmedName)) continue
+                    val key = trimmedName.lowercase() to e.difficulty.trim().lowercase()
+                    runGroups.getOrPut(key) { ArrayList() }.add(e)
+                }
+                (e.edgeKind == "LIFT_RIDE" || e.edgeKind == "LIFT_BOARD") &&
+                    e.logicalEntityId.startsWith("lift:") -> {
+                    if (UNNAMED_LIFT_REGEX.matches(trimmedName)) continue
+                    liftGroups.getOrPut(trimmedName.lowercase()) { ArrayList() }.add(e)
+                }
+            }
+        }
+
+        fun countComponents(groups: Collection<List<CountEdge>>): Int {
+            var total = 0
+            for (edgeList in groups) {
+                val parent = HashMap<Long, Long>()
+
+                fun find(x: Long): Long {
+                    var cur = x
+                    while (parent[cur] != cur) {
+                        val p = parent[cur]!!
+                        val gp = parent[p]!!
+                        parent[cur] = gp
+                        cur = gp
+                    }
+                    return cur
+                }
+
+                fun union(a: Long, b: Long) {
+                    val ra = find(a)
+                    val rb = find(b)
+                    if (ra != rb) parent[rb] = ra
+                }
+
+                val grpNodes = ArrayList<Long>()
+                val seenNodes = HashSet<Long>()
+                val firstByLid = HashMap<String, Long>()
+                for (e in edgeList) {
+                    if (seenNodes.add(e.fromNode)) {
+                        parent[e.fromNode] = e.fromNode
+                        grpNodes.add(e.fromNode)
+                    }
+                    if (seenNodes.add(e.toNode)) {
+                        parent[e.toNode] = e.toNode
+                        grpNodes.add(e.toNode)
+                    }
+                    union(e.fromNode, e.toNode)
+                    val first = firstByLid[e.logicalEntityId]
+                    if (first != null) {
+                        union(first, e.fromNode)
+                    } else {
+                        firstByLid[e.logicalEntityId] = e.fromNode
+                    }
+                }
+
+                for (i in grpNodes.indices) {
+                    val ui = grpNodes[i]
+                    val cu = nodeCoords[ui] ?: continue
+                    for (j in (i + 1) until grpNodes.size) {
+                        val vj = grpNodes[j]
+                        if (find(ui) == find(vj)) continue
+                        val cv = nodeCoords[vj] ?: continue
+                        if (GeoMath.haversineMeters(cu.first, cu.second, cv.first, cv.second) <= 50.0) {
+                            union(ui, vj)
+                        }
+                    }
+                }
+
+                val roots = HashSet<Long>(grpNodes.size)
+                for (nid in grpNodes) {
+                    roots.add(find(nid))
+                }
+                total += roots.size
+            }
+            return total
+        }
+
+        return countComponents(runGroups.values) to countComponents(liftGroups.values)
     }
 
     fun defaultDriver(): SqliteDriverAdapter =

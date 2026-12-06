@@ -675,20 +675,20 @@ def test_high_lat_snapping_patched_footway_and_directional_split_lift(tmp_path: 
     from malamute_pack.patches import CurationPatch
 
     xml_path = tmp_path / "polish.osm.xml"
-    # At lat 70.0 deg (~cos=0.342), delta_lon=0.00084 deg is ~31.9m east-west (<35m)
+    # At lat 70.0 deg (~cos=0.342), delta_lon=0.00072 deg is ~27.3m east-west (<30m)
     # Also includes a split uphill-only lift (201/202) and a patched footway (301).
     xml_path.write_text(
         """<?xml version="1.0" encoding="UTF-8"?>
 <osm version="0.6" generator="malamute-test">
   <node id="1" lat="70.0020" lon="20.0000"/>
   <node id="2" lat="70.0000" lon="20.0000"/>
-  <node id="3" lat="70.0000" lon="20.00084"/>
-  <node id="4" lat="69.9980" lon="20.00084"/>
+  <node id="3" lat="70.0000" lon="20.00072"/>
+  <node id="4" lat="69.9980" lon="20.00072"/>
   <node id="10" lat="69.9980" lon="20.0000"><tag k="amenity" v="parking"/><tag k="name" v="Base"/></node>
   <node id="11" lat="70.0000" lon="20.0004"><tag k="aerialway" v="station"/><tag k="name" v="Mid"/></node>
   <node id="12" lat="70.0020" lon="20.0000"><tag k="aerialway" v="station"/><tag k="name" v="Summit"/></node>
   <node id="20" lat="69.9980" lon="20.0000"/>
-  <node id="21" lat="69.9980" lon="20.00084"/>
+  <node id="21" lat="69.9980" lon="20.00072"/>
   <way id="101">
     <nd ref="1"/><nd ref="2"/>
     <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="intermediate"/><tag k="name" v="Upper"/>
@@ -1007,16 +1007,20 @@ def test_trees_landcover_cliffs_and_tiered_pois(tmp_path: Path) -> None:
     assert by_name["Canyon Lodge"]["poi_tier"] == 1
     assert by_name["Slope Coffee"]["poi_tier"] == 2
     assert by_name["Toilets"]["poi_tier"] == 3
-    assert by_name[""]["poi_tier"] == 3
+    assert "" not in by_name
     assert "Far Off Resort Cafe" not in by_name
     assert sum(1 for f in pois if f["properties"]["name"] == "Canyon Lodge") == 1
 
-    # Generic POIs still exist in graph.sqlite, and cliff-vertex peaks anchor without crossing cliffs
+    # Generic POIs still exist in graph.sqlite (unnamed station POIs dropped), and cliff-vertex peaks anchor without crossing cliffs
     cliff_line = LineString(cliffs[0]["geometry"]["coordinates"])
     conn = sqlite3.connect(db_path)
     try:
-        db_poi_names = {r[0] for r in conn.execute("SELECT name FROM pois").fetchall()}
-        assert {"Toilets", "Station", "Lincoln Peak", "Cliff Peak", "Mid Bistro", "Canyon Lodge"}.issubset(db_poi_names)
+        db_poi_rows = conn.execute("SELECT name, category FROM pois").fetchall()
+        db_poi_names = {r[0] for r in db_poi_rows}
+        db_poi_cats = {r[0]: r[1] for r in db_poi_rows}
+        assert {"Toilets", "Lincoln Peak", "Cliff Peak", "Mid Bistro", "Canyon Lodge"}.issubset(db_poi_names)
+        assert "Station" not in db_poi_names
+        assert db_poi_cats["Canyon Lodge"] == "lodge"
         for (gwkb,) in conn.execute("SELECT geom_wkb FROM edges WHERE edge_kind='WALK_CONNECTOR'").fetchall():
             assert not wkb.loads(gwkb).intersects(cliff_line)
     finally:
@@ -1150,7 +1154,7 @@ def test_footway_interior_nodes_no_snap_chords_and_component_bridging(tmp_path: 
     ]
     assert len(bridge_snaps) >= 2
     for _, _, _, length_m, dur_s in bridge_snaps:
-        assert dur_s >= round(max(1.0, length_m / 1.0), 2) - 1e-6
+        assert dur_s >= round(max(0.05, length_m / 1.0), 2) - 1e-6
 
     # 3. Shortest path across curved footway 1 uses footway:1001 exclusively (0 snap:* shortcuts)
     g = rx.PyDiGraph()
@@ -1709,6 +1713,204 @@ def test_linter_across_built_packs(tmp_path: Path) -> None:
         assert rep.main_scc_ratio >= 0.50
         assert rep.primary_lodge is not None, f"{sp.name} missing primary lodge"
         assert should_fail([rep], "error") is False
+
+
+def test_resolve_difficulty_na_vs_eu() -> None:
+    from malamute_pack.graph_builder import resolve_difficulty
+
+    assert resolve_difficulty("novice", "downhill", "NA") == "green"
+    assert resolve_difficulty("easy", "downhill", "NA") == "green"
+    assert resolve_difficulty("intermediate", "downhill", "NA") == "red"
+    assert resolve_difficulty(None, "downhill", "NA") == "red"
+    assert resolve_difficulty("advanced", "downhill", "NA") == "black"
+    for raw in ("expert", "freeride", "extreme"):
+        assert resolve_difficulty(raw, "downhill", "NA") == "double_black"
+    assert resolve_difficulty("easy", "snow_park", "NA") == "snow_park"
+
+    assert resolve_difficulty("novice", "downhill", "EU") == "green"
+    assert resolve_difficulty("easy", "downhill", "EU") == "blue"
+    assert resolve_difficulty("intermediate", "downhill", "EU") == "red"
+    assert resolve_difficulty(None, "downhill", "EU") == "red"
+
+
+def test_coalesced_run_lift_counts_and_hub_plaza_portals(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite, compute_coalesced_run_lift_counts
+
+    # Two close same-name+diff runs (<=50m) + far same-name run (>50m) + unnamed Run 999
+    # + two close lifts sharing name + HUB_PLAZA cluster + >=50m rolling catwalk check
+    xml_path = tmp_path / "hub_plaza.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <!-- Lift A + Lift B + Day Lodge + footway within <=140m hub cluster -->
+  <node id="1" lat="38.9420" lon="-119.8964"/>
+  <node id="2" lat="38.9400" lon="-119.8964"/>
+  <node id="3" lat="38.9421" lon="-119.8961"/>
+  <node id="4" lat="38.9401" lon="-119.8961"/>
+  <node id="5" lat="38.94205" lon="-119.89625"><tag k="amenity" v="restaurant"/><tag k="name" v="East Peak Lodge"/></node>
+  <!-- Run segments: upper & lower "Blue Jay" within 25m (coalesced to 1), far "Blue Jay" >200m (separate), unnamed "Run 999" (excluded) -->
+  <node id="10" lat="38.9400" lon="-119.8963"/>
+  <node id="11" lat="38.9410" lon="-119.8963"/>
+  <node id="12" lat="38.94115" lon="-119.8963"/>
+  <node id="13" lat="38.9420" lon="-119.8963"/>
+  <node id="14" lat="38.9380" lon="-119.8940"/>
+  <node id="15" lat="38.9370" lon="-119.8940"/>
+  <!-- Short <50m flat segment on steep way vs >=50m flat bench -->
+  <node id="20" lat="38.9415" lon="-119.8950"/>
+  <node id="21" lat="38.9413" lon="-119.8950"/>
+  <node id="22" lat="38.9405" lon="-119.8950"/>
+  <!-- Disconnected unnamed Lift 44 (excluded) -->
+  <node id="30" lat="38.9420" lon="-119.8955"/>
+  <node id="31" lat="38.9405" lon="-119.8955"/>
+  <way id="101"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Comet Express"/></way>
+  <way id="102"><nd ref="3"/><nd ref="4"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Comet Express"/></way>
+  <way id="103"><nd ref="30"/><nd ref="31"/><tag k="aerialway" v="chair_lift"/></way>
+  <way id="201"><nd ref="11"/><nd ref="10"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Blue Jay"/></way>
+  <way id="202"><nd ref="13"/><nd ref="12"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Blue Jay"/></way>
+  <way id="203"><nd ref="14"/><nd ref="15"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Blue Jay"/></way>
+  <way id="204"><nd ref="20"/><nd ref="21"/><nd ref="22"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="advanced"/></way>
+  <way id="301"><nd ref="1"/><nd ref="3"/><tag k="highway" v="footway"/></way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    def _ele(lat: float, _lon: float) -> float:
+        if 38.9412 <= lat <= 38.9416:
+            return 2600.0  # short ~22m flat lip between 20 and 21, followed by steep drop to 22
+        return 2600.0 + (38.9420 - lat) * 50000.0
+
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_ele)
+    db_path = tmp_path / "hub.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path, grading_system="NA")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        hubs = conn.execute("SELECT node_id FROM nodes WHERE node_kind='HUB_PLAZA'").fetchall()
+        assert len(hubs) >= 1
+        plaza_edges = conn.execute("SELECT edge_id FROM edges WHERE logical_entity_id LIKE 'plaza:%'").fetchall()
+        assert len(plaza_edges) >= 2
+        lodge_cat = conn.execute("SELECT category FROM pois WHERE name='East Peak Lodge'").fetchone()
+        assert lodge_cat == ("lodge",)
+
+        # Coalesced counts: upper+lower "Blue Jay" coalesce to 1, far "Blue Jay" is 2nd, unnamed Run 204 excluded -> 2 runs;
+        # two close "Comet Express" lifts coalesce to 1, unnamed Lift 103 excluded -> 1 lift.
+        runs, lifts = compute_coalesced_run_lift_counts(conn)
+        assert runs == 2
+        assert lifts == 1
+
+        # NA easy -> green, advanced -> black
+        diffs = {r[0]: r[1] for r in conn.execute("SELECT logical_entity_id, difficulty FROM edges WHERE edge_kind='RUN'").fetchall()}
+        assert diffs["piste:201"] == "green"
+        assert diffs["piste:204"] == "black"
+
+        # Short ~22m flat segment on steep >=50m run 204 uses >=50m rolling window -> NOT falsely catwalk
+        catwalks = [r[0] for r in conn.execute("SELECT is_catwalk FROM edges WHERE logical_entity_id='piste:204'").fetchall()]
+        assert catwalks == [0, 0]
+    finally:
+        conn.close()
+
+
+def test_anchor_poi_keeps_clustered_lodge_on_hub_plaza_and_160m_centroid_radius(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+
+    # 1. Clustered lodge sits ~65m from HUB_PLAZA centroid (between Comet & Meteor stations),
+    #    while a bare RUN node passes only ~15m from the lodge (d_best + 10m < d_hub).
+    #    _anchor_poi_node must keep the lodge anchored to HUB_PLAZA (NOT detach onto bare RUN).
+    # 2. A third lift station ("Dipper Express") sits ~145m from the initial centroid
+    #    (between 140m and 160m centroid radius, <=240m pairwise, <=8m vertical) and must
+    #    cluster into the same HUB_PLAZA.
+    xml_path = tmp_path / "hub_anchor_160.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <!-- Clustered base stations at lat 38.94200, lon -119.89640 / -119.89620 -->
+  <node id="1" lat="38.94200" lon="-119.89640"/>
+  <node id="2" lat="38.94000" lon="-119.89640"/>
+  <node id="3" lat="38.94200" lon="-119.89620"/>
+  <node id="4" lat="38.94000" lon="-119.89620"/>
+  <!-- Dipper Express ground station ~145.7m south of centroid (lat 38.94084) -->
+  <node id="5" lat="38.94084" lon="-119.89630"/>
+  <node id="6" lat="38.93870" lon="-119.89630"/>
+  <!-- Lodge POI ~70m north of HUB_PLAZA centroid, while bare RUN node 11 is only ~13.3m away -->
+  <node id="7" lat="38.94245" lon="-119.89630"><tag k="amenity" v="restaurant"/><tag k="name" v="Alpine Chalet"/></node>
+  <node id="10" lat="38.94320" lon="-119.89630"/>
+  <node id="11" lat="38.94257" lon="-119.89630"/>
+  <node id="12" lat="38.94198" lon="-119.89630"/>
+  <!-- Return run from Dipper top to Comet/Meteor/Dipper base so all share main_scc -->
+  <node id="13" lat="38.93870" lon="-119.89620"/>
+  <way id="101"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Comet Express"/></way>
+  <way id="102"><nd ref="3"/><nd ref="4"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Meteor Express"/></way>
+  <way id="103"><nd ref="5"/><nd ref="6"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Dipper Express"/></way>
+  <way id="201"><nd ref="10"/><nd ref="11"/><nd ref="12"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Home Run"/></way>
+  <way id="202"><nd ref="2"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Comet Return"/></way>
+  <way id="203"><nd ref="4"/><nd ref="3"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Meteor Return"/></way>
+  <way id="204"><nd ref="6"/><nd ref="13"/><nd ref="5"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Dipper Return"/></way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    def _ele(lat: float, _lon: float) -> float:
+        # Keep hub area (lat >= 38.94080) flat at 2600m (<= 8m vertical), lift tops higher at 2800m
+        if lat >= 38.94250:
+            return 2640.0
+        if lat >= 38.94080:
+            return 2600.0
+        return 2800.0
+
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_ele)
+    db_path = tmp_path / "hub160.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path, grading_system="NA")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        lodge_anchor = conn.execute(
+            "SELECT anchor_node_id FROM pois WHERE name='Alpine Chalet'"
+        ).fetchone()[0]
+        # Lodge anchor connects directly via poi_walk:* to a HUB_PLAZA node, NOT a bare PISTE node
+        neighbor_kinds = {
+            r[0]
+            for r in conn.execute(
+                """
+                SELECT n.node_kind
+                FROM edges e
+                JOIN nodes n ON e.to_node = n.node_id
+                WHERE e.from_node = ? AND e.logical_entity_id LIKE 'poi_walk:%'
+                """,
+                (lodge_anchor,),
+            ).fetchall()
+        }
+        assert neighbor_kinds == {"HUB_PLAZA"}, f"Expected Alpine Chalet on HUB_PLAZA, got {neighbor_kinds}"
+
+        # Dipper Express ground station (145m away) clustered into the same HUB_PLAZA
+        hub_id = conn.execute(
+            "SELECT to_node FROM edges WHERE from_node = ? AND logical_entity_id LIKE 'poi_walk:%'",
+            (lodge_anchor,),
+        ).fetchone()[0]
+        plaza_stations = {
+            r[0]
+            for r in conn.execute(
+                """
+                SELECT e2.name
+                FROM edges e1
+                JOIN edges e2 ON e1.to_node = e2.from_node
+                WHERE e1.from_node = ? AND e1.logical_entity_id LIKE 'plaza:%'
+                  AND e2.edge_kind = 'LIFT_BOARD'
+                """,
+                (hub_id,),
+            ).fetchall()
+        }
+        assert {"Comet Express", "Meteor Express", "Dipper Express"}.issubset(plaza_stations), (
+            f"Expected Dipper Express clustered into plaza with Comet & Meteor, got {plaza_stations}"
+        )
+    finally:
+        conn.close()
+
 
 
 

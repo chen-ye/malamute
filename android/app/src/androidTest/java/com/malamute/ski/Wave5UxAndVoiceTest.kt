@@ -40,9 +40,12 @@ import com.malamute.ski.routing.DestinationSearch
 import com.malamute.ski.routing.DivergingBranch
 import com.malamute.ski.routing.GeoMath
 import com.malamute.ski.routing.RiderProfile
+import com.malamute.ski.routing.RiderType
 import com.malamute.ski.routing.RouteDestination
+import com.malamute.ski.routing.RouteLegRibbon
 import com.malamute.ski.routing.RouteOrigin
 import com.malamute.ski.routing.RouteStepBuilder
+import com.malamute.ski.routing.RouteTradeOff
 import com.malamute.ski.routing.SkiManeuver
 import com.malamute.ski.routing.SkiManeuverModifier
 import com.malamute.ski.routing.SkiManeuverType
@@ -58,6 +61,7 @@ import com.malamute.ski.ui.components.AvoidedEntityDisplayItem
 import com.malamute.ski.ui.components.AvoidedItemsSheet
 import com.malamute.ski.ui.components.NavigationScreen
 import com.malamute.ski.ui.components.PackDownloadState
+import com.malamute.ski.ui.components.RoutePreviewSheet
 import com.malamute.ski.ui.components.RouteTimelineStepList
 import com.malamute.ski.ui.components.SearchOverlay
 import com.malamute.ski.ui.components.SettingsAndWatchScreen
@@ -598,7 +602,7 @@ class Wave5UxAndVoiceTest {
             waitForAccessibilityBounds("Show Difficulty Symbols")
             assertTrue(settingsState.watchTurnAlertsEnabled)
 
-            // 7. Scroll to Section 4 (Maps & Resort Packs) and verify pack buttons + Out-of-Resort World Map
+            // 7. Scroll to Section 4 (Maps & Resort Packs) and verify pack buttons + Out-of-Resort World Map + Wave 13B toggles
             repeat(5) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
                 if ("Maps & Resort Packs" in texts && "Out-of-Resort World Map" in texts) return@repeat
@@ -615,6 +619,27 @@ class Wave5UxAndVoiceTest {
             assertFalse(settingsState.worldBasemapEnabled)
             tapRect(worldToggleRect)
             assertTrue(settingsState.worldBasemapEnabled)
+
+            repeat(3) {
+                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+                if ("Show Trail Color on Route" in texts && "Dim Off-Route Trails" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.35f)
+            }
+            val showColorToggleRect = waitForAccessibilityBounds("Show Trail Color on Route")
+            waitForAccessibilityBounds("Show difficulty colors along your route; turn off for a solid route line")
+            assertTrue(settingsState.showDifficultyOnRoute)
+            tapRect(showColorToggleRect)
+            assertFalse(settingsState.showDifficultyOnRoute)
+            tapRect(showColorToggleRect)
+            assertTrue(settingsState.showDifficultyOnRoute)
+
+            val dimOffRouteToggleRect = waitForAccessibilityBounds("Dim Off-Route Trails")
+            waitForAccessibilityBounds("Soften unrelated runs and lifts while previewing or navigating")
+            assertTrue(settingsState.dimOffRouteTrails)
+            tapRect(dimOffRouteToggleRect)
+            assertFalse(settingsState.dimOffRouteTrails)
+            tapRect(dimOffRouteToggleRect)
+            assertTrue(settingsState.dimOffRouteTrails)
 
             // 8. Scroll to Section 5 (Preview & Desk Testing) + Unboxed Map & Imagery Attribution
             repeat(6) {
@@ -730,10 +755,10 @@ class Wave5UxAndVoiceTest {
             val inst = InstrumentationRegistry.getInstrumentation()
             inst.waitForIdleSync()
             val dm = targetCtx.resources.displayMetrics
-            repeat(5) {
+            repeat(6) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
-                if ("Maps & Resort Packs" in texts && "Sync catalog" in texts) return@repeat
-                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.25f)
+                if ("Mammoth Mountain" in texts && "Show all 4 packs" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.72f, dm.heightPixels * 0.42f)
             }
 
             waitForAccessibilityBounds("Mammoth Mountain")
@@ -917,6 +942,109 @@ class Wave5UxAndVoiceTest {
             val tier2Node = waitForAccessibilityNode("Keep right", prefixMatch = true)
             tapRect(Rect().also { findClickableAncestor(tier2Node).getBoundsInScreen(it) })
             assertEquals(listOf("s1-tier2"), clickedSteps)
+        }
+    }
+
+    @Test
+    fun routePreviewAgreementBadgesRenderCleanlyForDeduplicatedRoutes() {
+        val geom = listOf(GeoPoint(37.64, -119.03), GeoPoint(37.63, -119.03))
+        val step = SkiRouteStep(
+            stepId = "s0",
+            kind = StepKind.RUN,
+            logicalEntityIds = listOf("piste:broadway"),
+            primaryEntityId = "piste:broadway",
+            name = "Broadway",
+            pisteRef = "",
+            difficulty = RawDifficulty.BLUE,
+            distanceMeters = 800.0,
+            durationSeconds = 300.0,
+            eleDeltaMeters = -150.0,
+            geometry = geom,
+            annotationsPerVertex = listOf("s0", "s0"),
+            maneuver = SkiManeuver(
+                type = SkiManeuverType.DEPART,
+                modifier = SkiManeuverModifier.STRAIGHT,
+                turnAngleDeg = 0.0,
+                bearingBeforeDeg = 180.0,
+                bearingAfterDeg = 180.0,
+                nextTitle = "Base",
+                nextDifficulty = RawDifficulty.BLUE,
+                nextIsLift = false
+            )
+        )
+        val allAgreed = SkiRoute(
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Base",
+            steps = listOf(step),
+            geometry = geom,
+            canonicalEntitySignature = listOf("piste:broadway"),
+            totalDurationSeconds = 300.0,
+            totalDistanceMeters = 800.0,
+            verticalDropMeters = 150.0,
+            liftCount = 0,
+            maxDifficulty = DifficultyTier.BLUE,
+            rawMaxDifficulty = RawDifficulty.BLUE,
+            legRibbons = listOf(RouteLegRibbon("piste:broadway", false, RawDifficulty.BLUE, 1f)),
+            edgeIdsUsed = listOf(1L),
+            matchedTradeOffs = listOf(RouteTradeOff.FASTEST, RouteTradeOff.EASIER, RouteTradeOff.FEWEST_LIFTS)
+        )
+        val fastOnly = allAgreed.copy(
+            tradeOff = RouteTradeOff.FASTEST,
+            maxDifficulty = DifficultyTier.BLACK,
+            rawMaxDifficulty = RawDifficulty.BLACK,
+            totalDurationSeconds = 240.0,
+            matchedTradeOffs = listOf(RouteTradeOff.FASTEST)
+        )
+        val easierAndFewest = allAgreed.copy(
+            tradeOff = RouteTradeOff.EASIER,
+            totalDurationSeconds = 360.0,
+            matchedTradeOffs = listOf(RouteTradeOff.EASIER, RouteTradeOff.FEWEST_LIFTS)
+        )
+
+        var routesState by mutableStateOf(listOf(allAgreed))
+        var riderState by mutableStateOf(RiderProfile(riderType = RiderType.SKIER, maxDifficulty = DifficultyTier.BLACK))
+
+        ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    MalamuteTheme(forceNightMode = false) {
+                        RoutePreviewSheet(
+                            destinationTitle = "Base",
+                            routes = routesState,
+                            selectedRouteIndex = 0,
+                            riderProfile = riderState,
+                            gradingSystem = GradingSystem.NA,
+                            isNight = false,
+                            onSelectRoute = {},
+                            onQueueWaitChange = {},
+                            onRiderProfileClick = {},
+                            onAvoidEntity = { _, _ -> },
+                            onStartNavigation = {},
+                            onBack = {},
+                            backHandlerEnabled = false
+                        )
+                    }
+                }
+            }
+
+            val inst = InstrumentationRegistry.getInstrumentation()
+            inst.waitForIdleSync()
+            waitForAccessibilityBounds("Fastest")
+            waitForAccessibilityBounds("Best overall")
+
+            inst.runOnMainSync {
+                routesState = listOf(fastOnly, easierAndFewest)
+            }
+            inst.waitForIdleSync()
+            waitForAccessibilityBounds("Fastest")
+            waitForAccessibilityBounds("Easier")
+            waitForAccessibilityBounds("Also fewest lifts")
+
+            inst.runOnMainSync {
+                riderState = riderState.copy(riderType = RiderType.SNOWBOARDER)
+            }
+            inst.waitForIdleSync()
+            waitForAccessibilityBounds("Also no flats")
         }
     }
 

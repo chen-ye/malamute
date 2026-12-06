@@ -284,7 +284,7 @@ class SkiCueSchedulerTest {
         val board = scheduler.onNavigationTick("r1", remaining, 880.0, isOffRoute = false, timestampMs = 2000L)
         assertNotNull(board)
         assertEquals(CueType.LIFT_BOARDING, board!!.type)
-        assertEquals("On Panorama Express.", board.spokenText)
+        assertEquals("Riding on Panorama Express.", board.spokenText)
         assertFalse(board.spokenText.contains("Quiet mode", ignoreCase = true))
         assertNull(board.garminTitle)
 
@@ -783,7 +783,7 @@ class SkiCueSchedulerTest {
         assertTrue("Expected live 'In 100 meters, ...', got '${repDownhill.spokenText}'", repDownhill.spokenText.startsWith("In 100 meters, "))
         assertFalse("Repeat must not use stale 200 meters", repDownhill.spokenText.contains("200 meters"))
 
-        // 2. Lift: boarding fires "On Panorama Express.", mid-ride repeat speaks unload + remaining minutes
+        // 2. Lift: boarding fires "Riding on Panorama Express.", mid-ride repeat speaks unload + remaining minutes
         scheduler.onLocationSample(SkiLocationSample(37.63, -119.03, speedMps = 4.0f, timeMs = 5000L))
         val liftStep = makeStepMeta(
             stepId = "lift-live",
@@ -796,7 +796,7 @@ class SkiCueSchedulerTest {
         )
         val board = scheduler.onNavigationTick("r2", listOf(liftStep, nextStep), 880.0, isOffRoute = false, timestampMs = 6000L)
         assertNotNull(board)
-        assertEquals("On Panorama Express.", board!!.spokenText)
+        assertEquals("Riding on Panorama Express.", board!!.spokenText)
 
         assertNull(
             scheduler.onNavigationTick(
@@ -812,7 +812,7 @@ class SkiCueSchedulerTest {
         assertNotNull(repLiftWithMins)
         assertEquals(CueType.LIFT_UNLOAD, repLiftWithMins!!.type)
         assertEquals("Unload left onto Meadowlark, 3 minutes.", repLiftWithMins.spokenText)
-        assertFalse(repLiftWithMins.spokenText.contains("On Panorama Express"))
+        assertFalse(repLiftWithMins.spokenText.contains("Riding on Panorama Express"))
 
         assertNull(
             scheduler.onNavigationTick(

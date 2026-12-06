@@ -28,7 +28,9 @@ data class MalamuteSettings(
     val mapLightingMode: MapLightingMode = MapLightingMode.DAYLIGHT,
     val routePreviewMode: RoutePreviewMode = RoutePreviewMode.STEP_PREVIEW,
     val defaultSimSpeed: Double = 1.0,
-    val worldBasemapEnabled: Boolean = true
+    val worldBasemapEnabled: Boolean = true,
+    val showDifficultyOnRoute: Boolean = true,
+    val dimOffRouteTrails: Boolean = true
 ) {
     companion object {
         const val DEFAULT_MANIFEST_URL =
@@ -70,7 +72,9 @@ class MalamutePreferencesStore(context: Context) {
             mapLightingMode = mapLightingMode,
             routePreviewMode = routePreviewMode,
             defaultSimSpeed = defaultSimSpeed,
-            worldBasemapEnabled = prefs.getBoolean(KEY_WORLD_BASEMAP_ENABLED, true)
+            worldBasemapEnabled = prefs.getBoolean(KEY_WORLD_BASEMAP_ENABLED, true),
+            showDifficultyOnRoute = prefs.getBoolean(KEY_SHOW_DIFFICULTY_ON_ROUTE, true),
+            dimOffRouteTrails = prefs.getBoolean(KEY_DIM_OFF_ROUTE_TRAILS, true)
         )
     }
 
@@ -87,6 +91,8 @@ class MalamutePreferencesStore(context: Context) {
             .putString(KEY_ROUTE_PREVIEW_MODE, settings.routePreviewMode.name)
             .putFloat(KEY_DEFAULT_SIM_SPEED, normalizedSpeed.toFloat())
             .putBoolean(KEY_WORLD_BASEMAP_ENABLED, settings.worldBasemapEnabled)
+            .putBoolean(KEY_SHOW_DIFFICULTY_ON_ROUTE, settings.showDifficultyOnRoute)
+            .putBoolean(KEY_DIM_OFF_ROUTE_TRAILS, settings.dimOffRouteTrails)
             .apply()
     }
 
@@ -136,6 +142,8 @@ class MalamutePreferencesStore(context: Context) {
         private const val KEY_ROUTE_PREVIEW_MODE = "route_preview_mode"
         private const val KEY_DEFAULT_SIM_SPEED = "default_sim_speed"
         private const val KEY_WORLD_BASEMAP_ENABLED = "world_basemap_enabled"
+        private const val KEY_SHOW_DIFFICULTY_ON_ROUTE = "show_difficulty_on_route"
+        private const val KEY_DIM_OFF_ROUTE_TRAILS = "dim_off_route_trails"
 
         private const val KEY_RIDER_TYPE = "rider_type"
         private const val KEY_MAX_DIFFICULTY = "max_difficulty"

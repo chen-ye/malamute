@@ -96,16 +96,16 @@ jobs:
           import gzip
           from pathlib import Path
           Path("cache/osm").mkdir(parents=True, exist_ok=True)
-          for rid in ("mammoth", "palisades", "whistler"):
+          for rid in ("mammoth", "palisades", "whistler", "heavenly"):
               gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
               Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
           '
-          for rid in mammoth palisades whistler; do
+          for rid in mammoth palisades whistler heavenly; do
             uv run malamute-pack fetch "$rid" --cache-dir cache
             uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build --patches "patches/${rid}.yaml"
             uv run malamute-pack validate "build/${rid}.skipack"
           done
-          uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack --format text --fail-on error
+          uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack --format text --fail-on error
           uv run malamute-pack manifest --build-dir build --out build/manifest.json
 
       - name: Set up JDK 21

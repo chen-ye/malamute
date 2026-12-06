@@ -45,13 +45,13 @@ Map surfaces stay independent from Android's system dark mode so bright daylight
 
 *(Non-map screens—Search, Rider Profile, Offline Resort Packs sheet, Avoided This Session sheet, and Settings—automatically follow Android's system Light/Dark theme.)*
 
-### Out-of-Resort World Map
+### Out-of-Resort World Map & Active Route Clarity
 
-Enabled by default via **Out-of-Resort World Map** in **Settings → Maps & Resort Packs** (`Stream roads, lakes, towns & relief outside resort packs`):
+Under **Settings → Maps & Resort Packs**, three map toggles control surrounding context and active route legibility:
 
-- Renders surrounding highways, towns, lakes, and terrain hillshade around resort borders in `DAY` and `NIGHT` modes (and provides basemap context before any `.skipack` is loaded).
-- Automatically masks external hillshade inside the active resort pack boundary so offline resort terrain shading never double-darkens.
-- Turn it off in **Settings** if you want strictly offline resort cartography with zero out-of-resort map requests.
+- **Out-of-Resort World Map** *(on by default)*: Renders surrounding highways, towns, lakes, and terrain hillshade around resort borders in `DAY` and `NIGHT` modes (and provides basemap context before any `.skipack` is loaded), while automatically masking external hillshade inside the active resort pack boundary so offline resort terrain shading never double-darkens. Turn it off for strictly offline resort cartography with zero out-of-resort map requests.
+- **Show Trail Color on Route** *(on by default)*: Shows each run's difficulty color (Green, Blue, Red, Black, Double-Black dashed) framed inside a crisp white/dark separator collar and a magenta highlight halo, paired with dashed steel lift segments, haloed directional chevrons, and prioritized inline route labels. Turn it off for a classic solid magenta route line.
+- **Dim Off-Route Trails** *(on by default)*: Softens distant unrelated runs and lifts (`~55–60%` opacity) while previewing or navigating so your route and upcoming fork branches stay clear, without ever dimming cliffs, closures, avoids, or pins. Turn it off to keep all map trails at `100%` brightness.
 
 ### Orientation Modes (`BASE`, `N-UP`, `CRS`)
 
@@ -77,13 +77,14 @@ Tap the top button on the right-edge map rail to change how the map rotates:
 
 ### Route Preview & Trade-Off Cards
 
-The **Route Preview** sheet frames all candidate paths over the upper map and offers:
+The **Route Preview** sheet frames all candidate paths over the upper map (drawing your selected route in magenta-haloed difficulty segments—or a solid magenta route line if **Show Trail Color on Route** is off—and unselected alternate routes as solid cased plum-slate lines so they never mimic dashed chairlifts) and offers:
 
 - **Queue Wait Pills (`Quiet 2m` | `Normal 5m` | `Busy 12m`):** Adjusting wait time recomputes total ETAs live—for example, a 0-lift traverse can become faster than a 1-lift route when lifts are **Busy 12m**.
-- **3 Side-by-Side Route Cards:**
+- **Up to 3 Deduplicated Route Cards:**
   - **Fastest:** Lowest total time given your selected Queue Wait.
   - **Easier:** Lowest maximum trail difficulty available to your destination.
   - **Fewest Lifts / No Flats:** Minimizes uphill lifts (and flat catwalks for snowboarders).
+  - When two or all three strategies follow the same physical sequence of named trails and lifts (ignoring short connectors or slivers), Malamute collapses duplicate options into a 1- or 2-card layout with an agreement label (such as **Best overall** or **Also easiest**) rather than repeating near-identical cards.
   - Each card shows the max difficulty emblem, tabular ETA, lift count, distance, vertical drop, and a proportional color-coded leg ribbon (slate for lifts, difficulty colors for downhill runs).
 - **Expandable `Route steps`:** Tap `Route steps` to inspect coalesced turn steps and diverging forks, tap **Avoid** on any individual segment, or tap the trailing **Preview** / **Sim** pill (or any individual step) to launch into walkthrough or simulation mode.
 
@@ -126,7 +127,7 @@ Primary navigation buttons anchor to the bottom-left and bottom-right corners (`
 When you board a lift or gondola, the urgent turn banner swaps into **Chairlift Quiet Mode**:
 
 - Displays the lift name, a **`QUIET MODE`** badge, **`Unload alert ready`** status, a lift progress bar, and your summit preparation line (for example, `UNLOAD LEFT → Meadowlark` with estimated ride time remaining).
-- Voice cues stay quiet during the ride after confirming `"On <LiftName>."`, then wake ~100–140 m before the top bullwheel with your unload side and next trail.
+- Voice cues stay quiet during the ride after confirming `"Riding on <LiftName>."`, then wake ~100–140 m before the top bullwheel with your unload side and next trail.
 
 ### Lock-Screen Navigation
 

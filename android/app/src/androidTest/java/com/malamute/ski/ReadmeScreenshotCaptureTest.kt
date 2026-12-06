@@ -445,9 +445,10 @@ class ReadmeScreenshotCaptureTest {
             GeoPoint(37.6290862, -119.026564),
             GeoPoint(37.6306485, -119.033229),
             GeoPoint(37.6371221, -119.017134),
-            GeoPoint(37.6420321, -119.0357243)
+            GeoPoint(37.6420321, -119.0357243),
+            GeoPoint(37.638658, -119.020076)
         )
-        val queries = listOf("Adventure Center", "Main Lodge")
+        val queries = listOf("Adventure Center", "Main Lodge", "Eagle Lodge")
         for (query in queries) {
             val dest = DestinationSearch.search(graph, query, GraphOverlay()).firstOrNull()?.toRouteDestination()
                 ?: continue

@@ -4,6 +4,7 @@ import com.malamute.ski.graph.DifficultyTier
 import com.malamute.ski.graph.EdgeKind
 import com.malamute.ski.graph.GraphEdge
 import com.malamute.ski.graph.GraphOverlay
+import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.pack.GradingSystem
@@ -15,6 +16,13 @@ import kotlin.math.max
  * producing up to 3 deduplicated trade-off route cards (Fastest, Easier, Fewest Lifts / No Flats).
  */
 object SkiRouter {
+    private const val MODE_SKI = 0
+    private const val MODE_WALK = 1
+    private const val UNCLIP_PENALTY_S = 25.0
+    private const val CLIP_IN_PENALTY_S = 20.0
+    private const val UPHILL_WALK_PENALTY_PER_M_S = 8.0
+    private const val RUN_SWITCH_PENALTY_S = 6.0
+    private const val LIFT_APRON_MAX_LEN_M = 35.0
     fun route(
         graph: SkiGraph,
         origin: RouteOrigin,
@@ -27,8 +35,8 @@ object SkiRouter {
             return RouteSearchResult(routes = emptyList(), failureReason = split.failureReason)
         }
 
-        val routes = ArrayList<SkiRoute>(3)
-        val seenSignatures = HashSet<List<String>>()
+        val routesBySemanticKey = LinkedHashMap<List<String>, SkiRoute>(3)
+        val orderedKeys = ArrayList<List<String>>(3)
         val strategies = listOf(
             RouteTradeOff.FASTEST,
             RouteTradeOff.EASIER,
@@ -50,10 +58,17 @@ object SkiRouter {
                 profile = profile,
                 overlay = overlay
             )
-            if (seenSignatures.add(built.canonicalEntitySignature)) {
-                routes.add(built)
+            val key = built.semanticRouteSignature
+            val existing = routesBySemanticKey[key]
+            if (existing == null) {
+                routesBySemanticKey[key] = built.copy(matchedTradeOffs = listOf(tradeOff))
+                orderedKeys.add(key)
+            } else {
+                val mergedMatched = (existing.matchedTradeOffs + tradeOff).distinct()
+                routesBySemanticKey[key] = existing.copy(matchedTradeOffs = mergedMatched)
             }
         }
+        val routes = orderedKeys.mapNotNull { routesBySemanticKey[it] }
 
         if (routes.isEmpty()) {
             return RouteSearchResult(
@@ -198,6 +213,61 @@ object SkiRouter {
         return true
     }
 
+    private data class TransitionAdjustment(
+        val nextMode: Int,
+        val penaltyCostS: Double
+    )
+
+    private fun computeTransitionAdjustment(
+        graph: SkiGraph,
+        prevEdge: GraphEdge?,
+        uMode: Int,
+        edge: GraphEdge,
+        eleDeltaM: Double = edge.eleDeltaM,
+        isExactDest: Boolean = false
+    ): TransitionAdjustment {
+        val prevWasAlight = prevEdge?.edgeKind == EdgeKind.LIFT_ALIGHT
+        return when {
+            edge.edgeKind == EdgeKind.RUN || edge.edgeKind == EdgeKind.BOWL_EDGE -> {
+                val clipIn = if (uMode == MODE_WALK && !prevWasAlight) CLIP_IN_PENALTY_S else 0.0
+                val switchPenalty = if (prevEdge != null &&
+                    (prevEdge.edgeKind == EdgeKind.RUN || prevEdge.edgeKind == EdgeKind.BOWL_EDGE) &&
+                    !RouteStepBuilder.isUnnamedEntity(prevEdge.name) &&
+                    !RouteStepBuilder.isUnnamedEntity(edge.name) &&
+                    !prevEdge.name.equals(edge.name, ignoreCase = true)
+                ) {
+                    RUN_SWITCH_PENALTY_S
+                } else {
+                    0.0
+                }
+                TransitionAdjustment(MODE_SKI, clipIn + switchPenalty)
+            }
+
+            edge.edgeKind == EdgeKind.WALK_CONNECTOR -> {
+                val isLiftUnloadApron = prevWasAlight &&
+                    edge.logicalEntityId.startsWith("walk:") &&
+                    edge.lengthM < LIFT_APRON_MAX_LEN_M &&
+                    eleDeltaM <= 0.5
+                val nextMode = if (isLiftUnloadApron) MODE_SKI else MODE_WALK
+                val toKind = graph.nodes.getOrNull(edge.toIndex)?.kind
+                val boardingOrArrivingPoi = edge.isPoiWalk ||
+                    toKind == NodeKind.POI ||
+                    toKind == NodeKind.GROUND_STATION ||
+                    toKind == NodeKind.HUB_PLAZA ||
+                    isExactDest
+                val unclip = if (uMode == MODE_SKI && nextMode == MODE_WALK && !boardingOrArrivingPoi && !prevWasAlight) {
+                    UNCLIP_PENALTY_S
+                } else {
+                    0.0
+                }
+                val uphill = if (eleDeltaM > 0.5) UPHILL_WALK_PENALTY_PER_M_S * eleDeltaM else 0.0
+                TransitionAdjustment(nextMode, unclip + uphill)
+            }
+
+            else -> TransitionAdjustment(MODE_SKI, 0.0)
+        }
+    }
+
     private fun solveSingleStrategy(
         graph: SkiGraph,
         split: SplitGraphQuery,
@@ -221,7 +291,12 @@ object SkiRouter {
                 overlay,
                 overrideDurationS = de.durationS
             )
-            val totalCost = baseCost + de.snapPenaltyCostS
+            val uphillWalk = if (de.baseEdge.edgeKind == EdgeKind.WALK_CONNECTOR && de.eleDeltaM > 0.5) {
+                UPHILL_WALK_PENALTY_PER_M_S * de.eleDeltaM
+            } else {
+                0.0
+            }
+            val totalCost = baseCost + de.snapPenaltyCostS + uphillWalk
             if (totalCost < bestDirectCost) {
                 bestDirectCost = totalCost
                 bestDirectEdge = de
@@ -229,7 +304,7 @@ object SkiRouter {
         }
 
         // Handle exact node origin == exact node dest
-        if (split.originNodeIndexExact != null && split.originNodeIndexExact == split.destNodeIndexExact) {
+        if (split.originNodeIndexExact != null && split.isExactDestNode(split.originNodeIndexExact)) {
             val node = graph.nodes[split.originNodeIndexExact]
             val pt = com.malamute.ski.graph.GeoPoint(node.lat, node.lon)
             return listOf(
@@ -257,6 +332,18 @@ object SkiRouter {
         val vMax = graph.maxEdgeSpeedMps
 
         // Build incoming virtual destination map per node index + admissible heuristic slack
+        val poiEntryNodesForDest = HashSet<Int>()
+        if (split.destNodeIndexExact != null) {
+            val dIdx = split.destNodeIndexExact
+            if (graph.nodes.getOrNull(dIdx)?.kind == NodeKind.POI && dIdx in graph.incomingEdgeIndices.indices) {
+                for (ei in graph.incomingEdgeIndices[dIdx]) {
+                    val e = graph.edges[ei]
+                    if (e.isPoiWalk && e.fromIndex >= 0) {
+                        poiEntryNodesForDest.add(e.fromIndex)
+                    }
+                }
+            }
+        }
         val incomingByNode = HashMap<Int, MutableList<IncomingVirtualEdge>>()
         var maxDestHeuristicSlackS = 0.0
         for (iv in split.incomingToDest) {
@@ -271,34 +358,44 @@ object SkiRouter {
                 overrideDurationS = iv.durationS
             )
             val n = graph.nodes[iv.fromNodeIndex]
-            val rawH = GeoMath.haversineMeters(n.lat, n.lon, split.destPoint.lat, split.destPoint.lon) / vMax
+            val rawDist = GeoMath.haversineMeters(n.lat, n.lon, split.destPoint.lat, split.destPoint.lon)
+            val rawH = max(0.0, rawDist - split.destGoalRadiusM) / vMax
             val slack = rawH - costS
             if (slack > maxDestHeuristicSlackS) maxDestHeuristicSlackS = slack
         }
 
-        val gScore = DoubleArray(nCount)
+        // 2-mode A* state space: state = nodeIdx * 2 + modeBit (0 = MODE_SKI, 1 = MODE_WALK)
+        val totalStates = nCount * 2
+        val gScore = DoubleArray(totalStates)
         Arrays.fill(gScore, Double.POSITIVE_INFINITY)
-        val cameFromNode = IntArray(nCount)
-        Arrays.fill(cameFromNode, -1)
-        val cameFromEdge = IntArray(nCount)
-        Arrays.fill(cameFromEdge, -1) // -1 = from V_ORIG virtual edge
-        val closed = BooleanArray(nCount)
-        val originEdgeForNode = HashMap<Int, OutgoingVirtualEdge>()
+        val cameFromState = IntArray(totalStates)
+        Arrays.fill(cameFromState, -1)
+        val cameFromEdge = IntArray(totalStates)
+        Arrays.fill(cameFromEdge, -1) // -1 = root/unset, -2 = from V_ORIG virtual edge
+        val closed = BooleanArray(totalStates)
+        val originEdgeForState = HashMap<Int, OutgoingVirtualEdge>()
 
         val heap = IntDoubleMinHeap(256)
 
         fun heuristic(nodeIdx: Int): Double {
-            if (split.destNodeIndexExact == nodeIdx) return 0.0
+            if (split.isExactDestNode(nodeIdx)) return 0.0
             val n = graph.nodes[nodeIdx]
-            val h = GeoMath.haversineMeters(n.lat, n.lon, split.destPoint.lat, split.destPoint.lon) / vMax
+            val rawDist = GeoMath.haversineMeters(n.lat, n.lon, split.destPoint.lat, split.destPoint.lon)
+            val distM = max(0.0, rawDist - split.destGoalRadiusM)
+            val h = distM / vMax
             return max(0.0, h - maxDestHeuristicSlackS)
         }
 
         // Seed A* from exact origin node or virtual outgoing edges
         if (split.originNodeIndexExact != null) {
             val sIdx = split.originNodeIndexExact
-            gScore[sIdx] = 0.0
-            heap.push(sIdx, heuristic(sIdx))
+            val startMode = when (graph.nodes[sIdx].kind) {
+                NodeKind.POI, NodeKind.HUB_PLAZA, NodeKind.GROUND_STATION -> MODE_WALK
+                else -> MODE_SKI
+            }
+            val startState = sIdx * 2 + startMode
+            gScore[startState] = 0.0
+            heap.push(startState, heuristic(sIdx))
         } else {
             for (ov in split.outgoingFromOrigin) {
                 val allowed = ov.isMidLiftRoot ||
@@ -313,20 +410,31 @@ object SkiRouter {
                     overlay,
                     overrideDurationS = ov.durationS
                 )
-                val cost = baseCost + ov.snapPenaltyCostS
+                val ovMode = if (!ov.isMidLiftRoot && ov.baseEdge.edgeKind == EdgeKind.WALK_CONNECTOR) {
+                    MODE_WALK
+                } else {
+                    MODE_SKI
+                }
+                val uphillWalk = if (ov.baseEdge.edgeKind == EdgeKind.WALK_CONNECTOR && ov.eleDeltaM > 0.5) {
+                    UPHILL_WALK_PENALTY_PER_M_S * ov.eleDeltaM
+                } else {
+                    0.0
+                }
+                val cost = baseCost + ov.snapPenaltyCostS + uphillWalk
                 val toIdx = ov.toNodeIndex
-                if (cost < gScore[toIdx]) {
-                    gScore[toIdx] = cost
-                    cameFromNode[toIdx] = -1
-                    cameFromEdge[toIdx] = -1
-                    originEdgeForNode[toIdx] = ov
-                    heap.push(toIdx, cost + heuristic(toIdx))
+                val toState = toIdx * 2 + ovMode
+                if (cost < gScore[toState]) {
+                    gScore[toState] = cost
+                    cameFromState[toState] = -1
+                    cameFromEdge[toState] = -2
+                    originEdgeForState[toState] = ov
+                    heap.push(toState, cost + heuristic(toIdx))
                 }
             }
         }
 
         var bestGoalCost = bestDirectCost
-        var bestGoalNodeIdx = -1
+        var bestGoalState = -1
         var bestGoalIncomingEdge: IncomingVirtualEdge? = null
         var goalReachedViaDirect = bestDirectEdge != null
 
@@ -334,16 +442,24 @@ object SkiRouter {
             val fTop = heap.peekPriority()
             if (fTop >= bestGoalCost) break
 
-            val u = heap.popNode()
-            if (closed[u]) continue
-            closed[u] = true
-            val gU = gScore[u]
+            val uState = heap.popNode()
+            if (closed[uState]) continue
+            closed[uState] = true
+            val u = uState ushr 1
+            val uMode = uState and 1
+            val gU = gScore[uState]
+            val prevEi = cameFromEdge[uState]
+            val prevEdge: GraphEdge? = when {
+                prevEi >= 0 -> graph.edges[prevEi]
+                prevEi == -2 -> originEdgeForState[uState]?.baseEdge
+                else -> null
+            }
 
             // Check goal completion at exact node or via incoming virtual edges
-            if (split.destNodeIndexExact == u) {
+            if (split.isExactDestNode(u)) {
                 if (gU < bestGoalCost) {
                     bestGoalCost = gU
-                    bestGoalNodeIdx = u
+                    bestGoalState = uState
                     bestGoalIncomingEdge = null
                     goalReachedViaDirect = false
                 }
@@ -352,7 +468,7 @@ object SkiRouter {
 
             incomingByNode[u]?.let { inEdges ->
                 for (iv in inEdges) {
-                    val (_, ivCost) = computeEdgeEtaAndCost(
+                    val (_, ivBaseCost) = computeEdgeEtaAndCost(
                         graph,
                         iv.baseEdge,
                         tradeOff,
@@ -360,10 +476,18 @@ object SkiRouter {
                         overlay,
                         overrideDurationS = iv.durationS
                     )
-                    val total = gU + ivCost
+                    val adj = computeTransitionAdjustment(
+                        graph = graph,
+                        prevEdge = prevEdge,
+                        uMode = uMode,
+                        edge = iv.baseEdge,
+                        eleDeltaM = iv.eleDeltaM,
+                        isExactDest = false
+                    )
+                    val total = gU + ivBaseCost + adj.penaltyCostS
                     if (total < bestGoalCost) {
                         bestGoalCost = total
-                        bestGoalNodeIdx = u
+                        bestGoalState = uState
                         bestGoalIncomingEdge = iv
                         goalReachedViaDirect = false
                     }
@@ -376,7 +500,13 @@ object SkiRouter {
                 val ei = outIndices[k]
                 val edge = graph.edges[ei]
                 val v = edge.toIndex
-                if (v < 0 || closed[v]) continue
+                if (v < 0) continue
+                if (edge.edgeKind == EdgeKind.WALK_CONNECTOR &&
+                    prevEdge?.edgeKind == EdgeKind.WALK_CONNECTOR &&
+                    v == prevEdge.fromIndex
+                ) {
+                    continue
+                }
                 if (!isEdgePermitted(
                         graph,
                         edge,
@@ -388,13 +518,23 @@ object SkiRouter {
                 ) {
                     continue
                 }
+                val adj = computeTransitionAdjustment(
+                    graph = graph,
+                    prevEdge = prevEdge,
+                    uMode = uMode,
+                    edge = edge,
+                    eleDeltaM = edge.eleDeltaM,
+                    isExactDest = split.isExactDestNode(v) || v in poiEntryNodesForDest
+                )
+                val vState = v * 2 + adj.nextMode
+                if (closed[vState]) continue
                 val (_, edgeCost) = computeEdgeEtaAndCost(graph, edge, tradeOff, profile, overlay)
-                val tentativeG = gU + edgeCost
-                if (tentativeG < gScore[v]) {
-                    gScore[v] = tentativeG
-                    cameFromNode[v] = u
-                    cameFromEdge[v] = ei
-                    heap.push(v, tentativeG + heuristic(v))
+                val tentativeG = gU + edgeCost + adj.penaltyCostS
+                if (tentativeG < gScore[vState]) {
+                    gScore[vState] = tentativeG
+                    cameFromState[vState] = uState
+                    cameFromEdge[vState] = ei
+                    heap.push(vState, tentativeG + heuristic(v))
                 }
             }
         }
@@ -431,11 +571,11 @@ object SkiRouter {
             )
         }
 
-        if (bestGoalNodeIdx < 0) return null
+        if (bestGoalState < 0) return null
 
         // Reconstruct path backwards
         val reversedGraphSegments = ArrayList<TraversedSegment>()
-        var cur = bestGoalNodeIdx
+        var cur = bestGoalState
         while (cameFromEdge[cur] >= 0) {
             val ei = cameFromEdge[cur]
             val e = graph.edges[ei]
@@ -464,11 +604,11 @@ object SkiRouter {
                     coords = e.coords
                 )
             )
-            cur = cameFromNode[cur]
+            cur = cameFromState[cur]
         }
 
         val fullSegments = ArrayList<TraversedSegment>(reversedGraphSegments.size + 2)
-        originEdgeForNode[cur]?.let { ov ->
+        originEdgeForState[cur]?.let { ov ->
             fullSegments.add(
                 TraversedSegment(
                     edgeId = ov.baseEdge.edgeId,
