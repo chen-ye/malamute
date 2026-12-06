@@ -35,8 +35,10 @@ PATCHES = Path(__file__).resolve().parent.parent / "patches"
 
 
 def _mammoth_ele(lat: float, lon: float) -> float:
-    # Base ~2700m at lat 37.6510 -> Summit ~3369m at lat 37.6305
-    return 2700.0 + (37.6510 - lat) * 32600.0
+    # Base ~2700m at Main Lodge (lat 37.6510, lon <= -119.0300) -> Summit ~3369m at lat 37.6305,
+    # plus the eastward drop toward Canyon/Eagle/Mammoth Village (lon > -119.0300).
+    east_drop = max(0.0, lon + 119.0300) * 6000.0
+    return 2700.0 + (37.6510 - lat) * 32600.0 - east_drop
 
 
 def _palisades_ele(lat: float, lon: float) -> float:
@@ -1686,19 +1688,20 @@ def test_linter_synthetic_topology_and_metadata_issues(tmp_path: Path) -> None:
 def test_linter_across_built_packs(tmp_path: Path) -> None:
     from malamute_pack.linter import lint_skipack, should_fail
 
+    # Always exercise the clean-checkout offline fallback (even when compiler/build/ exists locally)
+    # so local pytest catches synthetic-elevation regressions before CI.
+    packs: list[Path] = [
+        build_pack_for_resort(
+            "mammoth",
+            FIXTURES / "mammoth.osm.xml.gz",
+            tmp_path / "dem",
+            tmp_path / "out",
+            patch_file=PATCHES / "mammoth.yaml",
+            fallback_ele_fn=_mammoth_ele,
+        )
+    ]
     build_dir = Path(__file__).resolve().parent.parent / "build"
-    packs = sorted(build_dir.glob("*.skipack"))
-    if not packs:
-        packs = [
-            build_pack_for_resort(
-                "mammoth",
-                FIXTURES / "mammoth.osm.xml.gz",
-                tmp_path / "dem",
-                tmp_path / "out",
-                patch_file=PATCHES / "mammoth.yaml",
-                fallback_ele_fn=_mammoth_ele,
-            )
-        ]
+    packs.extend(sorted(build_dir.glob("*.skipack")))
 
     for sp in packs:
         rep = lint_skipack(sp)

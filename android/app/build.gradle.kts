@@ -1,8 +1,80 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.RegularFile
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.CommandLineArgumentProvider
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+abstract class GenerateRobolectricDepsTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    abstract val sdkFiles: ConfigurableFileCollection
+
+    @get:Input
+    abstract val sdkCoordinates: MapProperty<String, String>
+
+    @get:OutputFile
+    abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun writeProperties() {
+        val out = outputFile.get().asFile
+        out.parentFile.mkdirs()
+        val props = Properties()
+        sdkCoordinates.get().forEach { (coord, path) ->
+            props.setProperty(coord, path)
+        }
+        out.outputStream().use { props.store(it, "Gradle-resolved Robolectric SDK jars") }
+    }
+}
+
+class RobolectricDepsArgumentProvider(
+    @get:Internal
+    val depsFile: Provider<RegularFile>,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> =
+        listOf("-Drobolectric-deps.properties=${depsFile.get().asFile.absolutePath}")
+}
+
+val robolectricSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
+val prepareRobolectricDeps = tasks.register<GenerateRobolectricDepsTask>("prepareRobolectricDeps") {
+    sdkFiles.from(robolectricSdk)
+    sdkCoordinates.set(
+        robolectricSdk.incoming.artifacts.resolvedArtifacts.map { artifacts ->
+            artifacts.associate { artifact ->
+                val id = artifact.id.componentIdentifier
+                val coord = if (id is ModuleComponentIdentifier) {
+                    "${id.group}:${id.module}:${id.version}"
+                } else {
+                    error("Unsupported Robolectric SDK artifact identifier: $id")
+                }
+                coord to artifact.file.absolutePath
+            }
+        }
+    )
+    outputFile.set(layout.buildDirectory.file("generated/robolectric/robolectric-deps.properties"))
 }
 
 kotlin {
@@ -100,6 +172,12 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            test.dependsOn(prepareRobolectricDeps)
+            test.jvmArgumentProviders.add(
+                RobolectricDepsArgumentProvider(prepareRobolectricDeps.flatMap { it.outputFile })
+            )
+        }
     }
 
     packaging {
@@ -156,6 +234,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.xerial.sqlite.jdbc)
     testImplementation(libs.robolectric)
+    robolectricSdk(libs.robolectric.android.all.sdk34)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
