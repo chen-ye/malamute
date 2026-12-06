@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', inputs.resort || 'all') || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   discover:
@@ -190,6 +190,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v7
@@ -240,19 +242,60 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+
+          resolve_publish_sha() {
+            local target="$1"
+            if [ "$TARGET_REF" != "refs/heads/main" ]; then
+              printf '%s\n' "$target"
+              return 0
+            fi
+            git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main >&2
+            local main_sha
+            main_sha="$(git rev-parse origin/main)"
+            if [ "$main_sha" = "$target" ]; then
+              printf '%s\n' "$target"
+              return 0
+            fi
+            if git merge-base --is-ancestor "$target" "$main_sha"; then
+              local diff_rc=0
+              git diff --quiet "$target" "$main_sha" -- compiler/ .github/workflows/packs.yml || diff_rc=$?
+              if [ "$diff_rc" -eq 0 ]; then
+                echo "origin/main advanced to ${main_sha:0:7} without changing compiler/ or packs.yml; targeting ${main_sha:0:7}." >&2
+                printf '%s\n' "$main_sha"
+                return 0
+              elif [ "$diff_rc" -eq 1 ]; then
+                echo "::notice::Skipping release publish for ${target:0:7}; compiler/ or packs.yml has newer commits on origin/main (${main_sha:0:7})." >&2
+                return 2
+              else
+                return "$diff_rc"
+              fi
+            fi
+            printf '%s\n' "$target"
+          }
+
           notes_file="${{ runner.temp }}/packs-release-notes.md"
-          python3 - "$notes_file" "$TARGET_SHA" <<'PY'
+          write_notes() {
+            python3 - "$notes_file" "$1" "$2" <<'PY'
           import json, sys
           from pathlib import Path
 
           notes_path = Path(sys.argv[1])
-          sha = sys.argv[2][:7]
+          built_sha = sys.argv[2][:7]
+          target_sha = sys.argv[3][:7]
           manifest = json.loads(Path("dist/manifest.json").read_text(encoding="utf-8"))
           packs = manifest["packs"]
+          if target_sha != built_sha:
+              summary = (
+                  f"Offline resort `.skipack` bundles and `manifest.json` catalog "
+                  f"built from `{built_sha}` (synced to `main` at `{target_sha}`, {len(packs)} resorts)."
+              )
+          else:
+              summary = f"Offline resort `.skipack` bundles and `manifest.json` catalog built from `{built_sha}` ({len(packs)} resorts)."
           lines = [
-              f"Offline resort `.skipack` bundles and `manifest.json` catalog built from `{sha}` ({len(packs)} resorts).",
+              summary,
               "",
               "| Resort | ID | Hash | Nodes | Edges | Size |",
               "|---|---|---|---|---|---|",
@@ -265,28 +308,49 @@ jobs:
               )
           notes_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
+          }
+
+          publish_sha="$(resolve_publish_sha "$TARGET_SHA")" || {
+            rc=$?
+            [ "$rc" -eq 2 ] && exit 0
+            exit "$rc"
+          }
+          write_notes "$TARGET_SHA" "$publish_sha"
 
           if gh release view packs >/dev/null 2>&1; then
             gh release upload packs dist/*.skipack --clobber
             gh release upload packs dist/manifest.json --clobber
-            gh release edit packs \
-              --draft=false \
-              --latest=false \
-              --target "$TARGET_SHA" \
-              --title "Offline Resort Packs" \
-              --notes-file "$notes_file"
           else
             gh release create packs dist/*.skipack dist/manifest.json \
               --draft \
               --latest=false \
-              --target "$TARGET_SHA" \
+              --target "$publish_sha" \
               --title "Offline Resort Packs" \
               --notes-file "$notes_file"
-            gh release edit packs \
-              --draft=false \
-              --latest=false \
-              --target "$TARGET_SHA"
           fi
 
-          git tag -f packs "$TARGET_SHA"
-          git push --force origin "refs/tags/packs"
+          for attempt in 1 2; do
+            latest_sha="$(resolve_publish_sha "$TARGET_SHA")" || {
+              rc=$?
+              [ "$rc" -eq 2 ] && exit 0
+              exit "$rc"
+            }
+            if [ "$latest_sha" != "$publish_sha" ]; then
+              publish_sha="$latest_sha"
+              write_notes "$TARGET_SHA" "$publish_sha"
+            fi
+            if gh release edit packs \
+              --draft=false \
+              --latest=false \
+              --target "$publish_sha" \
+              --title "Offline Resort Packs" \
+              --notes-file "$notes_file" \
+              && git tag -f packs "$publish_sha" \
+              && git push --force origin "refs/tags/packs"; then
+              break
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            sleep 2
+          done
