@@ -61,7 +61,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -1443,8 +1442,7 @@ private fun ChairliftQuietModeContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Terrain,
+            SkiLiftIcon(
                 contentDescription = "Chairlift",
                 tint = trailBlue,
                 modifier = Modifier.size(22.dp)
@@ -1582,6 +1580,7 @@ private fun StartNavGlovePad(
             .defaultMinSize(minWidth = 108.dp, minHeight = 64.dp),
         shape = RoundedCornerShape(18.dp),
         color = alpenglowColor,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
         shadowElevation = if (isNight) 0.dp else 4.dp,
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1597,7 +1596,7 @@ private fun StartNavGlovePad(
             Icon(
                 imageVector = Icons.Default.Navigation,
                 contentDescription = "START NAV",
-                tint = Color.White,
+                tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -1608,7 +1607,7 @@ private fun StartNavGlovePad(
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 0.03.em
                 ),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onPrimary,
                 maxLines = 1,
                 softWrap = false
             )
@@ -1911,13 +1910,14 @@ private fun ArrivalCompleteBanner(
         Surface(
             modifier = Modifier.size(48.dp),
             shape = RoundedCornerShape(14.dp),
-            color = alpenglowColor
+            color = alpenglowColor,
+            contentColor = MaterialTheme.colorScheme.onPrimary
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = "Arrived",
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -1943,7 +1943,7 @@ private fun ArrivalCompleteBanner(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = alpenglowColor,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
@@ -2184,9 +2184,4 @@ private fun isClosableStepMeta(meta: SkiStepMeta): Boolean =
         isAvoidableEntityId(meta.primaryEntityId)
 
 private fun isAvoidableEntityId(entityId: String): Boolean =
-    entityId.isNotBlank() &&
-        !entityId.startsWith("snap:") &&
-        !entityId.startsWith("walk:") &&
-        !entityId.startsWith("footway:") &&
-        !entityId.startsWith("plaza:") &&
-        !entityId.startsWith("poi_walk:")
+    entityId.isNotBlank() && !com.malamute.ski.graph.isSyntheticEntityId(entityId)

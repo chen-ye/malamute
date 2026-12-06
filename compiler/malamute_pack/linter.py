@@ -16,6 +16,7 @@ import rustworkx as rx
 from shapely import STRtree
 from shapely.geometry import Point
 
+from .graph_builder import is_synthetic_entity_id, is_unnamed_entity_name
 from .patches import haversine_m
 
 SEVERITY_ORDER = {"ERROR": 3, "WARN": 2, "INFO": 1}
@@ -46,6 +47,7 @@ GONDOLA_NAME_RE = re.compile(
     r"\b(gondola|tram|tramway|cable\s*car|funitel|cabriolet|mixed\s*lift)\b",
     re.IGNORECASE,
 )
+_is_unnamed = is_unnamed_entity_name
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,8 @@ class LintEdge:
     is_catwalk: int
     is_surface_lift: int
     allow_download: int
+    is_mogul: int = 0
+    is_gladed: int = 0
 
 
 @dataclass(frozen=True)
@@ -156,11 +160,6 @@ def effective_poi_base_category(category: str, name: str) -> str:
     return cat
 
 
-def _is_unnamed(name: str) -> bool:
-    s = (name or "").strip()
-    return not s or s.startswith("Run ") or s.startswith("Lift ")
-
-
 class _GeoNearestIndex:
     """Fast local-equirectangular STRtree nearest-neighbor lookup with exact haversine distance."""
 
@@ -224,18 +223,35 @@ def lint_graph_sqlite(
 
     conn = sqlite3.connect(graph_sqlite_path)
     try:
+        edge_cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(edges)").fetchall()}
+        bowl_cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(bowls)").fetchall()}
         node_rows = conn.execute(
             "SELECT node_id, lat, lon, ele_m, node_kind FROM nodes"
         ).fetchall()
+        has_edge_mogul = "is_mogul" in edge_cols
+        has_edge_gladed = "is_gladed" in edge_cols
+        extra_edge_cols = (
+            f"{'is_mogul' if has_edge_mogul else '0 AS is_mogul'}, "
+            f"{'is_gladed' if has_edge_gladed else '0 AS is_gladed'}"
+        )
         edge_rows = conn.execute(
-            """SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
+            f"""SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
                       piste_ref, difficulty, base_duration_s, length_m, ele_delta_m,
-                      avg_grade, is_catwalk, is_surface_lift, allow_download
+                      avg_grade, is_catwalk, is_surface_lift, allow_download,
+                      {extra_edge_cols}
                FROM edges"""
         ).fetchall()
         poi_rows = conn.execute(
             "SELECT poi_id, name, category, lat, lon, anchor_node_id FROM pois"
         ).fetchall()
+        if "is_gladed" in bowl_cols:
+            bowl_stats_row = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_gladed = 1 THEN 1 ELSE 0 END), 0) FROM bowls"
+            ).fetchone()
+        else:
+            bowl_stats_row = conn.execute("SELECT COUNT(*), 0 FROM bowls").fetchone()
+        bowls_count = int(bowl_stats_row[0] or 0) if bowl_stats_row else 0
+        gladed_bowls_count = int(bowl_stats_row[1] or 0) if bowl_stats_row else 0
     finally:
         conn.close()
 
@@ -260,6 +276,8 @@ def lint_graph_sqlite(
             is_catwalk=int(r[12]),
             is_surface_lift=int(r[13]),
             allow_download=int(r[14]),
+            is_mogul=int(r[15]),
+            is_gladed=int(r[16]),
         )
         for r in edge_rows
     ]
@@ -381,7 +399,7 @@ def lint_graph_sqlite(
         )
         has_major_named_lift = any(
             e.edge_kind == "LIFT_RIDE"
-            and not _is_unnamed(e.name)
+            and not is_unnamed_entity_name(e.name)
             and abs(nodes[e.to_node].ele_m - nodes[e.from_node].ele_m) >= 30.0
             for e in ski_edges
         )
@@ -470,21 +488,60 @@ def lint_graph_sqlite(
             )
         )
 
-    # 3. Unreachable run starts / summit gaps (WARN)
+    # 3. Unreachable run starts / summit gaps (WARN) + UNROUTABLE_CANYON_CLUSTER + MISSING_BOWL_COVERAGE
     runs_by_lid: dict[str, list[LintEdge]] = {}
     for e in edges:
-        if e.edge_kind in ("RUN", "BOWL_EDGE") and not _is_unnamed(e.name):
+        if (
+            e.edge_kind in ("RUN", "BOWL_EDGE")
+            and not is_synthetic_entity_id(e.logical_entity_id)
+            and not is_unnamed_entity_name(e.name)
+        ):
             runs_by_lid.setdefault(e.logical_entity_id, []).append(e)
 
+    # Pre-index main_scc lift bases for drainage clustering
+    lift_bases_main: list[tuple[str, str, LintNode]] = []
+    for e in edges:
+        if (
+            e.edge_kind == "LIFT_BOARD"
+            and e.logical_entity_id.startswith("lift:")
+            and e.from_node in main_scc_nids
+            and e.from_node in nodes
+        ):
+            lift_bases_main.append((e.logical_entity_id, e.name or e.logical_entity_id, nodes[e.from_node]))
+
+    unroutable_runs: list[dict[str, Any]] = []
+    expert_or_gladed_run_count = 0
+
     for lid, ledges in sorted(runs_by_lid.items()):
+        is_gladed_run = any(e.is_gladed == 1 for e in ledges)
+        is_expert_run = any(e.difficulty in ("black", "double_black") for e in ledges)
+        if is_gladed_run or is_expert_run:
+            expert_or_gladed_run_count += 1
+
         top_edge = max(ledges, key=lambda e: nodes[e.from_node].ele_m)
         top_nid = top_edge.from_node
         if top_nid in reachable_from_main:
             continue
-        any_reachable = any(e.from_node in reachable_from_main for e in ledges)
+        total_len = sum(max(e.length_m, 0.0) for e in ledges)
+        reachable_len = sum(
+            max(e.length_m, 0.0) for e in ledges if e.from_node in reachable_from_main
+        )
+        reachable_frac = reachable_len / max(total_len, 1e-6)
         top_node = nodes[top_nid]
         nearest_reach = reachable_from_main_index.nearest_distance_m(top_node.lat, top_node.lon)
-        gap_kind = "summit_gap" if any_reachable else "unreachable_run"
+        gap_kind = "summit_gap" if reachable_frac >= 0.50 else "unreachable_run"
+        if gap_kind == "summit_gap":
+            msg = (
+                f"Top entry unreachable ({reachable_frac:.0%} reachable) "
+                f"from main_scc for '{top_edge.name}' ({lid}), {nearest_reach:.0f}m gap"
+            )
+        elif reachable_len > 0.0:
+            msg = (
+                f"Run effectively unreachable ({reachable_frac:.0%} exit apron reachable) "
+                f"from main_scc for '{top_edge.name}' ({lid}), {nearest_reach:.0f}m gap"
+            )
+        else:
+            msg = f"Entire run unreachable from main_scc for '{top_edge.name}' ({lid}), {nearest_reach:.0f}m gap"
         findings.append(
             LintFinding(
                 code="UNREACHABLE_RUN_START",
@@ -492,16 +549,133 @@ def lint_graph_sqlite(
                 resort_id=resort_id,
                 entity_id=lid,
                 name=top_edge.name,
-                message=(
-                    f"{'Top entry unreachable' if any_reachable else 'Entire run unreachable'} "
-                    f"from main_scc for '{top_edge.name}' ({lid}), {nearest_reach:.0f}m gap"
-                ),
+                message=msg,
                 lat=top_node.lat,
                 lon=top_node.lon,
                 ele_m=top_node.ele_m,
                 metrics={
                     "gap_kind": gap_kind,
                     "nearest_reachable_m": round(nearest_reach, 1),
+                    "reachable_fraction": round(reachable_frac, 4),
+                    "is_gladed": is_gladed_run,
+                },
+            )
+        )
+        if gap_kind == "unreachable_run":
+            bot_edge = min(ledges, key=lambda e: nodes[e.to_node].ele_m)
+            bot_node = nodes[bot_edge.to_node]
+            bot_in_main = bot_node.node_id in can_reach_main
+            drain_lift_id = ""
+            drain_lift_name = ""
+            if lift_bases_main:
+                best_lb = min(
+                    lift_bases_main,
+                    key=lambda item: haversine_m(bot_node.lat, bot_node.lon, item[2].lat, item[2].lon),
+                )
+                if haversine_m(bot_node.lat, bot_node.lon, best_lb[2].lat, best_lb[2].lon) <= 450.0:
+                    drain_lift_id = best_lb[0]
+                    drain_lift_name = best_lb[1]
+            unroutable_runs.append(
+                {
+                    "lid": lid,
+                    "name": top_edge.name,
+                    "lat": top_node.lat,
+                    "lon": top_node.lon,
+                    "ele_m": top_node.ele_m,
+                    "is_gladed": is_gladed_run,
+                    "is_expert": is_expert_run,
+                    "bot_in_main": bot_in_main,
+                    "drain_lift_id": drain_lift_id,
+                    "drain_lift_name": drain_lift_name,
+                    "nearest_reach_m": nearest_reach,
+                }
+            )
+
+    has_canyon_cluster_warn_or_err = False
+    if len(unroutable_runs) >= 4:
+        parent_c = list(range(len(unroutable_runs)))
+
+        def _find_c(x: int) -> int:
+            while parent_c[x] != x:
+                parent_c[x] = parent_c[parent_c[x]]
+                x = parent_c[x]
+            return x
+
+        for i in range(len(unroutable_runs)):
+            ri = unroutable_runs[i]
+            for j in range(i + 1, len(unroutable_runs)):
+                rj = unroutable_runs[j]
+                d_top = haversine_m(ri["lat"], ri["lon"], rj["lat"], rj["lon"])
+                same_drain = (
+                    ri["drain_lift_id"] != ""
+                    and ri["drain_lift_id"] == rj["drain_lift_id"]
+                    and d_top <= 900.0
+                )
+                if d_top <= 350.0 or same_drain:
+                    pi, pj = _find_c(i), _find_c(j)
+                    if pi != pj:
+                        parent_c[pj] = pi
+
+        clusters_by_root: dict[int, list[dict[str, Any]]] = {}
+        for i, item in enumerate(unroutable_runs):
+            clusters_by_root.setdefault(_find_c(i), []).append(item)
+
+        for cluster in clusters_by_root.values():
+            if len(cluster) < 4:
+                continue
+            has_canyon_cluster_warn_or_err = True
+            gladed_cnt = sum(1 for r in cluster if r["is_gladed"])
+            drain_cnt = sum(1 for r in cluster if r["bot_in_main"])
+            expert_cnt = sum(1 for r in cluster if r["is_expert"])
+            avg_lat = sum(r["lat"] for r in cluster) / len(cluster)
+            avg_lon = sum(r["lon"] for r in cluster) / len(cluster)
+            avg_ele = sum(r["ele_m"] for r in cluster) / len(cluster)
+            sample_names = [r["name"] for r in cluster[:5]]
+            drain_names = sorted({r["drain_lift_name"] for r in cluster if r["drain_lift_name"]})
+            is_canyon_error = gladed_cnt >= 6 and (drain_cnt >= 4 or len(cluster) >= 12)
+            c_sev = "ERROR" if is_canyon_error else "WARN"
+            drain_note = f" draining to {', '.join(drain_names[:2])}" if drain_names else ""
+            findings.append(
+                LintFinding(
+                    code="UNROUTABLE_CANYON_CLUSTER",
+                    severity=c_sev,
+                    resort_id=resort_id,
+                    entity_id=", ".join(r["lid"] for r in cluster[:5]) + ("..." if len(cluster) > 5 else ""),
+                    name=", ".join(sample_names[:3]) + ("..." if len(cluster) > 3 else ""),
+                    message=(
+                        f"Cluster of {len(cluster)} unroutable named runs ({gladed_cnt} gladed, {expert_cnt} expert)"
+                        f"{drain_note}: {', '.join(sample_names)}"
+                    ),
+                    lat=avg_lat,
+                    lon=avg_lon,
+                    ele_m=avg_ele,
+                    metrics={
+                        "run_count": len(cluster),
+                        "gladed_count": gladed_cnt,
+                        "expert_count": expert_cnt,
+                        "drain_to_main_count": drain_cnt,
+                        "drain_lifts": drain_names,
+                        "bowls_count": bowls_count,
+                    },
+                )
+            )
+
+    if bowls_count == 0 and expert_or_gladed_run_count >= 5:
+        bowl_sev = "WARN" if has_canyon_cluster_warn_or_err else "INFO"
+        findings.append(
+            LintFinding(
+                code="MISSING_BOWL_COVERAGE",
+                severity=bowl_sev,
+                resort_id=resort_id,
+                entity_id=None,
+                name=resort_name,
+                message=(
+                    f"Resort has 0 mapped area=yes bowls despite {expert_or_gladed_run_count} expert/gladed runs"
+                ),
+                metrics={
+                    "bowls_count": bowls_count,
+                    "gladed_bowls_count": gladed_bowls_count,
+                    "expert_or_gladed_runs": expert_or_gladed_run_count,
                 },
             )
         )
@@ -528,7 +702,7 @@ def lint_graph_sqlite(
         top_cabin = max({e.to_node for e in rides}, key=lambda nid: nodes[nid].ele_m)
         base_cabin = min({e.from_node for e in rides}, key=lambda nid: nodes[nid].ele_m)
         lift_climb_m = nodes[top_cabin].ele_m - nodes[base_cabin].ele_m
-        unnamed_lift = _is_unnamed(lift_name)
+        unnamed_lift = is_unnamed_entity_name(lift_name)
 
         top_grounds = [
             e.to_node for e in ledges if e.edge_kind == "LIFT_ALIGHT" and e.from_node == top_cabin
@@ -767,7 +941,11 @@ def lint_graph_sqlite(
 
     unknown_diff_by_lid: dict[str, LintEdge] = {}
     for e in edges:
-        if e.edge_kind in ("RUN", "BOWL_EDGE") and e.difficulty in ("unknown", ""):
+        if (
+            e.edge_kind in ("RUN", "BOWL_EDGE")
+            and not is_synthetic_entity_id(e.logical_entity_id)
+            and e.difficulty in ("unknown", "")
+        ):
             unknown_diff_by_lid.setdefault(e.logical_entity_id, e)
     for lid, e in sorted(unknown_diff_by_lid.items()):
         n_from = nodes[e.from_node]
@@ -787,7 +965,11 @@ def lint_graph_sqlite(
 
     unnamed_by_lid: dict[str, list[LintEdge]] = {}
     for e in edges:
-        if e.edge_kind in ("RUN", "LIFT_RIDE") and _is_unnamed(e.name):
+        if (
+            e.edge_kind in ("RUN", "LIFT_RIDE")
+            and not is_synthetic_entity_id(e.logical_entity_id)
+            and is_unnamed_entity_name(e.name)
+        ):
             unnamed_by_lid.setdefault(e.logical_entity_id, []).append(e)
     for lid, ledges in sorted(unnamed_by_lid.items()):
         seen_seg: set[tuple[int, int]] = set()

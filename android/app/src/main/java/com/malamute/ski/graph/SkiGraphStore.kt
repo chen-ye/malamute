@@ -67,12 +67,24 @@ object SkiGraphStore {
                 nodes.add(node)
             }
 
-            conn.query(
-                """SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
-                          piste_ref, difficulty, base_duration_s, length_m, ele_delta_m,
-                          avg_grade, is_catwalk, is_surface_lift, allow_download, geom_wkb
-                   FROM edges"""
-            ) { row ->
+            val edgeColumns = HashSet<String>()
+            conn.query("PRAGMA table_info(edges)") { row ->
+                edgeColumns.add(row.getString(1).lowercase())
+            }
+            val hasEdgeMogul = "is_mogul" in edgeColumns
+            val hasEdgeGladed = "is_gladed" in edgeColumns
+            val edgeSql = buildString {
+                append(
+                    """SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
+                              piste_ref, difficulty, base_duration_s, length_m, ele_delta_m,
+                              avg_grade, is_catwalk, is_surface_lift, allow_download, geom_wkb"""
+                )
+                if (hasEdgeMogul) append(", is_mogul")
+                if (hasEdgeGladed) append(", is_gladed")
+                append(" FROM edges")
+            }
+
+            conn.query(edgeSql) { row ->
                 val fromNode = row.getLong(1)
                 val toNode = row.getLong(2)
                 val fromIdx = nodeIndexById[fromNode] ?: -1
@@ -89,6 +101,9 @@ object SkiGraphStore {
                         emptyList()
                     }
                 }
+                var colIdx = 16
+                val isMogul = if (hasEdgeMogul) row.getLong(colIdx++) != 0L else false
+                val isGladed = if (hasEdgeGladed) row.getLong(colIdx) != 0L else false
                 edges.add(
                     GraphEdge(
                         edgeId = row.getLong(0),
@@ -108,25 +123,45 @@ object SkiGraphStore {
                         isCatwalk = row.getLong(12) != 0L,
                         isSurfaceLift = row.getLong(13) != 0L,
                         allowDownload = row.getLong(14) != 0L,
-                        coords = coords
+                        coords = coords,
+                        isMogul = isMogul,
+                        isGladed = isGladed
                     )
                 )
             }
 
-            conn.query("SELECT bowl_id, logical_entity_id, name, difficulty, poly_wkb FROM bowls") { row ->
+            val bowlColumns = HashSet<String>()
+            conn.query("PRAGMA table_info(bowls)") { row ->
+                bowlColumns.add(row.getString(1).lowercase())
+            }
+            val hasBowlMogul = "is_mogul" in bowlColumns
+            val hasBowlGladed = "is_gladed" in bowlColumns
+            val bowlSql = buildString {
+                append("SELECT bowl_id, logical_entity_id, name, difficulty, poly_wkb")
+                if (hasBowlMogul) append(", is_mogul")
+                if (hasBowlGladed) append(", is_gladed")
+                append(" FROM bowls")
+            }
+
+            conn.query(bowlSql) { row ->
                 val polyBytes = row.getBlob(4)
                 val polygons = if (polyBytes.isNotEmpty()) {
                     WkbReader.readPolygonOrMultiPolygon(polyBytes)
                 } else {
                     emptyList()
                 }
+                var colIdx = 5
+                val isMogul = if (hasBowlMogul) row.getLong(colIdx++) != 0L else false
+                val isGladed = if (hasBowlGladed) row.getLong(colIdx) != 0L else false
                 bowls.add(
                     BowlPolygon(
                         bowlId = row.getLong(0),
                         logicalEntityId = row.getString(1),
                         name = row.getString(2),
                         difficulty = RawDifficulty.parse(row.getString(3)),
-                        polygons = polygons
+                        polygons = polygons,
+                        isMogul = isMogul,
+                        isGladed = isGladed
                     )
                 )
             }
@@ -193,8 +228,7 @@ object SkiGraphStore {
                 conn.query(
                     """SELECT from_node, to_node, logical_entity_id, edge_kind, name, difficulty
                        FROM edges
-                       WHERE (edge_kind = 'RUN' AND logical_entity_id NOT LIKE 'snap:%')
-                          OR (edge_kind IN ('LIFT_RIDE', 'LIFT_BOARD') AND logical_entity_id LIKE 'lift:%')"""
+                       WHERE edge_kind IN ('RUN', 'LIFT_RIDE', 'LIFT_BOARD')"""
                 ) { row ->
                     edgeList.add(
                         CountEdge(
@@ -221,9 +255,6 @@ object SkiGraphStore {
         val difficulty: String
     )
 
-    private val UNNAMED_RUN_REGEX = Regex("""^Run \d+$""")
-    private val UNNAMED_LIFT_REGEX = Regex("""^Lift \d+$""")
-
     private fun computeCoalescedRunLiftCounts(
         nodeCoords: Map<Long, Pair<Double, Double>>,
         edges: List<CountEdge>
@@ -231,17 +262,14 @@ object SkiGraphStore {
         val runGroups = HashMap<Pair<String, String>, MutableList<CountEdge>>()
         val liftGroups = HashMap<String, MutableList<CountEdge>>()
         for (e in edges) {
+            val edgeKind = EdgeKind.entries.firstOrNull { it.name == e.edgeKind } ?: continue
             val trimmedName = e.name.trim()
-            if (trimmedName.isEmpty()) continue
             when {
-                e.edgeKind == "RUN" && !e.logicalEntityId.startsWith("snap:") -> {
-                    if (UNNAMED_RUN_REGEX.matches(trimmedName)) continue
+                isNamedSkierRun(e.logicalEntityId, edgeKind, trimmedName) -> {
                     val key = trimmedName.lowercase() to e.difficulty.trim().lowercase()
                     runGroups.getOrPut(key) { ArrayList() }.add(e)
                 }
-                (e.edgeKind == "LIFT_RIDE" || e.edgeKind == "LIFT_BOARD") &&
-                    e.logicalEntityId.startsWith("lift:") -> {
-                    if (UNNAMED_LIFT_REGEX.matches(trimmedName)) continue
+                isNamedLift(e.logicalEntityId, edgeKind, trimmedName) -> {
                     liftGroups.getOrPut(trimmedName.lowercase()) { ArrayList() }.add(e)
                 }
             }

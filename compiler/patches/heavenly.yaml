@@ -11,3 +11,59 @@ patches:
       "oneway": "no"
     allow_download: true
     note: "Heavenly Gondola downloads passengers to Heavenly Village base"
+  heavenly_milky_way_to_bowl_upper:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 3194458299
+    to_osm_node: 3194458253
+    endpoint_coords:
+      - [38.9249472, -119.9009066]
+      - [38.9248386, -119.8974]
+    edge_kind: RUN
+    difficulty: black
+    is_mogul: true
+    logical_entity_id: "snap:mw-bowl"
+    name: "Connector"
+    note: "Traverse from Milky Way upper shoulder into Milky Way Bowl (303.6m, -17.9m)"
+  heavenly_milky_way_to_killebrew_gate_leg1:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 13040379539
+    to_osm_node: 3194458440
+    endpoint_coords:
+      - [38.9255391, -119.8997207]
+      - [38.9253996, -119.8972915]
+    edge_kind: RUN
+    difficulty: black
+    is_mogul: true
+    logical_entity_id: "snap:killebrew-gate"
+    name: "Connector"
+    note: "Milky Way upper bowl traverse toward Killebrew Canyon gate (210.7m, -15.6m)"
+  heavenly_milky_way_to_killebrew_gate_leg2:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 3194458440
+    to_osm_node: 3194458573
+    endpoint_coords:
+      - [38.9253996, -119.8972915]
+      - [38.9251925, -119.894872]
+    edge_kind: RUN
+    difficulty: double_black
+    is_gladed: true
+    logical_entity_id: "snap:killebrew-gate"
+    name: "Connector"
+    note: "Milky Way Bowl ridge traverse to Killebrew Canyon / Outer Limits gate (210.6m, -9.2m)"
+  heavenly_milky_way_bowl_exit:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 3194458954
+    to_osm_node: 3194459687
+    endpoint_coords:
+      - [38.9264853, -119.8972187]
+      - [38.9268167, -119.8974695]
+    edge_kind: RUN
+    difficulty: black
+    is_mogul: true
+    logical_entity_id: "snap:mwb-exit"
+    name: "Connector"
+    note: "Milky Way Bowl exit apron onto Mott Canyon Trail (42.8m, -5.4m)"

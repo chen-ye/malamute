@@ -38,10 +38,13 @@ import com.malamute.ski.R
 import com.malamute.ski.graph.BowlPolygon
 import com.malamute.ski.graph.EdgeKind
 import com.malamute.ski.graph.GeoPoint
+import com.malamute.ski.graph.isSyntheticEntityId
 import com.malamute.ski.graph.GraphOverlay
+import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.graph.SkiGraphStore
+import com.malamute.ski.graph.SkiPoi
 import com.malamute.ski.pack.GradingSystem
 import com.malamute.ski.routing.GeoMath
 import com.malamute.ski.routing.RouteStepBuilder
@@ -88,6 +91,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -124,6 +128,13 @@ sealed interface MapTapTarget {
 
     data class Bowl(
         val bowl: BowlPolygon,
+        val lat: Double,
+        val lon: Double
+    ) : MapTapTarget
+
+    data class Poi(
+        val poi: SkiPoi,
+        val eleM: Double?,
         val lat: Double,
         val lon: Double
     ) : MapTapTarget
@@ -356,11 +367,7 @@ private data class OverlayGeoJsonKey(
 internal fun isSyntheticFocusEntityId(entityId: String): Boolean =
     entityId.isBlank() ||
         entityId == "arrive" ||
-        entityId.startsWith("snap:") ||
-        entityId.startsWith("walk:") ||
-        entityId.startsWith("footway:") ||
-        entityId.startsWith("plaza:") ||
-        entityId.startsWith("poi_walk:")
+        isSyntheticEntityId(entityId)
 
 internal fun extractRealEntityIds(routes: List<SkiRoute>): Set<String> {
     val out = LinkedHashSet<String>()
@@ -2182,6 +2189,20 @@ private fun normalizeDegrees(deg: Double): Double =
 
 private fun applyCartographySprites(style: Style, density: Float, lightingMode: MapLightingMode) {
     val isNight = lightingMode == MapLightingMode.FLAT_LIGHT
+    val greenHex = if (isNight) "#31C274" else "#15844A"
+    val blueHex = if (isNight) "#4E9AFF" else "#0E63E5"
+    val redHex = if (isNight) "#F25A5A" else "#D92626"
+    val blackHex = if (isNight) "#C4CEDB" else "#18202A"
+    style.addImage(IMG_DIFF_NA_GREEN, drawDifficultyCircleSprite(density, greenHex, isNight))
+    style.addImage(IMG_DIFF_NA_BLUE, drawNaBlueSquareSprite(density, isNight))
+    style.addImage(IMG_DIFF_NA_BLACK, drawNaBlackDiamondSprite(density, isNight))
+    style.addImage(IMG_DIFF_NA_DOUBLE_BLACK, drawNaDoubleBlackSprite(density, isNight))
+    style.addImage(IMG_DIFF_NA_PARK, drawParkOvalSprite(density, isNight))
+    style.addImage(IMG_DIFF_EU_GREEN, drawDifficultyCircleSprite(density, greenHex, isNight))
+    style.addImage(IMG_DIFF_EU_BLUE, drawDifficultyCircleSprite(density, blueHex, isNight))
+    style.addImage(IMG_DIFF_EU_RED, drawDifficultyCircleSprite(density, redHex, isNight))
+    style.addImage(IMG_DIFF_EU_BLACK, drawDifficultyCircleSprite(density, blackHex, isNight))
+    style.addImage(IMG_DIFF_EU_PARK, drawParkOvalSprite(density, isNight))
     style.addImage(IMG_LIFT_UPHILL_CHEVRON, drawLiftUphillChevronBitmap(density, isNight, isAerial = false))
     style.addImage(IMG_PEAK_TRIANGLE, drawPeakTriangleBitmap(density, isNight, isAerial = false))
     style.addImage(IMG_LODGE_MARKER, drawLodgeMarkerBitmap(density, isNight, isAerial = false))
@@ -2193,43 +2214,47 @@ private fun registerAllStyleSprites(
     density: Float,
     lightingMode: MapLightingMode
 ): Style.Builder {
-    val sprites = buildAllStyleSpritesMap(context, density, lightingMode)
+    val sprites = styleSpriteBuilders(context, density, lightingMode)
     var b = builder
-    for ((id, bmp) in sprites) {
-        b = b.withImage(id, bmp)
+    for ((id, makeBmp) in sprites) {
+        b = b.withImage(id, makeBmp())
     }
     return b
 }
 
-private fun buildAllStyleSpritesMap(
+private fun styleSpriteBuilders(
     context: Context,
     density: Float,
     lightingMode: MapLightingMode
-): Map<String, Bitmap> {
+): Map<String, () -> Bitmap> {
     val isNight = lightingMode == MapLightingMode.FLAT_LIGHT
+    val greenHex = if (isNight) "#31C274" else "#15844A"
+    val blueHex = if (isNight) "#4E9AFF" else "#0E63E5"
+    val redHex = if (isNight) "#F25A5A" else "#D92626"
+    val blackHex = if (isNight) "#C4CEDB" else "#18202A"
     return linkedMapOf(
-        IMG_DIFF_NA_GREEN to drawDifficultyCircleSprite(density, "#15844A"),
-        IMG_DIFF_NA_BLUE to drawNaBlueSquareSprite(density),
-        IMG_DIFF_NA_BLACK to drawNaBlackDiamondSprite(density),
-        IMG_DIFF_NA_DOUBLE_BLACK to drawNaDoubleBlackSprite(density),
-        IMG_DIFF_NA_PARK to drawParkOvalSprite(density),
-        IMG_DIFF_EU_GREEN to drawDifficultyCircleSprite(density, "#15844A"),
-        IMG_DIFF_EU_BLUE to drawDifficultyCircleSprite(density, "#0E63E5"),
-        IMG_DIFF_EU_RED to drawDifficultyCircleSprite(density, "#D92626"),
-        IMG_DIFF_EU_BLACK to drawDifficultyCircleSprite(density, "#18202A"),
-        IMG_DIFF_EU_PARK to drawParkOvalSprite(density),
-        IMG_LIFT_UPHILL_CHEVRON to drawLiftUphillChevronBitmap(density, isNight, isAerial = false),
-        IMG_PEAK_TRIANGLE to drawPeakTriangleBitmap(density, isNight, isAerial = false),
-        IMG_LODGE_MARKER to drawLodgeMarkerBitmap(density, isNight, isAerial = false),
-        IMG_LIFTS_ARROWS_AERIAL to drawLiftUphillChevronBitmap(density, isNight = false, isAerial = true),
-        IMG_PEAK_TRIANGLE_AERIAL to drawPeakTriangleBitmap(density, isNight = false, isAerial = true),
-        IMG_LODGE_MARKER_AERIAL to drawLodgeMarkerBitmap(density, isNight = false, isAerial = true),
-        IMG_CLOSED_BADGE to drawClosedPillBadgeBitmap(density),
-        IMG_AVOIDED_BADGE to drawAvoidedPillBadgeBitmap(density, lightingMode),
-        IMG_ROUTE_CHEVRON to drawRouteChevronBitmap(density, lightingMode),
-        IMG_DEST_PIN to drawDestPinBitmap(context, density, lightingMode),
-        IMG_ORIGIN_PUCK to drawOriginPuckBitmap(density, lightingMode),
-        IMG_ORIGIN_PUCK_DIR to drawOriginPuckDirBitmap(density, lightingMode)
+        IMG_DIFF_NA_GREEN to { drawDifficultyCircleSprite(density, greenHex, isNight) },
+        IMG_DIFF_NA_BLUE to { drawNaBlueSquareSprite(density, isNight) },
+        IMG_DIFF_NA_BLACK to { drawNaBlackDiamondSprite(density, isNight) },
+        IMG_DIFF_NA_DOUBLE_BLACK to { drawNaDoubleBlackSprite(density, isNight) },
+        IMG_DIFF_NA_PARK to { drawParkOvalSprite(density, isNight) },
+        IMG_DIFF_EU_GREEN to { drawDifficultyCircleSprite(density, greenHex, isNight) },
+        IMG_DIFF_EU_BLUE to { drawDifficultyCircleSprite(density, blueHex, isNight) },
+        IMG_DIFF_EU_RED to { drawDifficultyCircleSprite(density, redHex, isNight) },
+        IMG_DIFF_EU_BLACK to { drawDifficultyCircleSprite(density, blackHex, isNight) },
+        IMG_DIFF_EU_PARK to { drawParkOvalSprite(density, isNight) },
+        IMG_LIFT_UPHILL_CHEVRON to { drawLiftUphillChevronBitmap(density, isNight, isAerial = false) },
+        IMG_PEAK_TRIANGLE to { drawPeakTriangleBitmap(density, isNight, isAerial = false) },
+        IMG_LODGE_MARKER to { drawLodgeMarkerBitmap(density, isNight, isAerial = false) },
+        IMG_LIFTS_ARROWS_AERIAL to { drawLiftUphillChevronBitmap(density, isNight = false, isAerial = true) },
+        IMG_PEAK_TRIANGLE_AERIAL to { drawPeakTriangleBitmap(density, isNight = false, isAerial = true) },
+        IMG_LODGE_MARKER_AERIAL to { drawLodgeMarkerBitmap(density, isNight = false, isAerial = true) },
+        IMG_CLOSED_BADGE to { drawClosedPillBadgeBitmap(density) },
+        IMG_AVOIDED_BADGE to { drawAvoidedPillBadgeBitmap(density, lightingMode) },
+        IMG_ROUTE_CHEVRON to { drawRouteChevronBitmap(density, lightingMode) },
+        IMG_DEST_PIN to { drawDestPinBitmap(context, density, lightingMode) },
+        IMG_ORIGIN_PUCK to { drawOriginPuckBitmap(density, lightingMode) },
+        IMG_ORIGIN_PUCK_DIR to { drawOriginPuckDirBitmap(density, lightingMode) }
     )
 }
 
@@ -2419,9 +2444,9 @@ private fun ensureOverlayLayers(
     showDifficultyOnRoute: Boolean
 ) {
     val density = context.resources.displayMetrics.density
-    for ((id, bmp) in buildAllStyleSpritesMap(context, density, lightingMode)) {
+    for ((id, makeBmp) in styleSpriteBuilders(context, density, lightingMode)) {
         if (style.getImage(id) == null) {
-            style.addImage(id, bmp)
+            style.addImage(id, makeBmp())
         }
     }
 
@@ -3432,7 +3457,161 @@ private fun appendEntityOverlayFeatures(
     }
 }
 
-private fun resolveMapTapTarget(
+private fun Feature.optNonBlankString(key: String): String? {
+    if (!hasProperty(key)) return null
+    val prop = getProperty(key) ?: return null
+    if (prop.isJsonNull) return null
+    return runCatching { getStringProperty(key) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private fun Feature.optDoubleProp(key: String): Double? {
+    if (!hasProperty(key)) return null
+    val prop = getProperty(key) ?: return null
+    if (prop.isJsonNull || !prop.isJsonPrimitive) return null
+    val prim = prop.asJsonPrimitive
+    return when {
+        prim.isNumber -> prim.asDouble.takeIf { it.isFinite() }
+        prim.isString -> prim.asString.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+}
+
+internal fun resolvePoiFromTileOrGraph(
+    graph: SkiGraph?,
+    tapLat: Double,
+    tapLon: Double,
+    featName: String?,
+    featCategory: String?,
+    featKind: String?,
+    featLat: Double?,
+    featLon: Double?,
+    featEleM: Double?
+): MapTapTarget.Poi? {
+    val refLat = featLat ?: tapLat
+    val refLon = featLon ?: tapLon
+    val pois = graph?.pois.orEmpty()
+    val matchedPoi = if (pois.isNotEmpty()) {
+        val nearbyGeo = pois
+            .map { it to GeoMath.haversineMeters(it.lat, it.lon, refLat, refLon) }
+            .filter { it.second <= 45.0 }
+        if (!featName.isNullOrBlank()) {
+            nearbyGeo
+                .filter { it.first.name.equals(featName, ignoreCase = true) }
+                .minByOrNull { it.second }
+                ?.first
+                ?: pois
+                    .filter { it.name.equals(featName, ignoreCase = true) }
+                    .map { it to GeoMath.haversineMeters(it.lat, it.lon, refLat, refLon) }
+                    .filter { it.second <= 250.0 }
+                    .minByOrNull { it.second }
+                    ?.first
+        } else {
+            nearbyGeo.minByOrNull { it.second }?.first
+        }
+    } else {
+        null
+    }
+
+    val poi = matchedPoi ?: if (featName != null || featCategory != null || featKind != null) {
+        val fallbackCategory = featCategory ?: featKind ?: "place"
+        SkiPoi(
+            poiId = -1L,
+            name = featName ?: fallbackCategory.replace('_', ' ').replaceFirstChar { it.uppercase() },
+            category = fallbackCategory,
+            lat = refLat,
+            lon = refLon,
+            anchorNodeId = -1L
+        )
+    } else {
+        return null
+    }
+
+    val anchorNode = graph?.nodeById(poi.anchorNodeId)
+    val poiNodeEle = anchorNode?.takeIf { it.kind == NodeKind.POI }?.eleM?.takeIf { it.isFinite() && it > 0.0 }
+    val fallbackNodeEle = anchorNode?.eleM?.takeIf { it.isFinite() && it > 0.0 }
+    val resolvedEle = poiNodeEle ?: featEleM?.takeIf { it.isFinite() && it > 0.0 } ?: fallbackNodeEle
+    return MapTapTarget.Poi(
+        poi = poi,
+        eleM = resolvedEle,
+        lat = poi.lat,
+        lon = poi.lon
+    )
+}
+
+private val FALLBACK_GENERIC_POI_NAMES = setOf(
+    "",
+    "station",
+    "information",
+    "parking",
+    "toilets",
+    "restaurant",
+    "cafe",
+    "lift station",
+    "shelter"
+)
+
+private val FALLBACK_LODGE_KEYWORD_REGEX = Regex(
+    """(lodge|station|mill|summit|roundhouse|camp|base|top of|\bhouse\b|rendezvous|chalet)""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun isFallbackPoiVisibleAtZoom(poi: SkiPoi, zoom: Double): Boolean {
+    val normName = poi.name.trim().lowercase()
+    val cat = poi.category.trim().lowercase()
+    if (cat == "peak") {
+        return normName.isNotEmpty() && zoom >= 11.0
+    }
+    if (normName in FALLBACK_GENERIC_POI_NAMES) {
+        return false
+    }
+    if (cat in setOf("lodge", "alpine_hut", "chalet", "station", "building") ||
+        (cat in setOf("restaurant", "cafe") && FALLBACK_LODGE_KEYWORD_REGEX.containsMatchIn(poi.name))
+    ) {
+        return zoom >= 11.4
+    }
+    if (cat in setOf("restaurant", "cafe", "parking", "information")) {
+        return zoom >= 14.2
+    }
+    return false
+}
+
+internal fun pickPreferredMapTapTarget(
+    poiCandidate: MapTapTarget.Poi?,
+    hasRenderedPoiHit: Boolean,
+    poiScreenDistPx: Float,
+    edgeCandidate: MapTapTarget.Edge?,
+    edgeScreenDistPx: Float,
+    graph: SkiGraph?,
+    tapLat: Double,
+    tapLon: Double
+): MapTapTarget {
+    if (poiCandidate != null &&
+        hasRenderedPoiHit &&
+        (edgeCandidate == null || poiScreenDistPx <= edgeScreenDistPx)
+    ) {
+        return poiCandidate
+    }
+    if (edgeCandidate != null) {
+        return edgeCandidate
+    }
+
+    val bowl = graph?.bowls?.firstOrNull { it.contains(tapLat, tapLon) }
+    if (bowl != null) {
+        return MapTapTarget.Bowl(
+            bowl = bowl,
+            lat = tapLat,
+            lon = tapLon
+        )
+    }
+
+    if (poiCandidate != null) {
+        return poiCandidate
+    }
+
+    return MapTapTarget.Pin(lat = tapLat, lon = tapLon)
+}
+
+internal fun resolveMapTapTarget(
     map: MapLibreMap,
     latLng: LatLng,
     hitRadiusPx: Float,
@@ -3445,28 +3624,101 @@ private fun resolveMapTapTarget(
         screenPt.x + hitRadiusPx,
         screenPt.y + hitRadiusPx
     )
-    val rendered = map.queryRenderedFeatures(hitRect, "runs-stroke", "lifts", "lifts-gondola", "lifts-surface")
-        .filter { f -> f.hasProperty("logical_entity_id") && !f.getStringProperty("logical_entity_id").isNullOrBlank() }
+    val directRadiusPx = (hitRadiusPx * 0.45f).coerceAtLeast(8f)
+    val directPoiRect = RectF(
+        screenPt.x - directRadiusPx,
+        screenPt.y - directRadiusPx,
+        screenPt.x + directRadiusPx,
+        screenPt.y + directRadiusPx
+    )
 
+    val directRenderedPois = map.queryRenderedFeatures(
+        directPoiRect,
+        "pois-labels",
+        "pois-secondary-labels",
+        "peaks-labels"
+    )
+    val renderedPois = if (directRenderedPois.isNotEmpty()) {
+        directRenderedPois
+    } else {
+        map.queryRenderedFeatures(
+            hitRect,
+            "pois-labels",
+            "pois-secondary-labels",
+            "peaks-labels"
+        )
+    }
+
+    var poiCandidate: MapTapTarget.Poi? = null
+    var poiScreenDistPx = Float.MAX_VALUE
+    val hasDirectPoiHit = directRenderedPois.isNotEmpty()
+    if (renderedPois.isNotEmpty()) {
+        for (f in renderedPois) {
+            val pt = f.geometry() as? Point
+            val fLat = pt?.latitude()
+            val fLon = pt?.longitude()
+            val cand = resolvePoiFromTileOrGraph(
+                graph = graph,
+                tapLat = latLng.latitude,
+                tapLon = latLng.longitude,
+                featName = f.optNonBlankString("name"),
+                featCategory = f.optNonBlankString("category"),
+                featKind = f.optNonBlankString("kind"),
+                featLat = fLat,
+                featLon = fLon,
+                featEleM = f.optDoubleProp("ele")
+            ) ?: continue
+            val projPx = map.projection.toScreenLocation(LatLng(cand.lat, cand.lon))
+            val distPx = hypot(projPx.x - screenPt.x, projPx.y - screenPt.y)
+            if (poiCandidate == null || distPx < poiScreenDistPx) {
+                poiCandidate = cand
+                poiScreenDistPx = distPx
+            }
+        }
+    }
+
+    val hasRenderedPoiHit = renderedPois.isNotEmpty() && poiCandidate != null
+    val cameraZoom = map.cameraPosition.zoom
+    if (poiCandidate == null && graph != null && graph.pois.isNotEmpty()) {
+        for (poi in graph.pois) {
+            if (!isFallbackPoiVisibleAtZoom(poi, cameraZoom)) continue
+            val projPx = map.projection.toScreenLocation(LatLng(poi.lat, poi.lon))
+            val distPx = hypot(projPx.x - screenPt.x, projPx.y - screenPt.y)
+            if (distPx <= hitRadiusPx && distPx < poiScreenDistPx) {
+                val eleM = graph.nodeById(poi.anchorNodeId)?.eleM?.takeIf { it.isFinite() && it > 0.0 }
+                poiCandidate = MapTapTarget.Poi(
+                    poi = poi,
+                    eleM = eleM,
+                    lat = poi.lat,
+                    lon = poi.lon
+                )
+                poiScreenDistPx = distPx
+            }
+        }
+    }
+
+    if (hasDirectPoiHit && hasRenderedPoiHit && poiCandidate != null) {
+        return poiCandidate
+    }
+
+    val rendered = map.queryRenderedFeatures(hitRect, "runs-stroke", "lifts", "lifts-gondola", "lifts-surface")
+        .mapNotNull { f -> f.optNonBlankString("logical_entity_id")?.let { eid -> f to eid } }
+
+    var edgeCandidate: MapTapTarget.Edge? = null
+    var edgeScreenDistPx = Float.MAX_VALUE
     if (rendered.isNotEmpty()) {
         val ranked = if (graph != null) {
-            rendered.map { feature ->
-                val eid = feature.getStringProperty("logical_entity_id")
+            rendered.map { (feature, eid) ->
                 val proj = projectTapOntoEntity(graph, eid, latLng.latitude, latLng.longitude)
-                Triple(feature, proj?.first ?: GeoPoint(latLng.latitude, latLng.longitude), proj?.second ?: Double.MAX_VALUE)
+                Triple(feature to eid, proj?.first ?: GeoPoint(latLng.latitude, latLng.longitude), proj?.second ?: Double.MAX_VALUE)
             }.minByOrNull { it.third }!!
         } else {
             Triple(rendered.first(), GeoPoint(latLng.latitude, latLng.longitude), 0.0)
         }
 
-        val bestFeature = ranked.first
+        val (bestFeature, entityId) = ranked.first
         val snappedPt = ranked.second
-        val entityId = bestFeature.getStringProperty("logical_entity_id")
-        val layerType = if (bestFeature.hasProperty("layer_type")) {
-            bestFeature.getStringProperty("layer_type")
-        } else {
-            null
-        }
+        val layerType = bestFeature.optNonBlankString("layer_type")
         val graphEdge = graph?.edgesByLogicalEntityId?.get(entityId)
             ?.firstOrNull()
             ?.let { graph.edges[it] }
@@ -3474,22 +3726,16 @@ private fun resolveMapTapTarget(
             layerType in setOf("lifts", "lifts-gondola", "lifts-surface") ||
             graphEdge?.edgeKind?.isLiftFamily == true
         val rawName = when {
-            bestFeature.hasProperty("name") && !bestFeature.getStringProperty("name").isNullOrBlank() ->
-                bestFeature.getStringProperty("name")
+            bestFeature.optNonBlankString("name") != null -> bestFeature.optNonBlankString("name")!!
             graphEdge != null && graphEdge.name.isNotBlank() -> graphEdge.name
             isLift -> "Lift"
             else -> "Trail"
         }
-        val pisteRef = when {
-            bestFeature.hasProperty("piste_ref") && !bestFeature.getStringProperty("piste_ref").isNullOrBlank() ->
-                bestFeature.getStringProperty("piste_ref")
-            graphEdge != null -> graphEdge.pisteRef
-            else -> ""
-        }
+        val pisteRef = bestFeature.optNonBlankString("piste_ref") ?: graphEdge?.pisteRef ?: ""
         val difficulty = when {
             isLift -> RawDifficulty.LIFT
-            bestFeature.hasProperty("difficulty") && !bestFeature.getStringProperty("difficulty").isNullOrBlank() ->
-                RawDifficulty.parse(bestFeature.getStringProperty("difficulty"))
+            bestFeature.optNonBlankString("difficulty") != null ->
+                RawDifficulty.parse(bestFeature.optNonBlankString("difficulty"))
             graphEdge != null -> graphEdge.difficulty
             else -> RawDifficulty.BLUE
         }
@@ -3499,7 +3745,7 @@ private fun resolveMapTapTarget(
             isLift = isLift,
             gradingSystem = graph?.manifest?.grading_system ?: GradingSystem.NA
         )
-        return MapTapTarget.Edge(
+        edgeCandidate = MapTapTarget.Edge(
             logicalEntityId = entityId,
             name = displayName,
             difficulty = difficulty,
@@ -3508,18 +3754,20 @@ private fun resolveMapTapTarget(
             lat = snappedPt.lat,
             lon = snappedPt.lon
         )
+        val edgePx = map.projection.toScreenLocation(LatLng(snappedPt.lat, snappedPt.lon))
+        edgeScreenDistPx = hypot(edgePx.x - screenPt.x, edgePx.y - screenPt.y)
     }
 
-    val bowl = graph?.bowls?.firstOrNull { it.contains(latLng.latitude, latLng.longitude) }
-    if (bowl != null) {
-        return MapTapTarget.Bowl(
-            bowl = bowl,
-            lat = latLng.latitude,
-            lon = latLng.longitude
-        )
-    }
-
-    return MapTapTarget.Pin(lat = latLng.latitude, lon = latLng.longitude)
+    return pickPreferredMapTapTarget(
+        poiCandidate = poiCandidate,
+        hasRenderedPoiHit = hasRenderedPoiHit,
+        poiScreenDistPx = poiScreenDistPx,
+        edgeCandidate = edgeCandidate,
+        edgeScreenDistPx = edgeScreenDistPx,
+        graph = graph,
+        tapLat = latLng.latitude,
+        tapLon = latLng.longitude
+    )
 }
 
 /**
@@ -3559,14 +3807,18 @@ private fun expandDegenerateBounds(bounds: LatLngBounds): LatLngBounds {
         .build()
 }
 
-private fun drawDifficultyCircleSprite(density: Float, fillHex: String): Bitmap {
+internal fun drawDifficultyCircleSprite(
+    density: Float,
+    fillHex: String,
+    isNight: Boolean = false
+): Bitmap {
     val size = (18f * density).roundToInt().coerceAtLeast(18)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val c = size / 2f
 
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = AndroidColor.parseColor(if (isNight) "#0B1017" else "#FFFFFF")
         style = Paint.Style.FILL
     }
     canvas.drawCircle(c, c, size * 0.45f, haloPaint)
@@ -3579,7 +3831,10 @@ private fun drawDifficultyCircleSprite(density: Float, fillHex: String): Bitmap 
     return bitmap
 }
 
-private fun drawNaBlueSquareSprite(density: Float): Bitmap {
+internal fun drawNaBlueSquareSprite(
+    density: Float,
+    isNight: Boolean = false
+): Bitmap {
     val size = (18f * density).roundToInt().coerceAtLeast(18)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -3587,7 +3842,7 @@ private fun drawNaBlueSquareSprite(density: Float): Bitmap {
     val innerInset = 3.0f * density
 
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = AndroidColor.parseColor(if (isNight) "#0B1017" else "#FFFFFF")
         style = Paint.Style.FILL
     }
     canvas.drawRoundRect(
@@ -3598,7 +3853,7 @@ private fun drawNaBlueSquareSprite(density: Float): Bitmap {
     )
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor("#0E63E5")
+        color = AndroidColor.parseColor(if (isNight) "#4E9AFF" else "#0E63E5")
         style = Paint.Style.FILL
     }
     canvas.drawRoundRect(
@@ -3610,7 +3865,10 @@ private fun drawNaBlueSquareSprite(density: Float): Bitmap {
     return bitmap
 }
 
-private fun drawNaBlackDiamondSprite(density: Float): Bitmap {
+internal fun drawNaBlackDiamondSprite(
+    density: Float,
+    isNight: Boolean = false
+): Bitmap {
     val size = (18f * density).roundToInt().coerceAtLeast(18)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -3625,7 +3883,7 @@ private fun drawNaBlackDiamondSprite(density: Float): Bitmap {
         close()
     }
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = AndroidColor.parseColor(if (isNight) "#0B1017" else "#FFFFFF")
         style = Paint.Style.FILL_AND_STROKE
         strokeWidth = 3.2f * density
         strokeJoin = Paint.Join.ROUND
@@ -3633,14 +3891,17 @@ private fun drawNaBlackDiamondSprite(density: Float): Bitmap {
     canvas.drawPath(diamond, haloPaint)
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor("#18202A")
+        color = AndroidColor.parseColor(if (isNight) "#C4CEDB" else "#18202A")
         style = Paint.Style.FILL
     }
     canvas.drawPath(diamond, fillPaint)
     return bitmap
 }
 
-private fun drawNaDoubleBlackSprite(density: Float): Bitmap {
+internal fun drawNaDoubleBlackSprite(
+    density: Float,
+    isNight: Boolean = false
+): Bitmap {
     val w = (24f * density).roundToInt().coerceAtLeast(24)
     val h = (18f * density).roundToInt().coerceAtLeast(18)
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -3661,7 +3922,7 @@ private fun drawNaDoubleBlackSprite(density: Float): Bitmap {
     val rightPath = diamondPath(w * 0.69f)
 
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = AndroidColor.parseColor(if (isNight) "#0B1017" else "#FFFFFF")
         style = Paint.Style.FILL_AND_STROKE
         strokeWidth = 3.2f * density
         strokeJoin = Paint.Join.ROUND
@@ -3670,7 +3931,7 @@ private fun drawNaDoubleBlackSprite(density: Float): Bitmap {
     canvas.drawPath(rightPath, haloPaint)
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor("#18202A")
+        color = AndroidColor.parseColor(if (isNight) "#C4CEDB" else "#18202A")
         style = Paint.Style.FILL
     }
     canvas.drawPath(leftPath, fillPaint)
@@ -3678,7 +3939,10 @@ private fun drawNaDoubleBlackSprite(density: Float): Bitmap {
     return bitmap
 }
 
-private fun drawParkOvalSprite(density: Float): Bitmap {
+internal fun drawParkOvalSprite(
+    density: Float,
+    isNight: Boolean = false
+): Bitmap {
     val w = (20f * density).roundToInt().coerceAtLeast(20)
     val h = (16f * density).roundToInt().coerceAtLeast(16)
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -3687,7 +3951,7 @@ private fun drawParkOvalSprite(density: Float): Bitmap {
     val innerInset = 3.0f * density
 
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = AndroidColor.parseColor(if (isNight) "#0B1017" else "#FFFFFF")
         style = Paint.Style.FILL
     }
     canvas.drawRoundRect(
@@ -3932,21 +4196,25 @@ private fun drawLiftUphillChevronBitmap(
 }
 
 /**
- * Draws the declarative `peak-triangle` / `peak-triangle-aerial` alpine summit marker with a 2dp halo.
+ * Draws the declarative `peak-triangle` / `peak-triangle-aerial` alpine summit marker
+ * matching the official Material Symbols `change_history` Filled path (`m80-160 400-640 400 640H80Z`)
+ * with a crisp keyline halo.
  */
-private fun drawPeakTriangleBitmap(
+internal fun drawPeakTriangleBitmap(
     density: Float,
     isNight: Boolean,
     isAerial: Boolean = false
 ): Bitmap {
-    val size = (14f * density).roundToInt().coerceAtLeast(14)
+    val size = (15f * density).roundToInt().coerceAtLeast(15)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
+    val pad = 1.0f * density
+    val s = (size - pad * 2f) / 960f
     val triangle = Path().apply {
-        moveTo(size * 0.50f, size * 0.18f)
-        lineTo(size * 0.84f, size * 0.80f)
-        lineTo(size * 0.16f, size * 0.80f)
+        moveTo(pad + 80f * s, pad + 800f * s)
+        lineTo(pad + 480f * s, pad + 160f * s)
+        lineTo(pad + 880f * s, pad + 800f * s)
         close()
     }
     val haloColor = when {
@@ -3961,7 +4229,7 @@ private fun drawPeakTriangleBitmap(
     }
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor(haloColor)
-        style = Paint.Style.STROKE
+        style = Paint.Style.FILL_AND_STROKE
         strokeWidth = (if (isAerial) 3.4f else 3.2f) * density
         strokeJoin = Paint.Join.ROUND
     }
@@ -3972,19 +4240,15 @@ private fun drawPeakTriangleBitmap(
         style = Paint.Style.FILL
     }
     canvas.drawPath(triangle, fillPaint)
-
-    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor(haloColor)
-        style = Paint.Style.FILL
-    }
-    canvas.drawCircle(size * 0.50f, size * 0.61f, 1.15f * density, dotPaint)
     return bitmap
 }
 
 /**
- * Draws the declarative `lodge-marker` / `lodge-marker-aerial` pitched-roof alpine chalet emblem with a 2dp halo.
+ * Draws the declarative `lodge-marker` / `lodge-marker-aerial` emblem matching the official
+ * Material Symbols `home` Filled path (`M160-120v-480l320-240 320 240v480H560v-280H400v280H160Z`)
+ * with a crisp keyline halo.
  */
-private fun drawLodgeMarkerBitmap(
+internal fun drawLodgeMarkerBitmap(
     density: Float,
     isNight: Boolean,
     isAerial: Boolean = false
@@ -3993,14 +4257,17 @@ private fun drawLodgeMarkerBitmap(
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
+    val s = size / 960f
     val house = Path().apply {
-        moveTo(size * 0.50f, size * 0.18f)
-        lineTo(size * 0.86f, size * 0.48f)
-        lineTo(size * 0.76f, size * 0.48f)
-        lineTo(size * 0.76f, size * 0.82f)
-        lineTo(size * 0.24f, size * 0.82f)
-        lineTo(size * 0.24f, size * 0.48f)
-        lineTo(size * 0.14f, size * 0.48f)
+        moveTo(160f * s, 840f * s)
+        lineTo(160f * s, 360f * s)
+        lineTo(480f * s, 120f * s)
+        lineTo(800f * s, 360f * s)
+        lineTo(800f * s, 840f * s)
+        lineTo(560f * s, 840f * s)
+        lineTo(560f * s, 560f * s)
+        lineTo(400f * s, 560f * s)
+        lineTo(400f * s, 840f * s)
         close()
     }
     val haloColor = when {
@@ -4015,7 +4282,7 @@ private fun drawLodgeMarkerBitmap(
     }
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor(haloColor)
-        style = Paint.Style.STROKE
+        style = Paint.Style.FILL_AND_STROKE
         strokeWidth = (if (isAerial) 3.4f else 3.2f) * density
         strokeJoin = Paint.Join.ROUND
     }
@@ -4026,18 +4293,6 @@ private fun drawLodgeMarkerBitmap(
         style = Paint.Style.FILL
     }
     canvas.drawPath(house, fillPaint)
-
-    val doorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor(haloColor)
-        style = Paint.Style.FILL
-    }
-    canvas.drawRect(
-        size * 0.43f,
-        size * 0.56f,
-        size * 0.57f,
-        size * 0.82f,
-        doorPaint
-    )
     return bitmap
 }
 

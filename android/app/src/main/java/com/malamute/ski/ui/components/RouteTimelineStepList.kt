@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.AltRoute
-import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -265,9 +264,7 @@ fun RouteTimelineStepList(
                     val isAvoidable = step.kind != StepKind.ARRIVE &&
                         step.kind != StepKind.WALK &&
                         step.primaryEntityId.isNotBlank() &&
-                        !step.primaryEntityId.startsWith("snap:") &&
-                        !step.primaryEntityId.startsWith("walk:") &&
-                        !step.primaryEntityId.startsWith("plaza:")
+                        !com.malamute.ski.graph.isSyntheticEntityId(step.primaryEntityId)
                     val showAvoid = onAvoidEntity != null &&
                         isAvoidable &&
                         seenAvoidableEntityIds.add(step.primaryEntityId)
@@ -300,10 +297,11 @@ fun RouteTimelineStepList(
                                 Box(contentAlignment = Alignment.Center) {
                                     when (step.kind) {
                                         StepKind.LIFT -> {
-                                            Icon(
-                                                imageVector = Icons.Default.Terrain,
-                                                contentDescription = "Lift",
+                                            SkiManeuverArrow(
+                                                maneuverType = SkiManeuverType.BOARD_LIFT,
+                                                modifierKind = prevStep?.maneuver?.modifier ?: SkiManeuverModifier.STRAIGHT,
                                                 tint = liftColor,
+                                                strokeWidthDp = 2.2.dp,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }

@@ -376,9 +376,22 @@ object VirtualEdgeSplitter {
         val incomingToDest = ArrayList<IncomingVirtualEdge>()
         var destBowlMatches: List<Pair<BowlPolygon, Double>> = emptyList()
 
-        when (destination) {
+        val effectiveDestination = if (
+            destination is RouteDestination.PoiTarget &&
+            destination.poi.anchorNodeId < 0L
+        ) {
+            RouteDestination.SurfacePoint(
+                lat = destination.poi.lat,
+                lon = destination.poi.lon,
+                label = destination.poi.name.ifBlank { "Destination" }
+            )
+        } else {
+            destination
+        }
+
+        when (effectiveDestination) {
             is RouteDestination.PoiTarget -> {
-                val poi = destination.poi
+                val poi = effectiveDestination.poi
                 destLabel = poi.name
                 val anchorIdx = graph.nodeIndexById[poi.anchorNodeId]
                     ?: return SplitGraphQuery(
@@ -394,12 +407,12 @@ object VirtualEdgeSplitter {
             }
 
             is RouteDestination.LogicalEntityTarget -> {
-                destLabel = destination.label
-                if (overlay.isBlocked(destination.logicalEntityId)) {
-                    val reason = if (overlay.isLiveClosed(destination.logicalEntityId)) {
-                        "${destination.label} is closed by resort"
+                destLabel = effectiveDestination.label
+                if (overlay.isBlocked(effectiveDestination.logicalEntityId)) {
+                    val reason = if (overlay.isLiveClosed(effectiveDestination.logicalEntityId)) {
+                        "${effectiveDestination.label} is closed by resort"
                     } else {
-                        "${destination.label} is currently avoided"
+                        "${effectiveDestination.label} is currently avoided"
                     }
                     return SplitGraphQuery(
                         originPoint = originPt,
@@ -409,13 +422,13 @@ object VirtualEdgeSplitter {
                         failureReason = reason
                     )
                 }
-                val resolvedTarget = resolveEntityTargetNodes(graph, destination)
+                val resolvedTarget = resolveEntityTargetNodes(graph, effectiveDestination)
                     ?: return SplitGraphQuery(
                         originPoint = originPt,
                         destPoint = originPt,
                         originLabel = originLabel,
                         destLabel = destLabel,
-                        failureReason = "Destination ${destination.label} has no routable graph node"
+                        failureReason = "Destination ${effectiveDestination.label} has no routable graph node"
                     )
                 val targetNode = graph.nodes[resolvedTarget.primaryNodeIndex]
                 destPt = GeoPoint(targetNode.lat, targetNode.lon)
@@ -425,12 +438,12 @@ object VirtualEdgeSplitter {
             }
 
             is RouteDestination.SurfacePoint -> {
-                destPt = GeoPoint(destination.lat, destination.lon)
-                destLabel = destination.label
+                destPt = GeoPoint(effectiveDestination.lat, effectiveDestination.lon)
+                destLabel = effectiveDestination.label
                 destSnaps = snapSurfaceCandidates(
                     graph = graph,
-                    lat = destination.lat,
-                    lon = destination.lon,
+                    lat = effectiveDestination.lat,
+                    lon = effectiveDestination.lon,
                     overlay = overlay
                 )
                 for (snap in destSnaps) {
@@ -822,6 +835,8 @@ object VirtualEdgeSplitter {
         isCatwalk = false,
         isSurfaceLift = false,
         allowDownload = false,
-        coords = geom
+        coords = geom,
+        isMogul = bowl.isMogul,
+        isGladed = bowl.isGladed
     )
 }

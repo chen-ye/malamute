@@ -22,7 +22,7 @@ Voice-first turn-by-turn navigation for:
 ## Features
 
 - **Offline Maps & Resort Packs:** Self-contained `.skipack` packs store ski runs, lifts, bowls, elevation contours, hillshade, and routing graphs on your phone so maps and routing work without cellular service. Switch between Daylight, Storm Night, and optional online Aerial imagery, with optional out-of-resort roads, towns, lakes, and relief.
-- **Route Planning & Personal Detours:** Compare **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats* for snowboarders) routes matched to your skier or snowboarder difficulty limits, catwalk/surface-lift preferences, and lift queue wait estimates (`Quiet 2m`, `Normal 5m`, `Busy 12m`). Mark any run or lift to **Avoid** (`DETOUR` during navigation) with a 5-second **UNDO**, rendered separately from official resort closures.
+- **Route Planning & Personal Detours:** Compare **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats* for snowboarders) routes matched to your **Max Difficulty** cap, **Skier** or **Snowboarder** preset, **Avoid Flats**, **Avoid T-Bars**, **Avoid Moguls**, and **Avoid Glades** rules, plus assumed lift wait estimates (`Quiet 2m`, `Normal 5m`, `Busy 12m`) when a route uses lifts. Mark any run or lift to **Avoid** (`DETOUR` during navigation) with a 5-second **UNDO**, rendered separately from official resort closures.
 - **Turn-by-Turn Navigation & Step Preview:** Spoken turn, lift-boarding, and summit-unload cues with optional Bluetooth headset repeat/mute controls, **Step Preview** (plus **High-Fidelity Sim** and `.gpx` replay) to inspect turns before starting, large corner buttons for gloves, optional lock-screen mode (with map pan locked), **Chairlift Quiet Mode**, and smartwatch-friendly notifications.
 
 ---
@@ -48,10 +48,10 @@ Optional online **AERIAL** map layer placing satellite imagery beneath offline d
 ### Route Preview
 
 <p align="center">
-  <img src="docs/screenshots/route-preview.png" width="250" alt="Route Preview sheet showing Avoiding 1 run banner, Queue Wait presets, 3 route cards, Preview pill, and Start Navigation button" />
+  <img src="docs/screenshots/route-preview.png" width="250" alt="Route Preview sheet showing destination icon header, Max Difficulty bar, Tune button, Avoiding 1 run banner, 3 route cards with hollow-lift leg ribbons, lift wait footnote, Preview pill, and Start Navigation button" />
 </p>
 
-Side-by-side **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats*) route comparison with live **Queue Wait** recalculation, active avoid management, and **Preview** or **Start Navigation**.
+Side-by-side **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats*) route comparison (collapsing identical paths into combined titles like **Fastest • No Flats** or **Best overall**) with an inline **Max Difficulty** bar, expandable **Routing Rules** tray (**Skier** / **Snowboarder** preset and **Avoid Flats**, **Avoid T-Bars**, **Avoid Moguls**, **Avoid Glades** toggles), hollow-lift leg ribbons, live lift wait recalculation when lifts are used, active avoid management, and **Preview** or **Start Navigation**.
 
 ### Step Preview
 
@@ -72,10 +72,10 @@ Low-glare **NIGHT** map theme for flat light and night skiing with a **THEN** ne
 ### Settings
 
 <p align="center">
-  <img src="docs/screenshots/settings-watch.png" width="250" alt="Settings screen showing Watch Turn Alerts bezel preview, On-Mountain Controls, and Rider and Units sections" />
+  <img src="docs/screenshots/settings-watch.png" width="250" alt="Settings screen showing Watch Turn Alerts bezel preview, On-Mountain Controls, and Rider and Routing section" />
 </p>
 
-**Settings** covering **Notifications & Watch** (live alert preview and **Show Difficulty Symbols** toggle), **On-Mountain Controls**, **Rider & Units**, **Maps & Resort Packs**, and **Preview & Desk Testing**.
+**Settings** covering **Notifications & Watch** (live alert preview and **Show Difficulty Symbols** toggle), **On-Mountain Controls**, **Rider & Routing**, **Maps & Resort Packs**, and **Preview & Desk Testing**.
 
 ---
 
@@ -107,8 +107,8 @@ adb install -r path/to/malamute.apk
 
 1. **Install Malamute** on Android 9+ via [ObtainX](https://github.com/bikram-agarwal/ObtainX) or [GitHub Releases](https://github.com/chen-ye/malamute/releases).
 2. **Download a resort pack:** Tap the gear icon to open **Settings**, scroll to **Maps & Resort Packs**, and tap **Sync catalog** to download a resort—or tap **Import file** to load a local `.skipack`.
-3. **Set your Rider Profile:** Tap your profile chip below the search bar (or **Rider Profile** in **Settings**) to set **Skier** or **Snowboarder**, **Max Difficulty**, catwalk/surface-lift preferences, **Units**, and default **Lift Queue Wait**.
-4. **Plan, preview, or detour:** Tap any run, lift, lodge, the search bar, or the **Base** pill to compare routes, step through turns with **Preview** (or tap **Start Navigation** for live GPS), and use **Avoid** or **DETOUR** to bypass runs or lifts you want to skip.
+3. **Set your Rider & Routing preferences:** Open **Settings** via the gear button and scroll to **Rider & Routing** (or adjust **Max Difficulty** and **Routing Rules** inline inside Route Preview) to set **Skier** or **Snowboarder**, **Max Difficulty**, **Avoid Flats / Catwalks**, **Avoid T-Bars & Surface Lifts**, **Avoid Mapped Moguls**, **Avoid Glades**, **Default Lift Wait**, and **Units**.
+4. **Plan, preview, or detour:** Tap any run, lift, lodge, peak, parking spot, the search bar, or the **Base** pill to compare routes, tune your difficulty cap or avoidance rules inline inside Route Preview, step through turns with **Preview** (or tap **Start Navigation** for live GPS), and use **Avoid** or **DETOUR** to bypass runs or lifts you want to skip.
 5. **Optional smartwatch & headset controls:** Keep **Watch Turn Alerts** on in **Settings** (see **Watch setup tips** to allow app notifications during activities in your watch or companion app and bypass Do Not Disturb), and optionally enable **Bluetooth Media Button** if you want headset buttons to repeat or mute spoken cues.
 
 ---
@@ -118,19 +118,19 @@ adb install -r path/to/malamute.apk
 | Resort | Region | Grading | Coverage & Pack Size |
 |---|---|---|---|
 | **Mammoth Mountain** (`mammoth`) | California, USA | `NA` | 160 runs · 26 lifts · 43 POIs · 2.7 MB |
-| **Palisades Tahoe** (`palisades`) | California, USA | `NA` | 127 runs · 41 lifts · 13 bowls · 61 POIs · 3.1 MB |
+| **Palisades Tahoe** (`palisades`) | California, USA | `NA` | 193 runs · 41 lifts · 13 bowls · 61 POIs · 3.1 MB |
 | **Heavenly Mountain Resort** (`heavenly`) | California / Nevada, USA | `NA` | 130 runs · 22 lifts · 118 POIs · 2.9 MB |
-| **Northstar California** (`northstar`) | California, USA | `NA` | 90 runs · 18 lifts · 1 bowl · 45 POIs · 1.4 MB |
+| **Northstar California** (`northstar`) | California, USA | `NA` | 91 runs · 18 lifts · 1 bowl · 45 POIs · 1.4 MB |
 | **Kirkwood Mountain Resort** (`kirkwood`) | California, USA | `NA` | 74 runs · 13 lifts · 52 POIs · 2.0 MB |
 | **Sugar Bowl Resort** (`sugar_bowl`) | California, USA | `NA` | 104 runs · 12 lifts · 10 bowls · 25 POIs · 1.6 MB |
 | **Sierra-at-Tahoe** (`sierra_at_tahoe`) | California, USA | `NA` | 47 runs · 13 lifts · 3 bowls · 17 POIs · 1.7 MB |
-| **Mt. Rose Ski Tahoe** (`mt_rose`) | Nevada, USA | `NA` | 72 runs · 8 lifts · 2 bowls · 12 POIs · 1.2 MB |
+| **Mt. Rose Ski Tahoe** (`mt_rose`) | Nevada, USA | `NA` | 74 runs · 8 lifts · 2 bowls · 12 POIs · 1.2 MB |
 | **Crystal Mountain** (`crystal_mountain`) | Washington, USA | `NA` | 137 runs · 11 lifts · 8 bowls · 50 POIs · 2.0 MB |
 | **The Summit at Snoqualmie** (`snoqualmie`) | Washington, USA | `NA` | 82 runs · 19 lifts · 6 bowls · 58 POIs · 1.5 MB |
 | **Alpental** (`alpental`) | Washington, USA | `NA` | 86 runs · 6 lifts · 6 bowls · 18 POIs · 1.5 MB |
-| **Stevens Pass** (`stevens_pass`) | Washington, USA | `NA` | 65 runs · 10 lifts · 12 bowls · 22 POIs · 1.4 MB |
-| **Mt. Baker Ski Area** (`mt_baker`) | Washington, USA | `NA` | 36 runs · 10 lifts · 1 bowl · 49 POIs · 1.3 MB |
-| **Mt. Bachelor** (`mt_bachelor`) | Oregon, USA | `NA` | 97 runs · 15 lifts · 15 bowls · 24 POIs · 2.1 MB |
+| **Stevens Pass** (`stevens_pass`) | Washington, USA | `NA` | 67 runs · 10 lifts · 12 bowls · 22 POIs · 1.4 MB |
+| **Mt. Baker Ski Area** (`mt_baker`) | Washington, USA | `NA` | 37 runs · 10 lifts · 1 bowl · 49 POIs · 1.3 MB |
+| **Mt. Bachelor** (`mt_bachelor`) | Oregon, USA | `NA` | 112 runs · 15 lifts · 15 bowls · 24 POIs · 2.1 MB |
 | **Whistler Blackcomb** (`whistler`) | British Columbia, Canada | `NA` | 512 runs · 36 lifts · 71 bowls · 264 POIs · 4.3 MB |
 
 See [Architecture & Pack Compiler](./docs/architecture.md) to compile `.skipack` bundles for other resorts or add trail patches.

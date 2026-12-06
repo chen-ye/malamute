@@ -12,7 +12,7 @@ from pathlib import Path
 import rustworkx as rx
 from shapely import STRtree, constrained_delaunay_triangles, wkb
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box, mapping
-from shapely.ops import polygonize, unary_union
+from shapely.ops import nearest_points, polygonize, unary_union
 from shapely.validation import make_valid
 
 from .dem import ElevationSampler
@@ -39,6 +39,39 @@ LODGE_KEYWORD_RE = re.compile(
 LODGE_BASE_RE = re.compile(r"\b(lodge|chalet|daylodge)\b", re.IGNORECASE)
 UNNAMED_RUN_RE = re.compile(r"^Run \d+$")
 UNNAMED_LIFT_RE = re.compile(r"^Lift \d+$")
+SYNTHETIC_ENTITY_PREFIXES = ("snap:", "walk:", "footway:", "plaza:", "poi_walk:")
+GENERIC_CONNECTOR_NAMES = {"Connector", "Lift Plaza", "Plaza", "Footway", "Mid-Station"}
+
+
+def is_synthetic_entity_id(logical_entity_id: str | None) -> bool:
+    lid = (logical_entity_id or "").strip()
+    return lid.startswith(SYNTHETIC_ENTITY_PREFIXES)
+
+
+def is_unnamed_entity_name(name: str | None) -> bool:
+    s = (name or "").strip()
+    if not s:
+        return True
+    if UNNAMED_RUN_RE.match(s) or UNNAMED_LIFT_RE.match(s):
+        return True
+    return s in GENERIC_CONNECTOR_NAMES
+
+
+def is_named_skier_run(logical_entity_id: str | None, edge_kind: str | None, name: str | None) -> bool:
+    return (
+        edge_kind == "RUN"
+        and not is_synthetic_entity_id(logical_entity_id)
+        and not is_unnamed_entity_name(name)
+    )
+
+
+def is_named_lift(logical_entity_id: str | None, edge_kind: str | None, name: str | None) -> bool:
+    lid = (logical_entity_id or "").strip()
+    return (
+        edge_kind in ("LIFT_RIDE", "LIFT_BOARD")
+        and lid.startswith("lift:")
+        and not is_unnamed_entity_name(name)
+    )
 
 LANDCOVER_KINDS = {"glacier", "scree", "bare_rock"}
 
@@ -63,6 +96,23 @@ EU_DIFFICULTY_MAP = {
 }
 
 DIFFICULTY_MAP = NA_DIFFICULTY_MAP
+
+DIFFICULTY_SEVERITY_RANK = {
+    "walk": 0,
+    "lift": 0,
+    "green": 1,
+    "blue": 2,
+    "snow_park": 2,
+    "red": 3,
+    "black": 4,
+    "double_black": 5,
+}
+
+
+def _harder_difficulty(diff_a: str, diff_b: str) -> str:
+    ra = DIFFICULTY_SEVERITY_RANK.get((diff_a or "").strip().lower(), 2)
+    rb = DIFFICULTY_SEVERITY_RANK.get((diff_b or "").strip().lower(), 2)
+    return diff_a if ra >= rb else diff_b
 
 
 def _parse_piste_types(raw: str | None) -> set[str]:
@@ -105,8 +155,7 @@ def compute_coalesced_run_lift_counts(conn: sqlite3.Connection) -> tuple[int, in
     for row in conn.execute(
         """SELECT from_node, to_node, logical_entity_id, edge_kind, name, difficulty
            FROM edges
-           WHERE (edge_kind = 'RUN' AND logical_entity_id NOT LIKE 'snap:%')
-              OR (edge_kind IN ('LIFT_RIDE', 'LIFT_BOARD') AND logical_entity_id LIKE 'lift:%')"""
+           WHERE edge_kind IN ('RUN', 'LIFT_RIDE', 'LIFT_BOARD')"""
     ):
         u = int(row[0])
         v = int(row[1])
@@ -114,15 +163,9 @@ def compute_coalesced_run_lift_counts(conn: sqlite3.Connection) -> tuple[int, in
         ekind = str(row[3] or "")
         nm = str(row[4] or "").strip()
         diff = str(row[5] or "").strip().lower()
-        if not nm:
-            continue
-        if ekind == "RUN":
-            if UNNAMED_RUN_RE.match(nm):
-                continue
+        if is_named_skier_run(lid, ekind, nm):
             run_groups.setdefault((nm.lower(), diff), []).append((u, v, lid))
-        else:
-            if UNNAMED_LIFT_RE.match(nm):
-                continue
+        elif is_named_lift(lid, ekind, nm):
             lift_groups.setdefault(nm.lower(), []).append((u, v, lid))
 
     def _count_components(groups) -> int:
@@ -222,6 +265,24 @@ class EdgeRec:
     is_surface_lift: int
     allow_download: int
     geom_wkb: bytes
+    is_mogul: int = 0
+    is_gladed: int = 0
+
+
+def _parse_grooming_tokens(raw: str | None) -> set[str]:
+    return {t.strip().lower() for t in (raw or "").split(";") if t.strip()}
+
+
+def _resolve_mogul_and_gladed(tags: dict[str, str]) -> tuple[bool, bool, bool]:
+    groom_tokens = _parse_grooming_tokens(tags.get("piste:grooming"))
+    is_mogul = "mogul" in groom_tokens
+    gladed_raw = (tags.get("gladed") or "").strip().lower()
+    if gladed_raw == "no":
+        is_gladed = False
+    else:
+        is_gladed = (gladed_raw == "yes") or ("gladed" in groom_tokens)
+    allows_wood_hop = is_gladed or ("backcountry" in groom_tokens and gladed_raw != "no")
+    return is_mogul, is_gladed, allows_wood_hop
 
 
 def effective_layer(tags: dict[str, str]) -> int:
@@ -393,7 +454,7 @@ def build_graph_sqlite(
 
     nodes: list[NodeRec] = []
     edges: list[EdgeRec] = []
-    bowls_rows: list[tuple[int, str, str, str, bytes]] = []
+    bowls_rows: list[tuple[int, str, str, str, bytes, int, int]] = []
     pois_rows: list[tuple[int, str, str, float, float, int]] = []
 
     next_node_id = 1
@@ -422,6 +483,8 @@ def build_graph_sqlite(
         is_catwalk: bool = False,
         is_surface_lift: bool = False,
         allow_download: bool = False,
+        is_mogul: bool = False,
+        is_gladed: bool = False,
     ) -> int:
         nonlocal next_edge_id
         eid = next_edge_id
@@ -454,6 +517,8 @@ def build_graph_sqlite(
                 is_surface_lift=1 if is_surface_lift else 0,
                 allow_download=1 if allow_download else 0,
                 geom_wkb=wkb.dumps(geom),
+                is_mogul=1 if is_mogul else 0,
+                is_gladed=1 if is_gladed else 0,
             )
         )
         return eid
@@ -463,7 +528,10 @@ def build_graph_sqlite(
     piste_nodes_list: list[int] = []
     endpoint_nodes_list: list[int] = []
     non_planar_nodes: set[int] = set()
+    non_planar_eids: set[int] = set()
     planar_run_layers: dict[int, int] = {}
+    wood_passable_nodes: set[int] = set()
+    wood_passable_eids: set[int] = set()
 
     # 1. Collect cliff exclusions (natural=cliff) and emit cliffs vector features
     cliff_polys = []
@@ -490,6 +558,152 @@ def build_graph_sqlite(
                 )
     cliff_union = unary_union(cliff_polys) if cliff_polys else None
 
+    # 1b. Trees & Landcover polygons (multipolygon relations + closed ways, clipped strictly to bbox)
+    # Build wood_polys / wood_tree before snapping so Option A wood-guard blocks non-gladed off-trail hops.
+    clip_box = box(*bbox) if bbox is not None else None
+    consumed_outer_ways: dict[tuple[str, str | None], set[int]] = {}
+    wood_polys: list[Polygon] = []
+    landcover_features: list[dict] = []
+
+    def _emit_area_polygons(
+        geom,
+        layer_type: str,
+        kind: str | None,
+        logical_id: str,
+        name: str,
+    ) -> None:
+        if geom is None or geom.is_empty:
+            return
+        if not geom.is_valid:
+            geom = make_valid(geom)
+        if clip_box is not None:
+            if not geom.intersects(clip_box):
+                return
+            geom = geom.intersection(clip_box)
+        if geom.is_empty:
+            return
+        geom = geom.simplify(0.000025, preserve_topology=True)
+        for sp in _extract_polygons(geom):
+            if layer_type == "trees":
+                wood_polys.append(sp)
+            props: dict[str, str] = {
+                "layer_type": layer_type,
+                "logical_entity_id": logical_id,
+                "name": name,
+            }
+            if kind is not None:
+                props["kind"] = kind
+            landcover_features.append(
+                {
+                    "type": "Feature",
+                    "properties": props,
+                    "geometry": mapping(sp),
+                }
+            )
+
+    for rid, rel in osm_data.relations.items():
+        rtags = relation_tags_by_id[rid]
+        if rtags.get("type", "multipolygon") != "multipolygon":
+            continue
+        cls = _classify_landcover(rtags)
+        if cls is None:
+            continue
+        layer_type, kind = cls
+
+        outer_lines: list[LineString] = []
+        inner_lines: list[LineString] = []
+        rel_outer_wids: list[int] = []
+        for m in rel.members:
+            if m.member_type != "way":
+                continue
+            w = osm_data.ways.get(m.ref)
+            if w is None:
+                continue
+            pts = [(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in w.nd_refs if nid in osm_data.nodes]
+            if len(pts) < 2:
+                continue
+            if m.role in ("outer", ""):
+                outer_lines.append(LineString(pts))
+                rel_outer_wids.append(w.osm_id)
+            elif m.role == "inner":
+                inner_lines.append(LineString(pts))
+
+        if not outer_lines:
+            continue
+
+        raw_outers = list(polygonize(outer_lines))
+        if not raw_outers:
+            continue
+        consumed_outer_ways.setdefault(cls, set()).update(rel_outer_wids)
+
+        outers: list[Polygon] = []
+        for p in raw_outers:
+            if not p.is_valid:
+                p = make_valid(p)
+            for sp in _extract_polygons(p):
+                if clip_box is None or sp.intersects(clip_box):
+                    outers.append(sp)
+        if not outers:
+            continue
+
+        inners: list[Polygon] = []
+        if inner_lines:
+            for p in polygonize(inner_lines):
+                if not p.is_valid:
+                    p = make_valid(p)
+                for sp in _extract_polygons(p):
+                    if clip_box is None or sp.intersects(clip_box):
+                        inners.append(sp)
+
+        cleaned_inners = []
+        for p_in in inners:
+            islands = [p_o for p_o in outers if p_in.contains(p_o)]
+            if islands:
+                cleaned_inners.append(p_in.difference(unary_union(islands)))
+            else:
+                cleaned_inners.append(p_in)
+
+        geom = unary_union(outers)
+        if cleaned_inners:
+            geom = geom.difference(unary_union(cleaned_inners))
+        _emit_area_polygons(geom, layer_type, kind, f"rel:{rid}", rtags.get("name", ""))
+
+    for wid, way in osm_data.ways.items():
+        wtags = way_tags_by_id[wid]
+        cls = _classify_landcover(wtags)
+        if cls is None:
+            continue
+        if wid in consumed_outer_ways.get(cls, ()):
+            continue
+        pts = [(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in way.nd_refs if nid in osm_data.nodes]
+        if len(pts) < 4 or pts[0] != pts[-1]:
+            continue
+        poly = Polygon(pts)
+        layer_type, kind = cls
+        _emit_area_polygons(poly, layer_type, kind, f"way:{wid}", wtags.get("name", ""))
+
+    wood_tree = STRtree(wood_polys) if wood_polys else None
+
+    def _crosses_wood(
+        c1: tuple[float, float],
+        c2: tuple[float, float],
+        u_nid: int | None = None,
+        v_nid: int | None = None,
+    ) -> bool:
+        if wood_tree is None:
+            return False
+        if (u_nid is not None and u_nid in wood_passable_nodes) or (
+            v_nid is not None and v_nid in wood_passable_nodes
+        ):
+            return False
+        if haversine_m(c1[1], c1[0], c2[1], c2[0]) <= 2.0:
+            return False
+        line = LineString([c1, c2])
+        for idx_w in wood_tree.query(line):
+            if line.intersects(wood_polys[idx_w]):
+                return True
+        return False
+
     # 2. Process Pistes (line runs, ski connections & area=yes bowls)
     piste_ways: list[tuple[OsmWay, dict[str, str]]] = []
     for w in osm_data.ways.values():
@@ -509,7 +723,8 @@ def build_graph_sqlite(
             continue
 
         logical_id = f"piste:{way.osm_id}"
-        name = tags.get("name", f"Run {way.osm_id}")
+        raw_name = (tags.get("name") or "").strip() or (tags.get("piste:name") or "").strip()
+        name = raw_name or f"Run {way.osm_id}"
         piste_ref = tags.get("piste:ref", tags.get("ref", ""))
         diff = resolve_difficulty(
             tags.get("piste:difficulty"),
@@ -522,6 +737,7 @@ def build_graph_sqlite(
             or tags.get("piste:grooming") == "catwalk"
             or "catwalk" in name.lower()
         )
+        way_is_mogul, way_is_gladed, way_allows_wood_hop = _resolve_mogul_and_gladed(tags)
 
         # Area=yes bowl triangulation
         if tags.get("area") == "yes" and len(valid_nds) >= 4:
@@ -536,7 +752,17 @@ def build_graph_sqlite(
             if poly.is_empty:
                 continue
 
-            bowls_rows.append((next_bowl_id, logical_id, name, diff, wkb.dumps(poly)))
+            bowls_rows.append(
+                (
+                    next_bowl_id,
+                    logical_id,
+                    name,
+                    diff,
+                    wkb.dumps(poly),
+                    1 if way_is_mogul else 0,
+                    1 if way_is_gladed else 0,
+                )
+            )
             next_bowl_id += 1
 
             polys = list(poly.geoms) if isinstance(poly, MultiPolygon) else [poly]
@@ -574,6 +800,9 @@ def build_graph_sqlite(
                                         if osm_nid is not None:
                                             piste_osm_node_to_graph_node[osm_nid] = gid
                         n1_id, n2_id = coord_to_nid[c1], coord_to_nid[c2]
+                        if way_allows_wood_hop:
+                            wood_passable_nodes.add(n1_id)
+                            wood_passable_nodes.add(n2_id)
                         edge_pair = (min(n1_id, n2_id), max(n1_id, n2_id))
                         if edge_pair in seen_bowl_edges:
                             continue
@@ -583,13 +812,21 @@ def build_graph_sqlite(
                         spd = _piste_speed_mps(diff, way_is_catwalk)
                         # Permit downhill or bounded -2.0m flat-bench edges at 8x uphill penalty
                         if e2 <= e1:
-                            add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c1, c2], is_catwalk=way_is_catwalk)
+                            eid_b = add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c1, c2], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
+                            if way_allows_wood_hop:
+                                wood_passable_eids.add(eid_b)
                         elif e2 - e1 <= 2.0:
-                            add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c1, c2], is_catwalk=way_is_catwalk)
+                            eid_b = add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c1, c2], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
+                            if way_allows_wood_hop:
+                                wood_passable_eids.add(eid_b)
                         if e1 <= e2:
-                            add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c2, c1], is_catwalk=way_is_catwalk)
+                            eid_b = add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c2, c1], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
+                            if way_allows_wood_hop:
+                                wood_passable_eids.add(eid_b)
                         elif e1 - e2 <= 2.0:
-                            add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c2, c1], is_catwalk=way_is_catwalk)
+                            eid_b = add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c2, c1], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
+                            if way_allows_wood_hop:
+                                wood_passable_eids.add(eid_b)
 
             ski_features.append(
                 {
@@ -597,7 +834,7 @@ def build_graph_sqlite(
                     "properties": {
                         "layer_type": "bowls",
                         "logical_entity_id": logical_id,
-                        "name": tags.get("name", ""),
+                        "name": raw_name,
                         "piste_ref": piste_ref,
                         "difficulty": diff,
                     },
@@ -633,6 +870,8 @@ def build_graph_sqlite(
                 piste_nodes_list.append(gid)
             if is_portal:
                 endpoint_nodes_list.append(gid)
+            if way_allows_wood_hop:
+                wood_passable_nodes.add(gid)
             if not node_chain or node_chain[-1] != gid:
                 node_chain.append(gid)
 
@@ -686,8 +925,14 @@ def build_graph_sqlite(
                 dist / spd,
                 [(pn.lon, pn.lat), (cn.lon, cn.lat)],
                 is_catwalk=seg_catwalk,
+                is_mogul=way_is_mogul,
+                is_gladed=way_is_gladed,
             )
-            if not way_non_planar:
+            if way_allows_wood_hop:
+                wood_passable_eids.add(eid1)
+            if way_non_planar:
+                non_planar_eids.add(eid1)
+            else:
                 planar_run_layers[eid1] = way_layer
             if tags.get("oneway") == "no":
                 eid2 = add_edge(
@@ -701,8 +946,14 @@ def build_graph_sqlite(
                     (dist / spd) * 1.5,
                     [(cn.lon, cn.lat), (pn.lon, pn.lat)],
                     is_catwalk=seg_catwalk,
+                    is_mogul=way_is_mogul,
+                    is_gladed=way_is_gladed,
                 )
-                if not way_non_planar:
+                if way_allows_wood_hop:
+                    wood_passable_eids.add(eid2)
+                if way_non_planar:
+                    non_planar_eids.add(eid2)
+                else:
                     planar_run_layers[eid2] = way_layer
 
         ski_features.append(
@@ -711,7 +962,7 @@ def build_graph_sqlite(
                 "properties": {
                     "layer_type": "runs",
                     "logical_entity_id": logical_id,
-                    "name": tags.get("name", ""),
+                    "name": raw_name,
                     "piste_ref": piste_ref,
                     "difficulty": diff,
                 },
@@ -781,6 +1032,8 @@ def build_graph_sqlite(
                         splits_by_eid.setdefault(eid_a, []).append((fa, jnid))
                     if 0.01 < fb < 0.99:
                         splits_by_eid.setdefault(eid_b, []).append((fb, jnid))
+                    if eid_a in wood_passable_eids or eid_b in wood_passable_eids:
+                        wood_passable_nodes.add(jnid)
 
     if splits_by_eid:
         new_edges: list[EdgeRec] = []
@@ -822,6 +1075,8 @@ def build_graph_sqlite(
                         is_surface_lift=e.is_surface_lift,
                         allow_download=e.allow_download,
                         geom_wkb=wkb.dumps(LineString([(nu.lon, nu.lat), (nv.lon, nv.lat)])),
+                        is_mogul=e.is_mogul,
+                        is_gladed=e.is_gladed,
                     )
                 )
         edges = new_edges
@@ -1188,15 +1443,21 @@ def build_graph_sqlite(
         ele_m = _parse_ele_m(wtags.get("ele"), sampler, lat, lon)
         _queue_poi(lat, lon, name, poi_label_name, db_cat, f"poi:way:{way.osm_id}", tier, kind, ele_m)
 
-    # Precompute piste entity index & undirected piste adjacency for portal-only walk:* and clean snap:*
+    # Precompute piste entity index, directed/undirected piste adjacency & degree for 4b/4c
     piste_entities_by_node: dict[int, set[str]] = {}
     piste_adj_dist: dict[int, list[tuple[int, float]]] = {}
+    piste_out_adj_dist: dict[int, list[tuple[int, float]]] = {}
+    piste_in_deg: dict[int, int] = {}
+    piste_out_deg: dict[int, int] = {}
     for e in edges:
         if e.edge_kind in ("RUN", "BOWL_EDGE"):
             piste_entities_by_node.setdefault(e.from_node, set()).add(e.logical_entity_id)
             piste_entities_by_node.setdefault(e.to_node, set()).add(e.logical_entity_id)
             piste_adj_dist.setdefault(e.from_node, []).append((e.to_node, e.length_m))
             piste_adj_dist.setdefault(e.to_node, []).append((e.from_node, e.length_m))
+            piste_out_adj_dist.setdefault(e.from_node, []).append((e.to_node, e.length_m))
+            piste_out_deg[e.from_node] = piste_out_deg.get(e.from_node, 0) + 1
+            piste_in_deg[e.to_node] = piste_in_deg.get(e.to_node, 0) + 1
 
     # 4a. HUB_PLAZA clustering (GROUND_STATIONs + Tier-1/2 lodge/chalet/restaurant POIs + footway networks)
     hub_plaza_nodes: list[int] = []
@@ -1370,7 +1631,11 @@ def build_graph_sqlite(
                     p_nid = planar_pistes[idx_t]
                     pn = nodes[p_nid - 1]
                     d = haversine_m(an.lat, an.lon, pn.lat, pn.lon)
-                    if d > 120.0 or _crosses_cliff((an.lon, an.lat), (pn.lon, pn.lat)):
+                    if (
+                        d > 120.0
+                        or _crosses_cliff((an.lon, an.lat), (pn.lon, pn.lat))
+                        or _crosses_wood((an.lon, an.lat), (pn.lon, pn.lat), anchor_nid, p_nid)
+                    ):
                         continue
                     eff_d = max(d, 5.0)
                     de_into = an.ele_m - pn.ele_m
@@ -1402,8 +1667,9 @@ def build_graph_sqlite(
                     add_edge(anchor_nid, p_nid, f"walk:{anchor_nid}-{p_nid}", "WALK_CONNECTOR", "Lift Plaza", "", "walk", max(0.05, d / 1.2), [(an.lon, an.lat), (pn.lon, pn.lat)])
 
     # 4c. <=30m Endpoint-Only Piste & Footway-Anchor Snapping (no shared entity, no <=60m piste path, |dEle|<=2.5m & |grade|<=12%)
-    def _piste_dists_within_60m(start_nid: int) -> dict[int, float]:
-        if start_nid not in piste_adj_dist:
+    def _piste_dists_within_60m(start_nid: int, directed: bool = False) -> dict[int, float]:
+        adj_map = piste_out_adj_dist if directed else piste_adj_dist
+        if start_nid not in adj_map:
             return {}
         dists: dict[int, float] = {start_nid: 0.0}
         pq: list[tuple[float, int]] = [(0.0, start_nid)]
@@ -1411,7 +1677,7 @@ def build_graph_sqlite(
             cur_d, u = heapq.heappop(pq)
             if cur_d > dists.get(u, float("inf")):
                 continue
-            for v, w in piste_adj_dist.get(u, ()):
+            for v, w in adj_map.get(u, ()):
                 nd = cur_d + w
                 if nd <= 60.0 and nd < dists.get(v, float("inf")):
                     dists[v] = nd
@@ -1420,6 +1686,23 @@ def build_graph_sqlite(
 
     planar_surface = [nid for nid in set(piste_nodes_list + footway_nodes) if nid not in non_planar_nodes]
     snap_sources = [nid for nid in set(endpoint_nodes_list + footway_anchor_nodes) if nid not in non_planar_nodes]
+    piste_dir_dists_cache: dict[int, dict[int, float]] = {}
+    piste_undir_dists_cache: dict[int, dict[int, float]] = {}
+
+    def _dir_dists_60(nid: int) -> dict[int, float]:
+        res = piste_dir_dists_cache.get(nid)
+        if res is None:
+            res = _piste_dists_within_60m(nid, directed=True)
+            piste_dir_dists_cache[nid] = res
+        return res
+
+    def _undir_dists_60(nid: int) -> dict[int, float]:
+        res = piste_undir_dists_cache.get(nid)
+        if res is None:
+            res = _piste_dists_within_60m(nid, directed=False)
+            piste_undir_dists_cache[nid] = res
+        return res
+
     if planar_surface and snap_sources:
         target_pts = [Point(nodes[nid - 1].lon, nodes[nid - 1].lat) for nid in planar_surface]
         pt_tree = STRtree(target_pts)
@@ -1429,7 +1712,6 @@ def build_graph_sqlite(
             n1 = nodes[p1 - 1]
             p1_ents = piste_entities_by_node.get(p1)
             lon_buf = lat_buf / max(math.cos(math.radians(n1.lat)), 0.2)
-            piste_dists_60: dict[int, float] | None = None
             for idx_t in pt_tree.query(box(n1.lon - lon_buf, n1.lat - lat_buf, n1.lon + lon_buf, n1.lat + lat_buf)):
                 p2 = planar_surface[idx_t]
                 if p1 == p2:
@@ -1455,13 +1737,24 @@ def build_graph_sqlite(
                     continue
                 if _crosses_cliff((n1.lon, n1.lat), (n2.lon, n2.lat)):
                     continue
-                if piste_dists_60 is None:
-                    piste_dists_60 = _piste_dists_within_60m(p1)
-                if p2 in piste_dists_60:
+                if _crosses_wood((n1.lon, n1.lat), (n2.lon, n2.lat), p1, p2):
                     continue
+                undir_60 = _undir_dists_60(p1)
                 dur = max(0.05, d / 1.0)
-                add_edge(p1, p2, f"snap:{p1}-{p2}", "WALK_CONNECTOR", "Connector", "", "walk", dur, [(n1.lon, n1.lat), (n2.lon, n2.lat)])
-                add_edge(p2, p1, f"snap:{p2}-{p1}", "WALK_CONNECTOR", "Connector", "", "walk", dur, [(n2.lon, n2.lat), (n1.lon, n1.lat)])
+                if p2 not in undir_60:
+                    add_edge(p1, p2, f"snap:{p1}-{p2}", "WALK_CONNECTOR", "Connector", "", "walk", dur, [(n1.lon, n1.lat), (n2.lon, n2.lat)])
+                    add_edge(p2, p1, f"snap:{p2}-{p1}", "WALK_CONNECTOR", "Connector", "", "walk", dur, [(n2.lon, n2.lat), (n1.lon, n1.lat)])
+                else:
+                    # Do NOT block directed downstream snaps into orphaned trail starts (in_deg==0)
+                    # or exits out of orphaned trail ends (out_deg==0).
+                    if p2 not in _dir_dists_60(p1) and (
+                        piste_in_deg.get(p2, 0) == 0 or piste_out_deg.get(p1, 0) == 0
+                    ):
+                        add_edge(p1, p2, f"snap:{p1}-{p2}", "WALK_CONNECTOR", "Connector", "", "walk", dur, [(n1.lon, n1.lat), (n2.lon, n2.lat)])
+                    if p1 not in _dir_dists_60(p2) and (
+                        piste_in_deg.get(p1, 0) == 0 or piste_out_deg.get(p2, 0) == 0
+                    ):
+                        add_edge(p2, p1, f"snap:{p2}-{p1}", "WALK_CONNECTOR", "Connector", "", "walk", dur, [(n2.lon, n2.lat), (n1.lon, n1.lat)])
 
     # 4d. Stranded-station safety fallback: check BFS over WALK_CONNECTOR edges so steep summit
     # stations (Crystal Rainier Express / Gondola / Chair 6) or valley-wall bases (Alpental Edelweiss)
@@ -1522,7 +1815,8 @@ def build_graph_sqlite(
                             d = haversine_m(gn.lat, gn.lon, pn.lat, pn.lon)
                             if d <= 200.0 and not _crosses_cliff((gn.lon, gn.lat), (pn.lon, pn.lat)):
                                 uphill = max(0.0, pn.ele_m - gn.ele_m)
-                                score = uphill * 20.0 + d
+                                wood_pen = 50000.0 if _crosses_wood((gn.lon, gn.lat), (pn.lon, pn.lat), g_id, p_nid) else 0.0
+                                score = wood_pen + uphill * 20.0 + d
                                 if best_fb_out is None or score < best_fb_out[0]:
                                     best_fb_out = (score, d, g_id, p_nid)
                     if best_fb_out is not None:
@@ -1550,7 +1844,8 @@ def build_graph_sqlite(
                             d = haversine_m(gn.lat, gn.lon, pn.lat, pn.lon)
                             if d <= 200.0 and not _crosses_cliff((pn.lon, pn.lat), (gn.lon, gn.lat)):
                                 uphill = max(0.0, gn.ele_m - pn.ele_m)
-                                score = uphill * 20.0 + d
+                                wood_pen = 50000.0 if _crosses_wood((pn.lon, pn.lat), (gn.lon, gn.lat), p_nid, g_id) else 0.0
+                                score = wood_pen + uphill * 20.0 + d
                                 if best_fb_in is None or score < best_fb_in[0]:
                                     best_fb_in = (score, d, p_nid, g_id)
                     if best_fb_in is not None:
@@ -1598,7 +1893,7 @@ def build_graph_sqlite(
                         if de > 2.5:
                             continue
                         d = haversine_m(n1.lat, n1.lon, n2.lat, n2.lon)
-                        if d <= 30.0 and (de / max(d, 5.0)) <= 0.12 and not _crosses_cliff((n1.lon, n1.lat), (n2.lon, n2.lat)):
+                        if d <= 30.0 and (de / max(d, 5.0)) <= 0.12 and not _crosses_cliff((n1.lon, n1.lat), (n2.lon, n2.lat)) and not _crosses_wood((n1.lon, n1.lat), (n2.lon, n2.lat), fnid, tnid):
                             if best_bridge is None or d < best_bridge[0]:
                                 best_bridge = (d, fnid, tnid)
                 if best_bridge is not None:
@@ -1731,6 +2026,8 @@ def build_graph_sqlite(
                             if u_ents and (u_ents & piste_entities_by_node.get(v_nid, set())):
                                 continue
                             if _crosses_cliff((nu.lon, nu.lat), (nv.lon, nv.lat)):
+                                continue
+                            if _crosses_wood((nu.lon, nu.lat), (nv.lon, nv.lat), u_nid, v_nid):
                                 continue
                             uphill_tier = 0 if de <= 2.5 else 1
                             steep_tier = 0 if abs(de) / max(d, 5.0) <= 0.12 else 1
@@ -1869,12 +2166,367 @@ def build_graph_sqlite(
                         continue
                     if _crosses_cliff((sn.lon, sn.lat), (cn.lon, cn.lat)):
                         continue
+                    if _crosses_wood((sn.lon, sn.lat), (cn.lon, cn.lat), sink_nid, cand_nid):
+                        continue
                     if best_cont is None or d < best_cont[0]:
                         best_cont = (d, cand_nid)
                 if best_cont is not None:
                     d, cand_nid = best_cont
                     cn = nodes[cand_nid - 1]
                     add_edge(sink_nid, cand_nid, f"snap:{sink_nid}-{cand_nid}", "WALK_CONNECTOR", "Connector", "", "walk", max(0.05, d / 1.0), [(sn.lon, sn.lat), (cn.lon, cn.lat)])
+
+    # 4g. Local-only synthetic ridge/canyon connectors + bounded downhill/flat gladed entry & exit connectors
+    for p in patches or []:
+        if p.osm_type != "synthetic":
+            continue
+        if p.from_osm_node is None or p.to_osm_node is None:
+            raise ValueError(
+                f"Synthetic patch '{p.patch_id}' missing from_osm_node or to_osm_node"
+            )
+        u_gid = piste_osm_node_to_graph_node.get(p.from_osm_node)
+        v_gid = piste_osm_node_to_graph_node.get(p.to_osm_node)
+        missing_eps = []
+        if u_gid is None:
+            missing_eps.append(f"from_osm_node={p.from_osm_node}")
+        if v_gid is None:
+            missing_eps.append(f"to_osm_node={p.to_osm_node}")
+        if missing_eps:
+            raise ValueError(
+                f"Synthetic patch '{p.patch_id}' endpoint(s) {', '.join(missing_eps)} "
+                "not found in piste_osm_node_to_graph_node"
+            )
+        if u_gid == v_gid:
+            raise ValueError(
+                f"Synthetic patch '{p.patch_id}' endpoints map to identical graph node {u_gid}"
+            )
+        nu, nv = nodes[u_gid - 1], nodes[v_gid - 1]
+        if _crosses_cliff((nu.lon, nu.lat), (nv.lon, nv.lat)):
+            continue
+        d = haversine_m(nu.lat, nu.lon, nv.lat, nv.lon)
+        spd = 1.2 if p.edge_kind == "WALK_CONNECTOR" else _piste_speed_mps(p.difficulty, p.is_catwalk)
+        lid = p.logical_entity_id or f"snap:{u_gid}-{v_gid}"
+        add_edge(
+            u_gid,
+            v_gid,
+            lid,
+            p.edge_kind,
+            p.name or "Connector",
+            "",
+            p.difficulty,
+            d / spd,
+            [(nu.lon, nu.lat), (nv.lon, nv.lat)],
+            is_catwalk=p.is_catwalk,
+            is_mogul=p.is_mogul,
+            is_gladed=p.is_gladed,
+        )
+        if p.is_gladed:
+            wood_passable_nodes.add(u_gid)
+            wood_passable_nodes.add(v_gid)
+
+    main_scc_nids = _compute_main_scc()
+    if main_scc_nids:
+        def _split_edge_in_place(edge_list: list[EdgeRec], target_edge: EdgeRec, lat: float, lon: float) -> tuple[int, list[EdgeRec]]:
+            nonlocal next_edge_id
+            j_nid = add_node(lat, lon, "PISTE")
+            jn = nodes[j_nid - 1]
+            if target_edge.from_node in wood_passable_nodes or target_edge.to_node in wood_passable_nodes or target_edge.is_gladed:
+                wood_passable_nodes.add(j_nid)
+            nu = nodes[target_edge.from_node - 1]
+            nv = nodes[target_edge.to_node - 1]
+            total_len = max(target_edge.length_m, 1.0)
+            len1 = max(0.5, haversine_m(nu.lat, nu.lon, jn.lat, jn.lon))
+            len2 = max(0.5, haversine_m(jn.lat, jn.lon, nv.lat, nv.lon))
+            dur1 = max(0.05, target_edge.base_duration_s * (len1 / total_len))
+            dur2 = max(0.05, target_edge.base_duration_s * (len2 / total_len))
+            eid1 = next_edge_id
+            next_edge_id += 1
+            eid2 = next_edge_id
+            next_edge_id += 1
+            seg1 = EdgeRec(
+                edge_id=eid1,
+                from_node=target_edge.from_node,
+                to_node=j_nid,
+                logical_entity_id=target_edge.logical_entity_id,
+                edge_kind=target_edge.edge_kind,
+                name=target_edge.name,
+                piste_ref=target_edge.piste_ref,
+                difficulty=target_edge.difficulty,
+                base_duration_s=round(dur1, 2),
+                length_m=round(len1, 2),
+                ele_delta_m=round(jn.ele_m - nu.ele_m, 2),
+                avg_grade=round((jn.ele_m - nu.ele_m) / max(len1, 1.0), 4),
+                is_catwalk=target_edge.is_catwalk,
+                is_surface_lift=target_edge.is_surface_lift,
+                allow_download=target_edge.allow_download,
+                geom_wkb=wkb.dumps(LineString([(nu.lon, nu.lat), (jn.lon, jn.lat)])),
+                is_mogul=target_edge.is_mogul,
+                is_gladed=target_edge.is_gladed,
+            )
+            seg2 = EdgeRec(
+                edge_id=eid2,
+                from_node=j_nid,
+                to_node=target_edge.to_node,
+                logical_entity_id=target_edge.logical_entity_id,
+                edge_kind=target_edge.edge_kind,
+                name=target_edge.name,
+                piste_ref=target_edge.piste_ref,
+                difficulty=target_edge.difficulty,
+                base_duration_s=round(dur2, 2),
+                length_m=round(len2, 2),
+                ele_delta_m=round(nv.ele_m - jn.ele_m, 2),
+                avg_grade=round((nv.ele_m - jn.ele_m) / max(len2, 1.0), 4),
+                is_catwalk=target_edge.is_catwalk,
+                is_surface_lift=target_edge.is_surface_lift,
+                allow_download=target_edge.allow_download,
+                geom_wkb=wkb.dumps(LineString([(jn.lon, jn.lat), (nv.lon, nv.lat)])),
+                is_mogul=target_edge.is_mogul,
+                is_gladed=target_edge.is_gladed,
+            )
+            updated: list[EdgeRec] = []
+            for item in edge_list:
+                if item.edge_id == target_edge.edge_id:
+                    updated.extend((seg1, seg2))
+                else:
+                    updated.append(item)
+            return j_nid, updated
+
+        seen_glade_links: set[tuple[int, int]] = set()
+        for _wave in range(16):
+            out_adj_g: dict[int, list[int]] = {}
+            in_adj_g: dict[int, list[int]] = {}
+            for e in edges:
+                out_adj_g.setdefault(e.from_node, []).append(e.to_node)
+                in_adj_g.setdefault(e.to_node, []).append(e.from_node)
+
+            rfm = set(main_scc_nids)
+            stk = list(main_scc_nids)
+            while stk:
+                cur = stk.pop()
+                for nxt in out_adj_g.get(cur, ()):
+                    if nxt not in rfm:
+                        rfm.add(nxt)
+                        stk.append(nxt)
+
+            rtm = set(main_scc_nids)
+            stk = list(main_scc_nids)
+            while stk:
+                cur = stk.pop()
+                for prev in in_adj_g.get(cur, ()):
+                    if prev not in rtm:
+                        rtm.add(prev)
+                        stk.append(prev)
+
+            gladed_by_lid: dict[str, list[EdgeRec]] = {}
+            for e in edges:
+                if (
+                    e.is_gladed == 1
+                    and e.edge_kind in ("RUN", "BOWL_EDGE")
+                    and not e.logical_entity_id.startswith("snap:")
+                ):
+                    gladed_by_lid.setdefault(e.logical_entity_id, []).append(e)
+            if not gladed_by_lid:
+                break
+
+            rfm_edges = [
+                e for e in edges
+                if e.edge_kind in ("RUN", "BOWL_EDGE")
+                and e.edge_id not in non_planar_eids
+                and e.from_node not in non_planar_nodes
+                and e.to_node not in non_planar_nodes
+                and e.from_node in rfm
+                and e.to_node in rfm
+            ]
+            rtm_edges = [
+                e for e in edges
+                if e.edge_kind in ("RUN", "BOWL_EDGE")
+                and e.edge_id not in non_planar_eids
+                and e.from_node not in non_planar_nodes
+                and e.to_node not in non_planar_nodes
+                and e.from_node in rtm
+                and e.to_node in rtm
+            ]
+            rfm_lines = [wkb.loads(e.geom_wkb) for e in rfm_edges]
+            rtm_lines = [wkb.loads(e.geom_wkb) for e in rtm_edges]
+            rfm_tree = STRtree(rfm_lines) if rfm_lines else None
+            rtm_tree = STRtree(rtm_lines) if rtm_lines else None
+
+            replaced_eids: set[int] = set()
+            added_in_wave = False
+            lat_buf_185 = 0.00180  # ~200m pad, refined by exact haversine <= 185.0m
+
+            for lid, ledges in sorted(gladed_by_lid.items()):
+                ent_nodes = {e.from_node for e in ledges} | {e.to_node for e in ledges}
+                is_bowl = any(e.edge_kind == "BOWL_EDGE" for e in ledges)
+                top_nid = max((e.from_node for e in ledges), key=lambda nid: nodes[nid - 1].ele_m)
+                bot_nid = min((e.to_node for e in ledges), key=lambda nid: nodes[nid - 1].ele_m)
+                rep = ledges[0]
+
+                # 1) Entry connector into unreachable top_nid (main_scc / reachable polyline -> top_nid)
+                if top_nid not in rfm and rfm_tree is not None:
+                    tn = nodes[top_nid - 1]
+                    t_pt = Point(tn.lon, tn.lat)
+                    lon_buf = lat_buf_185 / max(math.cos(math.radians(tn.lat)), 0.2)
+                    best_entry: tuple[tuple[float, float], float, int | None, float, float, EdgeRec | None] | None = None
+                    for idx_t in rfm_tree.query(box(tn.lon - lon_buf, tn.lat - lat_buf_185, tn.lon + lon_buf, tn.lat + lat_buf_185)):
+                        se = rfm_edges[idx_t]
+                        if se.logical_entity_id == lid:
+                            continue
+                        sline = rfm_lines[idx_t]
+                        np_pt = nearest_points(t_pt, sline)[1]
+                        d_raw = haversine_m(tn.lat, tn.lon, np_pt.y, np_pt.x)
+                        if d_raw > 185.0:
+                            continue
+                        nu = nodes[se.from_node - 1]
+                        nv = nodes[se.to_node - 1]
+                        du = haversine_m(nu.lat, nu.lon, np_pt.y, np_pt.x)
+                        dv = haversine_m(nv.lat, nv.lon, np_pt.y, np_pt.x)
+                        if se.edge_kind == "BOWL_EDGE" or du <= 3.0 or dv <= 3.0:
+                            # Snap to closer existing endpoint (never mid-split CDT bowl triangles)
+                            c_nid = se.from_node if du <= dv else se.to_node
+                            cn = nodes[c_nid - 1]
+                            d = haversine_m(cn.lat, cn.lon, tn.lat, tn.lon)
+                            if d > 185.0:
+                                continue
+                            de = tn.ele_m - cn.ele_m
+                            if not (-60.0 <= de <= 3.5):
+                                continue
+                            if _crosses_cliff((cn.lon, cn.lat), (tn.lon, tn.lat)):
+                                continue
+                            score = (d + max(0.0, de) * 1.5, d)
+                            if best_entry is None or score < best_entry[0]:
+                                best_entry = (score, d, c_nid, cn.lat, cn.lon, None)
+                        else:
+                            cand_lat, cand_lon = np_pt.y, np_pt.x
+                            cand_ele = round(sampler.sample(cand_lat, cand_lon), 2)
+                            de = tn.ele_m - cand_ele
+                            if not (-60.0 <= de <= 3.5):
+                                continue
+                            if _crosses_cliff((cand_lon, cand_lat), (tn.lon, tn.lat)):
+                                continue
+                            score = (d_raw + max(0.0, de) * 1.5, d_raw)
+                            if best_entry is None or score < best_entry[0]:
+                                best_entry = (score, d_raw, None, cand_lat, cand_lon, se)
+
+                    if best_entry is not None:
+                        _, d, cand_nid, cand_lat, cand_lon, split_target = best_entry
+                        if split_target is not None and split_target.edge_id in replaced_eids:
+                            # Defer to _wave + 1 when the split segments are indexed in rfm_tree
+                            cand_nid = None
+                        else:
+                            if cand_nid is None and split_target is not None:
+                                replaced_eids.add(split_target.edge_id)
+                                cand_nid, edges = _split_edge_in_place(edges, split_target, cand_lat, cand_lon)
+                                rfm.add(cand_nid)
+                                if split_target.to_node in rtm:
+                                    rtm.add(cand_nid)
+                            if cand_nid is not None and cand_nid != top_nid and (cand_nid, top_nid) not in seen_glade_links:
+                                seen_glade_links.add((cand_nid, top_nid))
+                                cn = nodes[cand_nid - 1]
+                                de = tn.ele_m - cn.ele_m
+                                is_cw = d >= 50.0 and (de / d) > -0.05
+                                spd = _piste_speed_mps(rep.difficulty, is_cw)
+                                add_edge(
+                                    cand_nid,
+                                    top_nid,
+                                    f"snap:{cand_nid}-{top_nid}",
+                                    "RUN",
+                                    "Connector",
+                                    "",
+                                    rep.difficulty,
+                                    d / spd,
+                                    [(cn.lon, cn.lat), (tn.lon, tn.lat)],
+                                    is_catwalk=is_cw,
+                                    is_mogul=bool(rep.is_mogul),
+                                    is_gladed=True,
+                                )
+                                added_in_wave = True
+
+                # 2) Exit connector from unreachable bot_nid (bot_nid -> main_scc / rtm polyline)
+                needs_exit = (not (ent_nodes & rtm)) if is_bowl else (bot_nid not in rtm)
+                if needs_exit and rtm_tree is not None:
+                    bn = nodes[bot_nid - 1]
+                    b_pt = Point(bn.lon, bn.lat)
+                    lon_buf = lat_buf_185 / max(math.cos(math.radians(bn.lat)), 0.2)
+                    best_exit: tuple[tuple[float, float], float, int | None, float, float, EdgeRec | None, EdgeRec] | None = None
+                    for idx_t in rtm_tree.query(box(bn.lon - lon_buf, bn.lat - lat_buf_185, bn.lon + lon_buf, bn.lat + lat_buf_185)):
+                        te = rtm_edges[idx_t]
+                        if te.logical_entity_id == lid:
+                            continue
+                        tline = rtm_lines[idx_t]
+                        np_pt = nearest_points(b_pt, tline)[1]
+                        d_raw = haversine_m(bn.lat, bn.lon, np_pt.y, np_pt.x)
+                        if d_raw > 185.0:
+                            continue
+                        nu = nodes[te.from_node - 1]
+                        nv = nodes[te.to_node - 1]
+                        du = haversine_m(nu.lat, nu.lon, np_pt.y, np_pt.x)
+                        dv = haversine_m(nv.lat, nv.lon, np_pt.y, np_pt.x)
+                        if te.edge_kind == "BOWL_EDGE" or du <= 3.0 or dv <= 3.0:
+                            c_nid = te.from_node if du <= dv else te.to_node
+                            cn = nodes[c_nid - 1]
+                            d = haversine_m(bn.lat, bn.lon, cn.lat, cn.lon)
+                            if d > 185.0:
+                                continue
+                            de = cn.ele_m - bn.ele_m
+                            if not (-60.0 <= de <= 3.5):
+                                continue
+                            if _crosses_cliff((bn.lon, bn.lat), (cn.lon, cn.lat)):
+                                continue
+                            score = (d + max(0.0, de) * 1.5, d)
+                            if best_exit is None or score < best_exit[0]:
+                                best_exit = (score, d, c_nid, cn.lat, cn.lon, None, te)
+                        else:
+                            cand_lat, cand_lon = np_pt.y, np_pt.x
+                            cand_ele = round(sampler.sample(cand_lat, cand_lon), 2)
+                            de = cand_ele - bn.ele_m
+                            if not (-60.0 <= de <= 3.5):
+                                continue
+                            if _crosses_cliff((bn.lon, bn.lat), (cand_lon, cand_lat)):
+                                continue
+                            score = (d_raw + max(0.0, de) * 1.5, d_raw)
+                            if best_exit is None or score < best_exit[0]:
+                                best_exit = (score, d_raw, None, cand_lat, cand_lon, te, te)
+
+                    if best_exit is not None:
+                        _, d, cand_nid, cand_lat, cand_lon, split_target, target_meta = best_exit
+                        if split_target is not None and split_target.edge_id in replaced_eids:
+                            # Defer to _wave + 1 when the split segments are indexed in rtm_tree
+                            cand_nid = None
+                        else:
+                            if cand_nid is None and split_target is not None:
+                                replaced_eids.add(split_target.edge_id)
+                                cand_nid, edges = _split_edge_in_place(edges, split_target, cand_lat, cand_lon)
+                                rtm.add(cand_nid)
+                                if split_target.from_node in rfm:
+                                    rfm.add(cand_nid)
+                            if cand_nid is not None and cand_nid != bot_nid and (bot_nid, cand_nid) not in seen_glade_links:
+                                seen_glade_links.add((bot_nid, cand_nid))
+                                cn = nodes[cand_nid - 1]
+                                de = cn.ele_m - bn.ele_m
+                                is_cw = d >= 50.0 and (de / d) > -0.05
+                                exit_diff = _harder_difficulty(rep.difficulty, target_meta.difficulty)
+                                exit_mogul = bool(rep.is_mogul or target_meta.is_mogul)
+                                spd = _piste_speed_mps(exit_diff, is_cw)
+                                add_edge(
+                                    bot_nid,
+                                    cand_nid,
+                                    f"snap:{bot_nid}-{cand_nid}",
+                                    "RUN",
+                                    "Connector",
+                                    "",
+                                    exit_diff,
+                                    d / spd,
+                                    [(bn.lon, bn.lat), (cn.lon, cn.lat)],
+                                    is_catwalk=is_cw,
+                                    is_mogul=exit_mogul,
+                                    is_gladed=True,
+                                )
+                                added_in_wave = True
+
+            if not added_in_wave:
+                break
+            main_scc_nids = _compute_main_scc()
+        main_scc_nids = _compute_main_scc()
 
     # 5. Materialize POIs (anchor_node_id strictly in main_scc, preferring cluster HUB_PLAZA)
     surface_targets = piste_nodes_list + footway_nodes + hub_plaza_nodes
@@ -1967,124 +2619,8 @@ def build_graph_sqlite(
             }
         )
 
-    # 5c. Trees & Landcover polygons (multipolygon relations + closed ways, clipped strictly to bbox)
-    clip_box = box(*bbox) if bbox is not None else None
-    consumed_outer_ways: dict[tuple[str, str | None], set[int]] = {}
-
-    def _emit_area_polygons(
-        geom,
-        layer_type: str,
-        kind: str | None,
-        logical_id: str,
-        name: str,
-    ) -> None:
-        if geom is None or geom.is_empty:
-            return
-        if not geom.is_valid:
-            geom = make_valid(geom)
-        if clip_box is not None:
-            if not geom.intersects(clip_box):
-                return
-            geom = geom.intersection(clip_box)
-        if geom.is_empty:
-            return
-        geom = geom.simplify(0.000025, preserve_topology=True)
-        for sp in _extract_polygons(geom):
-            props: dict[str, str] = {
-                "layer_type": layer_type,
-                "logical_entity_id": logical_id,
-                "name": name,
-            }
-            if kind is not None:
-                props["kind"] = kind
-            ski_features.append(
-                {
-                    "type": "Feature",
-                    "properties": props,
-                    "geometry": mapping(sp),
-                }
-            )
-
-    for rid, rel in osm_data.relations.items():
-        rtags = relation_tags_by_id[rid]
-        if rtags.get("type", "multipolygon") != "multipolygon":
-            continue
-        cls = _classify_landcover(rtags)
-        if cls is None:
-            continue
-        layer_type, kind = cls
-
-        outer_lines: list[LineString] = []
-        inner_lines: list[LineString] = []
-        rel_outer_wids: list[int] = []
-        for m in rel.members:
-            if m.member_type != "way":
-                continue
-            w = osm_data.ways.get(m.ref)
-            if w is None:
-                continue
-            pts = [(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in w.nd_refs if nid in osm_data.nodes]
-            if len(pts) < 2:
-                continue
-            if m.role in ("outer", ""):
-                outer_lines.append(LineString(pts))
-                rel_outer_wids.append(w.osm_id)
-            elif m.role == "inner":
-                inner_lines.append(LineString(pts))
-
-        if not outer_lines:
-            continue
-
-        raw_outers = list(polygonize(outer_lines))
-        if not raw_outers:
-            continue
-        consumed_outer_ways.setdefault(cls, set()).update(rel_outer_wids)
-
-        outers: list[Polygon] = []
-        for p in raw_outers:
-            if not p.is_valid:
-                p = make_valid(p)
-            for sp in _extract_polygons(p):
-                if clip_box is None or sp.intersects(clip_box):
-                    outers.append(sp)
-        if not outers:
-            continue
-
-        inners: list[Polygon] = []
-        if inner_lines:
-            for p in polygonize(inner_lines):
-                if not p.is_valid:
-                    p = make_valid(p)
-                for sp in _extract_polygons(p):
-                    if clip_box is None or sp.intersects(clip_box):
-                        inners.append(sp)
-
-        cleaned_inners = []
-        for p_in in inners:
-            islands = [p_o for p_o in outers if p_in.contains(p_o)]
-            if islands:
-                cleaned_inners.append(p_in.difference(unary_union(islands)))
-            else:
-                cleaned_inners.append(p_in)
-
-        geom = unary_union(outers)
-        if cleaned_inners:
-            geom = geom.difference(unary_union(cleaned_inners))
-        _emit_area_polygons(geom, layer_type, kind, f"rel:{rid}", rtags.get("name", ""))
-
-    for wid, way in osm_data.ways.items():
-        wtags = way_tags_by_id[wid]
-        cls = _classify_landcover(wtags)
-        if cls is None:
-            continue
-        if wid in consumed_outer_ways.get(cls, ()):
-            continue
-        pts = [(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in way.nd_refs if nid in osm_data.nodes]
-        if len(pts) < 4 or pts[0] != pts[-1]:
-            continue
-        poly = Polygon(pts)
-        layer_type, kind = cls
-        _emit_area_polygons(poly, layer_type, kind, f"way:{wid}", wtags.get("name", ""))
+    # 5c. Emit precomputed trees & landcover GeoJSON features
+    ski_features.extend(landcover_features)
 
     # 6. Write SQLite
     conn = sqlite3.connect(out_sqlite)
@@ -2109,11 +2645,13 @@ def build_graph_sqlite(
                 is_catwalk INTEGER,
                 is_surface_lift INTEGER,
                 allow_download INTEGER,
-                geom_wkb BLOB
+                geom_wkb BLOB,
+                is_mogul INTEGER NOT NULL DEFAULT 0,
+                is_gladed INTEGER NOT NULL DEFAULT 0
             )"""
         )
         conn.execute(
-            "CREATE TABLE bowls (bowl_id INTEGER PRIMARY KEY, logical_entity_id TEXT, name TEXT, difficulty TEXT, poly_wkb BLOB)"
+            "CREATE TABLE bowls (bowl_id INTEGER PRIMARY KEY, logical_entity_id TEXT, name TEXT, difficulty TEXT, poly_wkb BLOB, is_mogul INTEGER NOT NULL DEFAULT 0, is_gladed INTEGER NOT NULL DEFAULT 0)"
         )
         conn.execute(
             "CREATE TABLE pois (poi_id INTEGER PRIMARY KEY, name TEXT, category TEXT, lat REAL, lon REAL, anchor_node_id INTEGER)"
@@ -2123,7 +2661,7 @@ def build_graph_sqlite(
             [(n.node_id, n.lat, n.lon, n.ele_m, n.node_kind) for n in nodes],
         )
         conn.executemany(
-            "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     e.edge_id,
@@ -2142,13 +2680,16 @@ def build_graph_sqlite(
                     e.is_surface_lift,
                     e.allow_download,
                     e.geom_wkb,
+                    e.is_mogul,
+                    e.is_gladed,
                 )
                 for e in edges
             ],
         )
-        conn.executemany("INSERT INTO bowls VALUES (?, ?, ?, ?, ?)", bowls_rows)
+        conn.executemany("INSERT INTO bowls VALUES (?, ?, ?, ?, ?, ?, ?)", bowls_rows)
         conn.executemany("INSERT INTO pois VALUES (?, ?, ?, ?, ?, ?)", pois_rows)
         conn.commit()
+        runs_count, lifts_count = compute_coalesced_run_lift_counts(conn)
     finally:
         conn.close()
 
@@ -2158,6 +2699,8 @@ def build_graph_sqlite(
             "edges": len(edges),
             "bowls": len(bowls_rows),
             "pois": len(pois_rows),
+            "runs": runs_count,
+            "lifts": lifts_count,
         },
         "ski_features": ski_features,
     }

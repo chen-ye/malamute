@@ -72,7 +72,6 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -117,6 +116,7 @@ import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.graph.SkiGraphStore
+import com.malamute.ski.graph.isSyntheticEntityId
 import com.malamute.ski.map.MapCameraMode
 import com.malamute.ski.map.MapLightingMode
 import com.malamute.ski.map.MapTapTarget
@@ -143,9 +143,7 @@ import com.malamute.ski.nav.normalizeBearing
 import com.malamute.ski.nav.withSynthesizedSpeedAccuracy
 import com.malamute.ski.pack.ExtractedPack
 import com.malamute.ski.pack.GradingSystem
-import com.malamute.ski.pack.PackCompletionKind
 import com.malamute.ski.pack.PackDownloadQueueController
-import com.malamute.ski.pack.PackDownloadQueueState
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.pack.PackRepository
 import com.malamute.ski.pack.RemotePackEntry
@@ -160,22 +158,26 @@ import com.malamute.ski.routing.SearchDestination
 import com.malamute.ski.routing.SkiRoute
 import com.malamute.ski.routing.SkiRouter
 import com.malamute.ski.routing.StepKind
+import com.malamute.ski.routing.UnitSystem
 import com.malamute.ski.settings.MalamutePreferencesStore
 import com.malamute.ski.settings.RoutePreviewMode
 import com.malamute.ski.ui.components.AvoidUndoSnackbar
 import com.malamute.ski.ui.components.AvoidedEntityDisplayItem
 import com.malamute.ski.ui.components.AvoidedItemsSheet
+import com.malamute.ski.ui.components.DestinationBadgeMeta
 import com.malamute.ski.ui.components.DifficultyBadge
 import com.malamute.ski.ui.components.MapLightingRailButton
 import com.malamute.ski.ui.components.MapOrientationRailButton
 import com.malamute.ski.ui.components.MapRecenterRailButton
 import com.malamute.ski.ui.components.NavigationScreen
 import com.malamute.ski.ui.components.PackManagerSheet
-import com.malamute.ski.ui.components.RiderProfileSheet
 import com.malamute.ski.ui.components.RoutePreviewSheet
 import com.malamute.ski.ui.components.SearchOverlay
 import com.malamute.ski.ui.components.SettingsAndWatchScreen
+import com.malamute.ski.ui.components.SkiLiftIcon
 import com.malamute.ski.ui.components.UnitFormatter
+import com.malamute.ski.ui.components.formatPoiCategoryLabel
+import com.malamute.ski.ui.components.poiIconFor
 import com.malamute.ski.ui.theme.MalamuteColors
 import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
@@ -192,8 +194,27 @@ import java.io.InputStream
 internal data class ActiveRouteTarget(
     val title: String,
     val destination: RouteDestination,
-    val pinPoint: GeoPoint? = null
+    val pinPoint: GeoPoint? = null,
+    val badgeMeta: DestinationBadgeMeta = DestinationBadgeMeta.Pin
 )
+
+internal fun SearchDestination.toDestinationBadgeMeta(): DestinationBadgeMeta = when (this) {
+    is SearchDestination.Poi -> if (id.startsWith("base_poi:")) {
+        DestinationBadgeMeta.BaseCar
+    } else {
+        DestinationBadgeMeta.Poi(poi.category)
+    }
+    is SearchDestination.RunOrBowl -> DestinationBadgeMeta.RunOrBowl(difficulty, pisteRef)
+    is SearchDestination.Lift -> DestinationBadgeMeta.Lift
+    is SearchDestination.Coordinates -> DestinationBadgeMeta.Coordinates
+}
+
+internal fun MapTapTarget.Poi.toRouteDestination(title: String): RouteDestination =
+    if (poi.anchorNodeId >= 0L) {
+        RouteDestination.PoiTarget(poi)
+    } else {
+        RouteDestination.SurfacePoint(poi.lat, poi.lon, title)
+    }
 
 private data class PendingAvoidUndo(
     val token: Long,
@@ -362,7 +383,6 @@ fun MalamuteApp(
 
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var showProfileSheet by remember { mutableStateOf(false) }
     var showPackManager by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showAvoidedSheet by remember { mutableStateOf(false) }
@@ -841,7 +861,12 @@ fun MalamuteApp(
                     val target = ActiveRouteTarget(
                         title = destMatch.title,
                         destination = destMatch.toRouteDestination(),
-                        pinPoint = GeoPoint(destMatch.lat, destMatch.lon)
+                        pinPoint = GeoPoint(destMatch.lat, destMatch.lon),
+                        badgeMeta = if (destMatch === loaded.baseDestination) {
+                            DestinationBadgeMeta.BaseCar
+                        } else {
+                            destMatch.toDestinationBadgeMeta()
+                        }
                     )
                     activeTarget = target
                     if (autoStartNav) {
@@ -865,7 +890,8 @@ fun MalamuteApp(
                     val target = ActiveRouteTarget(
                         title = base.title,
                         destination = base.toRouteDestination(),
-                        pinPoint = GeoPoint(base.lat, base.lon)
+                        pinPoint = GeoPoint(base.lat, base.lon),
+                        badgeMeta = DestinationBadgeMeta.BaseCar
                     )
                     activeTarget = target
                     val orig = userOriginPoint ?: GeoPoint(loaded.manifest.centerLat, loaded.manifest.centerLon)
@@ -1086,7 +1112,8 @@ fun MalamuteApp(
                 val target = ActiveRouteTarget(
                     title = targetTitle,
                     destination = dest,
-                    pinPoint = pinPt
+                    pinPoint = pinPt,
+                    badgeMeta = if (dest === endDest) DestinationBadgeMeta.Pin else DestinationBadgeMeta.BaseCar
                 )
                 activeTarget = target
                 routeResult = res
@@ -1139,7 +1166,6 @@ fun MalamuteApp(
         showSearch = showSearch,
         showSettingsScreen = showSettingsScreen,
         showPackManager = showPackManager,
-        showProfileSheet = showProfileSheet,
         showAvoidedSheet = showAvoidedSheet
     )
     val isDarkStatusBar = barDarkFlags.darkStatusBar
@@ -1568,7 +1594,6 @@ fun MalamuteApp(
             selectedTapTarget != null &&
             !showSearch &&
             !showSettingsScreen &&
-            !showProfileSheet &&
             !showPackManager &&
             !showAvoidedSheet
     ) {
@@ -1629,6 +1654,7 @@ fun MalamuteApp(
                 pinnedLocation = activeTarget?.pinPoint ?: when (val t = selectedTapTarget) {
                     is MapTapTarget.Edge -> GeoPoint(t.lat, t.lon)
                     is MapTapTarget.Bowl -> GeoPoint(t.lat, t.lon)
+                    is MapTapTarget.Poi -> GeoPoint(t.lat, t.lon)
                     is MapTapTarget.Pin -> GeoPoint(t.lat, t.lon)
                     null -> null
                 },
@@ -1667,6 +1693,7 @@ fun MalamuteApp(
                         val destPoint = when (tap) {
                             is MapTapTarget.Edge -> GeoPoint(tap.lat, tap.lon)
                             is MapTapTarget.Bowl -> GeoPoint(tap.lat, tap.lon)
+                            is MapTapTarget.Poi -> GeoPoint(tap.lat, tap.lon)
                             is MapTapTarget.Pin -> GeoPoint(tap.lat, tap.lon)
                         }
                         val title = when (tap) {
@@ -1677,6 +1704,7 @@ fun MalamuteApp(
                                 gradingSystem
                             )
                             is MapTapTarget.Bowl -> tap.bowl.name
+                            is MapTapTarget.Poi -> tap.poi.name.ifBlank { formatPoiCategoryLabel(tap.poi.category) }
                             is MapTapTarget.Pin -> String.format(java.util.Locale.US, "%.4f, %.4f", tap.lat, tap.lon)
                         }
                         val dest = when (tap) {
@@ -1686,13 +1714,25 @@ fun MalamuteApp(
                                 RouteDestination.SurfacePoint(tap.lat, tap.lon, title)
                             }
                             is MapTapTarget.Bowl -> RouteDestination.SurfacePoint(tap.lat, tap.lon, tap.bowl.name)
+                            is MapTapTarget.Poi -> tap.toRouteDestination(title)
                             is MapTapTarget.Pin -> RouteDestination.SurfacePoint(tap.lat, tap.lon, title)
+                        }
+                        val badgeMeta = when (tap) {
+                            is MapTapTarget.Edge -> if (tap.isLift) {
+                                DestinationBadgeMeta.Lift
+                            } else {
+                                DestinationBadgeMeta.RunOrBowl(tap.difficulty, tap.pisteRef)
+                            }
+                            is MapTapTarget.Bowl -> DestinationBadgeMeta.RunOrBowl(tap.bowl.difficulty)
+                            is MapTapTarget.Poi -> DestinationBadgeMeta.Poi(tap.poi.category)
+                            is MapTapTarget.Pin -> DestinationBadgeMeta.Pin
                         }
                         openRoutePreview(
                             ActiveRouteTarget(
                                 title = title,
                                 destination = dest,
-                                pinPoint = destPoint
+                                pinPoint = destPoint,
+                                badgeMeta = badgeMeta
                             )
                         )
                     } else if (activeTarget == null) {
@@ -1788,7 +1828,7 @@ fun MalamuteApp(
                             }
                         }
 
-                        // Status & Profile Chip Row (48dp touch targets; Settings aligned over 60dp right rail)
+                        // Status & Avoid Chip Row (48dp touch targets; evenly sized 38dp pills; Settings aligned over 60dp right rail)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1806,7 +1846,10 @@ fun MalamuteApp(
                                 ) {
                                     Surface(
                                         onClick = { showPackManager = true },
-                                        modifier = Modifier.clip(CircleShape),
+                                        modifier = Modifier
+                                            .widthIn(max = 220.dp)
+                                            .defaultMinSize(minHeight = 38.dp)
+                                            .clip(CircleShape),
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surface,
                                         border = BorderStroke(1.dp, if (isNight) MalamuteColors.NightOutline else MalamuteColors.DaylightHairline),
@@ -1833,41 +1876,6 @@ fun MalamuteApp(
                                     }
                                 }
 
-                                Box(
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Surface(
-                                        onClick = { showProfileSheet = true },
-                                        modifier = Modifier.clip(CircleShape),
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, if (isNight) MalamuteColors.NightOutline else MalamuteColors.DaylightHairline),
-                                        shadowElevation = if (isNight) 0.dp else 4.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            DifficultyBadge(
-                                                tier = riderProfile.maxDifficulty,
-                                                gradingSystem = gradingSystem,
-                                                size = 16.dp,
-                                                haloColor = MaterialTheme.colorScheme.surface,
-                                                isNight = isNight
-                                            )
-                                            Text(
-                                                text = "${riderProfile.riderType.displayLabel} · Max ${riderProfile.maxDifficulty.displayLabel}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                }
-
                                 val avoidedCount = graphOverlay.avoidedEntityIds.size
                                 if (avoidedCount > 0) {
                                     Box(
@@ -1877,7 +1885,7 @@ fun MalamuteApp(
                                         Surface(
                                             onClick = { showAvoidedSheet = true },
                                             modifier = Modifier
-                                                .defaultMinSize(minHeight = 34.dp)
+                                                .defaultMinSize(minHeight = 38.dp)
                                                 .clip(CircleShape),
                                             shape = CircleShape,
                                             color = if (isNight) MalamuteColors.HoldToEndNightBg else MalamuteColors.SlateInk,
@@ -1885,7 +1893,7 @@ fun MalamuteApp(
                                             shadowElevation = if (isNight) 0.dp else 4.dp
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
@@ -1919,7 +1927,9 @@ fun MalamuteApp(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Surface(
-                                    onClick = { showSettingsScreen = true },
+                                    onClick = {
+                                        showSettingsScreen = true
+                                    },
                                     modifier = Modifier.clip(CircleShape),
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surface,
@@ -2060,7 +2070,8 @@ fun MalamuteApp(
                                                     ActiveRouteTarget(
                                                         title = baseDest.title,
                                                         destination = baseDest.toRouteDestination(),
-                                                        pinPoint = GeoPoint(baseDest.lat, baseDest.lon)
+                                                        pinPoint = GeoPoint(baseDest.lat, baseDest.lon),
+                                                        badgeMeta = DestinationBadgeMeta.BaseCar
                                                     )
                                                 )
                                             } else {
@@ -2097,6 +2108,7 @@ fun MalamuteApp(
                                         gradingSystem = gradingSystem,
                                         overlay = graphOverlay,
                                         isNight = isNight,
+                                        unitSystem = riderProfile.unitSystem,
                                         onAvoid = { id, name, difficulty, isLift ->
                                             triggerAvoidEntity(id, name, difficulty, isLift)
                                         },
@@ -2125,6 +2137,7 @@ fun MalamuteApp(
                 if (target != null) {
                     RoutePreviewSheet(
                         destinationTitle = target.title,
+                        destinationBadge = target.badgeMeta,
                         routes = routeResult.routes,
                         selectedRouteIndex = selectedRouteIndex,
                         riderProfile = riderProfile,
@@ -2135,7 +2148,7 @@ fun MalamuteApp(
                         onQueueWaitChange = { preset ->
                             updateRiderProfile(riderProfile.copy(queueWaitPreset = preset))
                         },
-                        onRiderProfileClick = { showProfileSheet = true },
+                        onRiderProfileChange = { updated -> updateRiderProfile(updated) },
                         onAvoidEntity = { id, name -> triggerAvoidEntity(id, name) },
                         onStartNavigation = { route ->
                             val g = skiGraph
@@ -2187,7 +2200,6 @@ fun MalamuteApp(
                         backHandlerEnabled = showRoutePreview &&
                             !showSearch &&
                             !showSettingsScreen &&
-                            !showProfileSheet &&
                             !showPackManager &&
                             !showAvoidedSheet,
                         isOrientationTrackingActive = cameraMode != MapCameraMode.FREE_PAN,
@@ -2696,7 +2708,18 @@ fun MalamuteApp(
                             ActiveRouteTarget(
                                 title = dest.title,
                                 destination = dest.toRouteDestination(),
-                                pinPoint = GeoPoint(dest.lat, dest.lon)
+                                pinPoint = GeoPoint(dest.lat, dest.lon),
+                                badgeMeta = dest.toDestinationBadgeMeta()
+                            )
+                        )
+                    },
+                    onSelectBaseDestination = { baseDest ->
+                        openRoutePreview(
+                            ActiveRouteTarget(
+                                title = baseDest.title,
+                                destination = baseDest.toRouteDestination(),
+                                pinPoint = GeoPoint(baseDest.lat, baseDest.lon),
+                                badgeMeta = DestinationBadgeMeta.BaseCar
                             )
                         )
                     },
@@ -2733,10 +2756,7 @@ fun MalamuteApp(
                             garminNotificationManager.cancelActiveTurnNotification()
                         }
                     },
-                    onUnitSystemChange = { unit ->
-                        updateRiderProfile(riderProfile.copy(unitSystem = unit))
-                    },
-                    onOpenRiderProfile = { showProfileSheet = true },
+                    onRiderProfileChange = { updated -> updateRiderProfile(updated) },
                     onSelectPack = { pack ->
                         activePack = pack
                         packDownloadQueue.clearCompletionBanner()
@@ -2758,16 +2778,6 @@ fun MalamuteApp(
                         gpxReplayLauncher.launch(arrayOf("*/*"))
                     },
                     backHandlerEnabled = showSettingsScreen
-                )
-            }
-
-            if (showProfileSheet) {
-                RiderProfileSheet(
-                    profile = riderProfile,
-                    gradingSystem = gradingSystem,
-                    onProfileChange = { updateRiderProfile(it) },
-                    onDismiss = { showProfileSheet = false },
-                    isLightStatusBar = !isDarkStatusBar
                 )
             }
 
@@ -2975,6 +2985,7 @@ internal fun SelectedFeatureCard(
     gradingSystem: GradingSystem,
     overlay: GraphOverlay,
     isNight: Boolean,
+    unitSystem: UnitSystem = UnitSystem.METRIC,
     onAvoid: (logicalEntityId: String, name: String, difficulty: RawDifficulty, isLift: Boolean) -> Unit,
     onAllow: (logicalEntityId: String) -> Unit,
     onRoute: (ActiveRouteTarget) -> Unit,
@@ -2985,6 +2996,7 @@ internal fun SelectedFeatureCard(
     val entityId = when (tapTarget) {
         is MapTapTarget.Edge -> tapTarget.logicalEntityId
         is MapTapTarget.Bowl -> tapTarget.bowl.logicalEntityId
+        is MapTapTarget.Poi -> null
         is MapTapTarget.Pin -> null
     }
     val title = when (tapTarget) {
@@ -2995,13 +3007,27 @@ internal fun SelectedFeatureCard(
             gradingSystem
         )
         is MapTapTarget.Bowl -> tapTarget.bowl.name
+        is MapTapTarget.Poi -> tapTarget.poi.name.ifBlank { formatPoiCategoryLabel(tapTarget.poi.category) }
         is MapTapTarget.Pin -> String.format(java.util.Locale.US, "Pin %.4f, %.4f", tapTarget.lat, tapTarget.lon)
+    }
+    val subtitle = when (tapTarget) {
+        is MapTapTarget.Poi -> {
+            val catLabel = formatPoiCategoryLabel(tapTarget.poi.category)
+            val eleLabel = tapTarget.eleM?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                UnitFormatter.formatElevation(it, unitSystem)
+            }
+            if (eleLabel != null) "$catLabel · $eleLabel" else catLabel
+        }
+        is MapTapTarget.Bowl -> {
+            "${tapTarget.bowl.difficulty.toRiderTier(gradingSystem).displayLabel} · Bowl / Area"
+        }
+        else -> null
     }
     val isLift = tapTarget is MapTapTarget.Edge && tapTarget.isLift
     val difficulty = when (tapTarget) {
         is MapTapTarget.Edge -> tapTarget.difficulty
         is MapTapTarget.Bowl -> tapTarget.bowl.difficulty
-        is MapTapTarget.Pin -> RawDifficulty.BLUE
+        is MapTapTarget.Poi, is MapTapTarget.Pin -> RawDifficulty.BLUE
     }
     val isAvoided = entityId != null && overlay.isAvoided(entityId)
     val isLiveHold = entityId != null && overlay.isLiveHold(entityId)
@@ -3014,31 +3040,41 @@ internal fun SelectedFeatureCard(
                 ActiveRouteTarget(
                     title = title,
                     destination = RouteDestination.LogicalEntityTarget(tapTarget.logicalEntityId, title, preferTop = false),
-                    pinPoint = pt
+                    pinPoint = pt,
+                    badgeMeta = DestinationBadgeMeta.Lift
                 )
             } else {
                 ActiveRouteTarget(
                     title = title,
                     destination = RouteDestination.SurfacePoint(tapTarget.lat, tapTarget.lon, title),
-                    pinPoint = pt
+                    pinPoint = pt,
+                    badgeMeta = DestinationBadgeMeta.RunOrBowl(tapTarget.difficulty, tapTarget.pisteRef)
                 )
             }
         }
         is MapTapTarget.Bowl -> ActiveRouteTarget(
             title = tapTarget.bowl.name,
             destination = RouteDestination.SurfacePoint(tapTarget.lat, tapTarget.lon, tapTarget.bowl.name),
-            pinPoint = GeoPoint(tapTarget.lat, tapTarget.lon)
+            pinPoint = GeoPoint(tapTarget.lat, tapTarget.lon),
+            badgeMeta = DestinationBadgeMeta.RunOrBowl(tapTarget.bowl.difficulty)
+        )
+        is MapTapTarget.Poi -> ActiveRouteTarget(
+            title = title,
+            destination = tapTarget.toRouteDestination(title),
+            pinPoint = GeoPoint(tapTarget.lat, tapTarget.lon),
+            badgeMeta = DestinationBadgeMeta.Poi(tapTarget.poi.category)
         )
         is MapTapTarget.Pin -> ActiveRouteTarget(
             title = title,
             destination = RouteDestination.SurfacePoint(tapTarget.lat, tapTarget.lon, title),
-            pinPoint = GeoPoint(tapTarget.lat, tapTarget.lon)
+            pinPoint = GeoPoint(tapTarget.lat, tapTarget.lon),
+            badgeMeta = DestinationBadgeMeta.Pin
         )
     }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         color = surfaceColor,
         border = BorderStroke(1.dp, if (isNight) MalamuteColors.NightOutline else MalamuteColors.DaylightHairline),
         shadowElevation = if (isNight) 0.dp else 6.dp
@@ -3060,8 +3096,7 @@ internal fun SelectedFeatureCard(
                 when (tapTarget) {
                     is MapTapTarget.Edge -> {
                         if (tapTarget.isLift) {
-                            Icon(
-                                imageVector = Icons.Default.Terrain,
+                            SkiLiftIcon(
                                 contentDescription = "Lift",
                                 tint = if (isNight) MalamuteColors.LiftSlateNight else MalamuteColors.LiftSlate,
                                 modifier = Modifier.size(20.dp)
@@ -3086,6 +3121,14 @@ internal fun SelectedFeatureCard(
                             isNight = isNight
                         )
                     }
+                    is MapTapTarget.Poi -> {
+                        Icon(
+                            imageVector = poiIconFor(tapTarget.poi.category),
+                            contentDescription = formatPoiCategoryLabel(tapTarget.poi.category),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     is MapTapTarget.Pin -> {
                         Icon(
                             imageVector = Icons.Default.LocationOn,
@@ -3096,17 +3139,33 @@ internal fun SelectedFeatureCard(
                     }
                 }
 
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (fontScale >= 1.2f) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = if (fontScale >= 1.2f) 2 else 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
                 when {
                     isLiveClosed -> {
@@ -3197,7 +3256,7 @@ internal fun SelectedFeatureCard(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = CircleShape,
                         border = BorderStroke(
                             width = 1.5.dp,
                             color = if (isNight) MalamuteColors.NightOutline else MalamuteColors.SlateOutline
@@ -3243,10 +3302,10 @@ internal fun SelectedFeatureCard(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
@@ -3274,10 +3333,10 @@ internal fun SelectedFeatureCard(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
                         .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
                 ) {
@@ -3383,22 +3442,10 @@ internal sealed interface DetourCandidatePlan {
 }
 
 internal fun filterAvoidableEntityIds(ids: List<String>, fallbackPrimaryId: String): List<String> =
-    ids.filter {
-        it.isNotBlank() &&
-            !it.startsWith("snap:") &&
-            !it.startsWith("walk:") &&
-            !it.startsWith("footway:") &&
-            !it.startsWith("plaza:") &&
-            !it.startsWith("poi_walk:")
-    }.ifEmpty { listOf(fallbackPrimaryId) }
+    ids.filter(::isAvoidablePrimaryId).ifEmpty { listOf(fallbackPrimaryId) }
 
 private fun isAvoidablePrimaryId(entityId: String): Boolean =
-    entityId.isNotBlank() &&
-        !entityId.startsWith("snap:") &&
-        !entityId.startsWith("walk:") &&
-        !entityId.startsWith("footway:") &&
-        !entityId.startsWith("plaza:") &&
-        !entityId.startsWith("poi_walk:")
+    entityId.isNotBlank() && !isSyntheticEntityId(entityId)
 
 private fun com.malamute.ski.routing.SkiRouteStep.toDetourCandidateOrNull(): DetourCandidate? {
     if (kind == StepKind.ARRIVE || kind == StepKind.WALK || !isAvoidablePrimaryId(primaryEntityId)) {
@@ -3675,7 +3722,8 @@ private fun AerialOfflineBannerPill(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MalamuteColors.AlpenglowNight
+                    color = MalamuteColors.AlpenglowNight,
+                    contentColor = MalamuteColors.NightCanvas
                 ) {
                     Text(
                         text = "DAY",
@@ -3683,7 +3731,7 @@ private fun AerialOfflineBannerPill(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold
                         ),
-                        color = Color.White,
+                        color = MalamuteColors.NightCanvas,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -3716,13 +3764,12 @@ internal fun computeSystemBarDarkFlags(
     showSearch: Boolean,
     showSettingsScreen: Boolean,
     showPackManager: Boolean,
-    showProfileSheet: Boolean,
     showAvoidedSheet: Boolean = false
 ): SystemBarDarkFlags {
     val isNight = lightingMode == MapLightingMode.FLAT_LIGHT
     val isAerial = lightingMode == MapLightingMode.AERIAL
     val hasFullScreenUtilityOverlay = showSearch || showSettingsScreen
-    val hasSheetOverlay = showPackManager || showProfileSheet || showAvoidedSheet
+    val hasSheetOverlay = showPackManager || showAvoidedSheet
     val darkStatusBar = when {
         hasFullScreenUtilityOverlay -> systemDark
         hasSheetOverlay -> systemDark || isNight

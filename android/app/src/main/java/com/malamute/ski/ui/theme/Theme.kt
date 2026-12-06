@@ -2,7 +2,9 @@ package com.malamute.ski.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
@@ -59,14 +61,14 @@ private val UtilityDarkColorScheme = NightColorScheme.copy(
 
 val MalamuteShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 /**
- * Applies the Dolomiti Alpenglow theme.
+ * Applies the Dolomiti Alpenglow theme over the Material 3 Expressive baseline.
  *
  * Map & Active Navigation screens default to Alpine Daylight regardless of system dark mode
  * unless [forceNightMode] is explicitly toggled by the user.
@@ -84,10 +86,11 @@ fun MalamuteTheme(
         else -> DaylightColorScheme
     }
 
-    MaterialTheme(
+    MaterialExpressiveTheme(
         colorScheme = colorScheme,
-        typography = MalamuteTypography,
+        motionScheme = MotionScheme.expressive(),
         shapes = MalamuteShapes,
+        typography = MalamuteTypography,
         content = content
     )
 }

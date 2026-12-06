@@ -46,6 +46,13 @@ import com.malamute.ski.map.SRC_WORLD_VECTOR
 import com.malamute.ski.map.SkiMapView
 import com.malamute.ski.map.WORLD_ALL_LAYER_IDS
 import com.malamute.ski.map.WORLD_ALL_SOURCE_IDS
+import com.malamute.ski.map.drawDifficultyCircleSprite
+import com.malamute.ski.map.drawLodgeMarkerBitmap
+import com.malamute.ski.map.drawNaBlackDiamondSprite
+import com.malamute.ski.map.drawNaBlueSquareSprite
+import com.malamute.ski.map.drawNaDoubleBlackSprite
+import com.malamute.ski.map.drawParkOvalSprite
+import com.malamute.ski.map.drawPeakTriangleBitmap
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.routing.DestinationSearch
@@ -358,6 +365,32 @@ class SkiMapRenderTest {
             val bmpNight = captureSnapshot(map)
             val lightingDiff = meanAbsPixelDiff(bmpDayHillshade, bmpNight)
             assertTrue("Expected measurable diff between daylight and flatlight (diff=$lightingDiff)", lightingDiff > 10.0)
+
+            // 5b. Verify Night runs-badges & Material Symbols POI sprites render exact Night colors + #0B1017 halo
+            val d = context.resources.displayMetrics.density
+            val expectedNightHalo = Color.parseColor("#0B1017")
+            val nightGreen = drawDifficultyCircleSprite(d, "#31C274", isNight = true)
+            assertEquals(Color.parseColor("#31C274"), nightGreen.getPixel(nightGreen.width / 2, nightGreen.height / 2))
+            assertEquals(expectedNightHalo, nightGreen.getPixel(nightGreen.width / 2, (nightGreen.height * 0.10f).toInt()))
+            val nightBlue = drawNaBlueSquareSprite(d, isNight = true)
+            assertEquals(Color.parseColor("#4E9AFF"), nightBlue.getPixel(nightBlue.width / 2, nightBlue.height / 2))
+            assertEquals(expectedNightHalo, nightBlue.getPixel(nightBlue.width / 2, (2.0f * d).toInt()))
+            val nightRed = drawDifficultyCircleSprite(d, "#F25A5A", isNight = true)
+            assertEquals(Color.parseColor("#F25A5A"), nightRed.getPixel(nightRed.width / 2, nightRed.height / 2))
+            assertEquals(expectedNightHalo, nightRed.getPixel(nightRed.width / 2, (nightRed.height * 0.10f).toInt()))
+            val nightBlack = drawNaBlackDiamondSprite(d, isNight = true)
+            assertEquals(Color.parseColor("#C4CEDB"), nightBlack.getPixel(nightBlack.width / 2, nightBlack.height / 2))
+            assertEquals(expectedNightHalo, nightBlack.getPixel(nightBlack.width / 2, (nightBlack.height / 2f - nightBlack.height * 0.34f).toInt()))
+            val nightDblBlack = drawNaDoubleBlackSprite(d, isNight = true)
+            assertEquals(Color.parseColor("#C4CEDB"), nightDblBlack.getPixel((nightDblBlack.width * 0.31f).toInt(), nightDblBlack.height / 2))
+            assertEquals(expectedNightHalo, nightDblBlack.getPixel((nightDblBlack.width * 0.31f).toInt(), (nightDblBlack.height / 2f - nightDblBlack.height * 0.33f).toInt()))
+            val nightPark = drawParkOvalSprite(d, isNight = true)
+            assertEquals(Color.parseColor("#E86A17"), nightPark.getPixel(nightPark.width / 2, nightPark.height / 2))
+            assertEquals(expectedNightHalo, nightPark.getPixel(nightPark.width / 2, (2.0f * d).toInt()))
+            val nightLodge = drawLodgeMarkerBitmap(d, isNight = true)
+            assertEquals(Color.parseColor("#E2E8F0"), nightLodge.getPixel(nightLodge.width / 2, (nightLodge.height * 0.38f).toInt()))
+            val nightPeak = drawPeakTriangleBitmap(d, isNight = true)
+            assertEquals(Color.parseColor("#CBD5E1"), nightPeak.getPixel(nightPeak.width / 2, (nightPeak.height * 0.55f).toInt()))
 
             // 6. Toggle FOLLOW_COURSE_UP (bearing 45.0) vs FOLLOW_NORTH_UP (bearing 0.0) with pitch == 0.0
             courseBearing = 45.0

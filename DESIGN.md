@@ -46,6 +46,8 @@ colors:
   avoid-hatch-light: "#E8EEF3"
   avoid-hatch-night: "#94A3B8"
   closure-crimson: "#D92626"
+  segmented-thumb-border-day: "#4A5968"
+  segmented-thumb-border-night: "#8FA3B8"
   utility-light-bg: "#F4F6F9"
   utility-dark-bg: "#10141A"
   utility-dark-card: "#18202B"
@@ -88,11 +90,10 @@ typography:
     letterSpacing: "0em"
 rounded:
   xs: "4px"
-  sm: "10px"
-  md: "14px"
-  lg: "16px"
+  sm: "8px"
+  md: "16px"
+  lg: "20px"
   glove: "18px"
-  card: "20px"
   sheet: "28px"
   full: "999px"
 spacing:
@@ -106,9 +107,9 @@ components:
     backgroundColor: "{colors.alpenglow-primary}"
     textColor: "{colors.porcelain-surface}"
     typography: "{typography.title}"
-    rounded: "{rounded.card}"
+    rounded: "{rounded.full}"
     height: "60px"
-    padding: "0 18px"
+    padding: "0 16px"
   glove-pad-default:
     backgroundColor: "{colors.porcelain-surface}"
     textColor: "{colors.slate-ink}"
@@ -152,38 +153,38 @@ components:
     backgroundColor: "{colors.porcelain-surface}"
     textColor: "{colors.slate-ink}"
     typography: "{typography.body}"
-    rounded: "{rounded.card}"
+    rounded: "{rounded.lg}"
     padding: "12px 14px"
   turn-banner:
     backgroundColor: "{colors.porcelain-surface}"
     textColor: "{colors.slate-ink}"
     typography: "{typography.display}"
-    rounded: "{rounded.card}"
+    rounded: "{rounded.lg}"
     padding: "12px 14px"
   turn-banner-next:
     backgroundColor: "{colors.porcelain-subbar}"
     textColor: "{colors.slate-ink-secondary}"
     typography: "{typography.body}"
-    rounded: "{rounded.card}"
+    rounded: "{rounded.lg}"
     padding: "8px 14px"
   search-pill:
     backgroundColor: "{colors.porcelain-surface}"
     textColor: "{colors.slate-ink}"
     typography: "{typography.body}"
-    rounded: "{rounded.sheet}"
+    rounded: "{rounded.full}"
     height: "56px"
     padding: "0 16px"
   route-card-selected:
     backgroundColor: "{colors.alpenglow-container}"
     textColor: "{colors.slate-ink}"
     typography: "{typography.headline}"
-    rounded: "{rounded.lg}"
-    padding: "12px 10px"
+    rounded: "{rounded.md}"
+    padding: "10px 9px"
   undo-snackbar:
     backgroundColor: "{colors.slate-ink}"
     textColor: "{colors.porcelain-surface}"
     typography: "{typography.body}"
-    rounded: "{rounded.lg}"
+    rounded: "{rounded.md}"
     height: "60px"
     padding: "10px 14px"
 ---
@@ -198,7 +199,7 @@ Malamute is a personal-first offline Android ski-resort wayfinding system inspir
 
 The system explicitly rejects dark-mode road-navigation clones (which swallow trail contrast in direct sunlight) and generic pastel Material boilerplate (which washes out on snow). Instead, the 2D vector ski map stays airy and edge-to-edge on a cool sculpted Limestone Snow canvas while floating Porcelain White Material 3 cards anchor the top Ferrostar turn banner and four oversized corner glove controls. One committed accent—Tabacco Alpenglow Magenta—owns active route navigation, directional arrows, and primary triggers because it never collides with North American or European trail difficulty ratings (Green, Blue, Red, or Black).
 
-Outside the map and active navigation surfaces, utility screens (Search, Resort Pack Manager, Settings, Rider Profile) integrate seamlessly with the Android System Light/Dark theme, while the map canvas defaults to Alpine Daylight with a 1-tap manual rail cycle (`DAY` → `AERIAL` → `NIGHT`) supporting an optional out-of-resort online world basemap (`Out-of-Resort World Map`, enabled by default in `DAY` and `NIGHT`) beneath the offline vector ski layers, an optional Online Aerial View raster underlay (`AERIAL`), and a Storm/Night mode for flat-light or night skiing.
+Outside the map and active navigation surfaces, utility screens (Search, Resort Pack Manager, Settings) integrate seamlessly with the Android System Light/Dark theme, while the map canvas defaults to Alpine Daylight with a 1-tap manual rail cycle (`DAY` → `AERIAL` → `NIGHT`) supporting an optional out-of-resort online world basemap (`Out-of-Resort World Map`, enabled by default in `DAY` and `NIGHT`) beneath the offline vector ski layers, an optional Online Aerial View raster underlay (`AERIAL`), and a Storm/Night mode for flat-light or night skiing.
 
 **Key Characteristics:**
 - **Zero-collision Alpenglow navigation accent:** Magenta route ribbons and maneuver wells stand unmistakably apart from Green, Blue, EU Red, and Black trail ratings.
@@ -206,6 +207,22 @@ Outside the map and active navigation surfaces, utility screens (Search, Resort 
 - **Mitten-first perimeter ergonomics:** All primary on-mountain controls anchor to screen edges and corners at `56–64 dp`, leaving the central map uncluttered.
 - **Dual-continent geometric difficulty redundancy:** Every NA shape (Circle, Square, Diamond, Double-Diamond) and EU numbered piste disc carries a crisp `2 dp` white keyline halo.
 - **Strict wayfinding purity:** Zero fitness stats, vertical-feet dashboards, speedometers, or day-tracking telemetry.
+
+### Material 3 Expressive Baseline + Malamute Domain Diff
+
+Malamute adopts **Material 3 Expressive** (Compose BOM `2026.12.00`, `androidx.compose.material3:material3:1.5.0`, `MaterialExpressiveTheme`, `MotionScheme.expressive()`, and M3 Expressive shape scale `extraSmall = 4 dp`, `small = 8 dp`, `medium = 16 dp`, `large = 20 dp`, `extraLarge = 28 dp` with press/toggle shape morphs honoring `reduceMotion`) as its baseline, adding **only** the following domain overrides engineered for snow glare, tinted goggles, and mittens:
+
+- **Dual map / OS theme rule:** Map and Active Navigation screens default to Alpine Daylight with a manual 1-tap `DAY` → `AERIAL` → `NIGHT` rail, while non-map utility screens (`Settings`, `Search`, `PackManagerSheet`, `AvoidedItemsSheet`) follow Android `isSystemInDarkTheme()`.
+- **Alpenglow nav-only authority:** Tabacco Alpenglow (`#B81D52` Daylight / `#E5457B` Night & Aerial) is strictly reserved for active route geometry, directional arrows, and primary navigation triggers — never colliding with Green, Blue, EU Red, or Black trail grading.
+- **Flat `0 dp` Night surfaces:** Drop shadows are suppressed (`0 dp`) in Night mode in favor of tonal surface stepping (`#10151C` → `#131A23` → `#1A222D`) and crisp `1 dp` `#2D3948` structural borders.
+- **`2 dp` keyline halos:** Every map difficulty emblem, trail label, `AVOIDED` pill (`#94A3B8` halo), and `CLOSED` marker carries a `2 dp` keyline halo against hillshade, contours, and goggle tinting.
+- **`tnum` (tabular figures):** All dynamic numeric readouts (maneuver distances, ETAs, vertical drops, queue wait presets, contour elevations, and undo countdowns) lock `fontFeatureSettings = "tnum"`.
+- **`64×96 dp` corner glove pads (`18 dp` radius):** Tactile edge-anchored squircle controls leaving a `>= 96 dp` clear center map corridor during active navigation.
+- **`60×58 dp` map rail tiles (`16 dp` radius):** Right-edge map orientation, lighting, and re-center buttons (`MaterialTheme.shapes.medium`).
+- **`700 ms` hold-to-end:** Linear-progress continuous press guard preventing accidental mitten/pocket session termination (`Hold to End`).
+- **`5 s` undo (`UNDO (5s)`):** Immediate single-tap `Avoid` / `DETOUR` bypass rerouting paired with a 5-second (`secondsRemaining = 5`) reversible `AvoidUndoSnackbar` (no modal confirmation dialogs).
+- **`MAX` ceiling thumb:** `MaxDifficultySegmentedBar` continuous allowed-range backplate (`0..selectedIndex`) + elevated `1.5 dp`-bordered `DifficultyBadge` + `MAX` ceiling thumb (`SegmentedThumbBorderDay` `#4A5968` / `SegmentedThumbBorderNight` `#8FA3B8`).
+- **`H1` hollow lift capsules:** `5 dp` `RouteLegRibbonBar` combining `1.25 dp` hollow lift capsules, solid difficulty-colored run capsules (`DOUBLE_BLACK` centered dashed ticks), and `2 dp` centered walk bars.
 
 ---
 
@@ -224,7 +241,7 @@ The palette separates **navigation authority** (Alpenglow Magenta), **cartograph
 - **Personal Avoid Slate Ghost Hatch** (`#E8EEF3` Daylight / `#94A3B8` Night dashes over `#111821` / `#0B1017` backing, `20 dp` Slate Ink `AVOIDED` pill with `#94A3B8` halo): `GraphOverlay` personal avoid state (`avoidedEntityIds`), visually separated from official resort `CLOSED` (`liveClosedEntityIds`) and temporary `ON HOLD` (`liveHoldEntityIds`).
 - **Trail Black** (`#18202A` Daylight / `#F1F5F9` with `#0B1017` casing on Night map; `#141B24` with `#FFFFFF` casing on Aerial map; `#C4CEDB` Night UI emblem): NA Black / Double-Black Diamond (double-black lines add an inner dashed highlight: `#FFFFFF` in Daylight, `#F59E0B` amber ticks in Night and Aerial) and EU Black numbered piste disc.
 - **Terrain Park Orange** (`#E86A17` Daylight & Night / `#FF8533` Aerial): NA Freestyle / Terrain Park oval emblem.
-- **Lift Cable Slate & Steel** (`#4A5968` Daylight / `#6B8CAE` cool steel-blue Night lines with `#A8C4E0` Night lift label ink / `#E8EEF5` & `#7DD3FC` over `#0B1017` casing Aerial): Differentiated uphill lifts — solid thicker rail for gondolas/cable cars/mixed lifts, dashed lines for chairlifts, lighter narrow dashes for surface tows — plus directional uphill chevrons.
+- **Lift Cable Slate & Steel** (`#4A5968` Daylight / `#6B8CAE` cool steel-blue Night lines with `#A8C4E0` Night lift label ink / `#E8EEF5` & `#7DD3FC` over `#0B1017` casing Aerial; `#4A5968` Day / `#7EA0C4` `LiftHollowNight` Night for `H1` hollow lift capsules in `RouteLegRibbonBar`, paired with `#64748B` `RibbonWalkDay` / `#8FA3B8` `RibbonWalkNight` for `2 dp` centered walk ribbons): Differentiated uphill lifts — solid thicker rail for gondolas/cable cars/mixed lifts, dashed lines for chairlifts, lighter narrow dashes for surface tows — plus directional uphill chevrons.
 - **Cliff Rock-Umber** (`#6E564D` Daylight / `#A87B6C` Night / `#F8FAFC` over `#0B1017` casing Aerial): Scarp lines and cliff teeth, intentionally separated in hue from lift steel/slate ink.
 - **Chairlift Quiet Pill** (`#DCE7F2` fill / `#1B3A57` text in Daylight; `#1E3247` / `#9EC5EB` in Night): Calm status badge during uphill lift rides.
 
@@ -236,7 +253,7 @@ The palette separates **navigation authority** (Alpenglow Magenta), **cartograph
 - **Glacier Mist Sub-Bar** (`#E8EEF3` Daylight / `#131A23` Night): Docked `THEN` next-step strip under the turn banner, flush `48 dp` `Step Control Dock` / `Sim Transport Footer` in `STEP_PREVIEW` / `HIGH_FIDELITY_SIM`, unselected queue wait pills, and subtle recessed dividers.
 - **Slate Ink** (`#111821` Daylight / `#F2F5F8` Night) & **Secondary Slate** (`#364152` Daylight / `#B8C4D4` Night): Primary high-contrast typography (`16.8:1` on Porcelain), `HOLD TO END` and Step Preview `EXIT` pad backgrounds, `AvoidUndoSnackbar` surface, `N avoided` management pill, `AVOIDED` map badge, and lock-screen status pill.
 - **Structural Outline** (`#DCE3EB` Daylight / `#2D3948` Night): Unselected route cards, neutral outlined `Avoid` / `Stop avoiding` buttons, utility list borders, and Night-mode elevated card keylines.
-- **Android OS Utility Grounds** (`#F4F6F9` Light / `#10141A` Dark canvas with `#FFFFFF` / `#18202B` cards): Applied strictly to non-map screens (Search overlay, Resort Pack Manager, Settings, Rider Profile) following `isSystemInDarkTheme()`.
+- **Android OS Utility Grounds** (`#F4F6F9` Light / `#10141A` Dark canvas with `#FFFFFF` / `#18202B` cards): Applied strictly to non-map screens (Search overlay, Resort Pack Manager, Settings, Avoided Items sheet) following `isSystemInDarkTheme()`.
 
 ### Named Rules
 - **The Non-Collision Accent Rule.** Never use Trail Green, Trail Blue, or Trail Red as the active navigation route color or primary button accent; Alpenglow Magenta (`#B81D52` / `#E5457B`) is reserved exclusively for navigation authority so every trail rating remains unambiguous at a glance.
@@ -259,7 +276,7 @@ The palette separates **navigation authority** (Alpenglow Magenta), **cartograph
 - **Headline — Route ETA & Screen Title** (`800` ExtraBold, `22–24 sp`, line-height `1.15`, tracking `-0.02em`, `tnum`): Route trade-off card ETA readouts (`14m`, `19m`) and utility screen headers (`Offline Resort Packs`, `Settings`).
 - **Title — Trail Name & Primary CTA** (`700–800` Bold, `18–20 sp` trail name / `16 sp` CTA, line-height `1.2`, tracking `-0.01em`): Active trail/lift name (`Meadowlark`, `Piste 14 · Belvédère`), `Start Navigation · <N> min`, and Search overlay's `QuickDestinationCard` (`Back to Base / Car`). Single-line ellipsized only after reserving full width for the leading difficulty emblem.
 - **Body — Next Step & Sheet Metadata** (`500–600` Medium, `14 sp`, line-height `1.4`, `tnum`): `THEN ↖ Panorama Express (6-Pack)`, `Base · <shortLotName>`, search hints, `AvoidUndoSnackbar` copy, and pack metadata.
-- **Label — Glove Pads & Micro-Badges** (`800` ExtraBold, `11–12 sp`, uppercase, line-height `1.15`, tracking `+0.03em`): Corner glove button labels (`REPEAT`, `MUTE`, `DETOUR`, `HOLD TO END`, `START NAV`, `EXIT`), `TURN RIGHT` action qualifier, `QUIET MODE`, `AVOIDED`, `ON HOLD`, `CLOSED`, `SIM 1x`, `LOCK SCREEN · MAP PAN LOCKED`, and `QUEUE WAIT`.
+- **Label — Glove Pads & Micro-Badges** (`800` ExtraBold, `11–12 sp`, uppercase, line-height `1.15`, tracking `+0.03em`): Corner glove button labels (`REPEAT`, `MUTE`, `DETOUR`, `HOLD TO END`, `START NAV`, `EXIT`), `TURN RIGHT` action qualifier, `QUIET MODE`, `AVOIDED`, `ON HOLD`, `CLOSED`, `SIM 1x`, `LOCK SCREEN · MAP PAN LOCKED`, and `MAX`.
 - **Mono — Coordinates & Pack Metadata** (`700` Bold, `11–12 sp`, line-height `1.2`, `tnum`): Pasted GPS coordinates (`50.1163, -122.9574`) and pack file sizes (`18.4 MB`) in Compose UI (`Roboto Medium` handles `2450m` contour elevation labels inside MapLibre).
 
 ### Named Rules
@@ -278,37 +295,42 @@ Malamute uses an edge-to-edge full-bleed Android Material 3 spatial model (`enab
 | **Corner Glove Action Pads** | `64 dp` height × `96 dp` min width | `12 dp` vertical stack gap; `>= 96 dp` clear center map gap | `Repeat`, `Mute`, `Detour`, `Hold to End`, `Start Nav`, `Exit` |
 | **Primary Navigation CTAs** | `60 dp` height × full width (`-24 dp` horizontal margin) | `12 dp` above gesture bar inset | `Start Navigation · <N> min` |
 | **Floating Map Controls, Capsules & Search** | `60 × 58 dp` rail buttons; `56 dp` search bar; `50 dp` (`48 dp+`) Base capsule | `12 dp` between rail controls | `BASE / N-UP`, `CRS → N-UP → BASE`, `DAY → AERIAL → NIGHT`, `Search`, `Base · <shortLotName>` |
-| **Secondary Interactive Chips, Docks & Timeline Pills** | `48 dp` touch envelope (`34–40 dp` visual pill; `48 dp` flush docks) | `8 dp` minimum gap | Resort pack chip, Rider profile chip, `N avoided` pill, `Preview` / `● Sim` pill, `Avoid` timeline pill, `Step Control Dock`, `Sim Transport Footer`, Queue Wait presets |
+| **Secondary Interactive Chips, Docks & Timeline Pills** | `48 dp` touch envelope (`34–40 dp` visual pill; `48 dp` flush docks) | `8 dp` minimum gap | Resort pack chip, `N avoided` pill, `Preview` / `● Sim` pill, `Avoid` timeline pill, `Step Control Dock`, `Sim Transport Footer`, Queue Wait presets |
 
 ### Screen-by-Screen Spatial Blueprints
 
 #### 1. Explore / Home Map Screen
-- **Full-Bleed Layer:** MapLibre 2D vector ski map (Base-Down default when terrain relief is present, with 1-tap `BASE / N-UP` toggle). Tapping any trail or lift edge spawns **`SelectedFeatureCard` (`CardA`)** in the exclusive bottom slot (dismissible via predictive Back).
+- **Full-Bleed Layer:** MapLibre 2D vector ski map (Base-Down default when terrain relief is present, with 1-tap `BASE / N-UP` toggle). Tapping any trail, lift, bowl, or POI icon/label (`pois-labels`, `pois-secondary-labels`, `peaks-labels` prioritized before `Bowl`/`Pin`) spawns **`SelectedFeatureCard` (`CardA`)** in the exclusive bottom slot (dismissible via predictive Back).
 - **Top Safe-Area Stack (`statusBarsPadding() + 8 dp`):**
   1. Floating Porcelain **Search Pill** (`56 dp` height, `28 dp` radius): search icon + `"Search lifts, runs, lodges, GPS..."`. Tapping opens the OS-themed full-height Search & Quick Destination overlay (retaining the `QuickDestinationCard` **`Back to Base / Car`** shortcut alongside Lifts, Runs, Lodges/POIs, Tap Map Pin, and Pasted GPS Coordinates).
-  2. **Status & Profile Chip Row** (`8 dp` below search): left-aligned **Resort Pack Pill** (`● Whistler · v2.4`, taps to Pack Manager) + **Rider Profile Chip** (difficulty icon + `Board · Max Blue` or `Ski · Max Black`, taps to toggle/edit rider profile) + **`M1` Active Avoids Pill** (zero extra UI when empty; when `avoidedEntityIds` is non-empty, appends a Slate Ink **`N avoided`** pill that opens the **`Avoided This Session`** management sheet with per-item **`Allow`** and **`Clear all`** actions).
-- **Right-Edge Floating Control Rail (`top = 136 dp`, `end = 12 dp`):** Stacked `60 × 58 dp` Porcelain controls (`15 dp` radius, `12 dp` gap): **Orientation Toggle** (`BASE` / `N-UP`) and **Manual Map Lighting & View Cycle** (`DAY` → `AERIAL` → `NIGHT`), plus optional **Re-Center GPS** appearing only when the user pans away from their live location.
+  2. **Status & Avoid Chip Row** (`8 dp` below search): left-aligned **Resort Pack Pill** (`● Whistler`, capped cleanly at `220 dp` so Row 2 stays balanced) + **`M1` Active Avoids Pill** (zero extra UI when empty; when `avoidedEntityIds` is non-empty, appends a Slate Ink **`N avoided`** pill that opens the **`Avoided This Session`** management sheet with per-item **`Allow`** and **`Clear all`** actions), paired with the right-aligned `[⚙]` **Settings** button (all pills evenly sized at `38 dp` visual height inside `48 dp` touch envelopes).
+- **Right-Edge Floating Control Rail (`top = 136 dp`, `end = 12 dp`):** Stacked `60 × 58 dp` Porcelain controls (`16 dp` `MaterialTheme.shapes.medium` radius, `12 dp` gap): **Orientation Toggle** (`BASE` / `N-UP`) and **Manual Map Lighting & View Cycle** (`DAY` → `AERIAL` → `NIGHT`), plus optional **Re-Center GPS** appearing only when the user pans away from their live location.
 - **Strict Exclusive Explore Bottom Slot (`navigationBarsPadding() + 12 dp`):**
   - **Default Idle State — `Base 1A` Quiet Corner Capsule (`Alignment.BottomEnd`):** Compact `50 dp` (`48 dp+` min height) capsule (`96%` Porcelain + `1 dp` hairline in Daylight; `#1A222D` + `1 dp` `#2D3948` in Night) showing `Base · <shortLotName>` + live ETA pill (`14m`). Single tap routes straight to the saved base/lot destination without blocking the lower map.
-  - **Pinned Feature State — `SelectedFeatureCard` (`CardA`):** Exclusively replaces the `Base 1A` quiet capsule when a trail or lift is tapped (dismissed with Android predictive Back). Clean 2-row card showing trail/lift difficulty badge, name, optional status badge (`AVOIDED` / `ON HOLD` / `CLOSED`), and bottom action row: neutral outlined **`Avoid`** / **`Stop avoiding`** (`Allow` at `1.3×` font scale, or disabled **`Closed by resort`** when in `liveClosedEntityIds`) + solid Alpenglow **`Route here`** (**`Route anyway`** if avoided or on hold).
+  - **Pinned Feature State — `SelectedFeatureCard` (`CardA`):** Exclusively replaces the `Base 1A` quiet capsule when a trail, lift, bowl, or POI is tapped (dismissed with Android predictive Back). Clean 2-row card showing trail/bowl difficulty badge (`DifficultyBadge`), Material Symbols Outlined `gondola_lift` (`ms_gondola_lift`) for lifts, or shared `poiIconFor` Material Symbols Outlined vector (`Home`, `ChangeHistory`, `LocalCafe`, `LocalBar`, `Wc`, `Restaurant`, `LocalParking`, `Info`, `Place`) for `MapTapTarget.Poi` with formatted category + optional elevation subtitle (`"Lodge · 2,628 m"`, or `"<Tier> · Bowl / Area"` for `MapTapTarget.Bowl`), name, optional status badge (`AVOIDED` / `ON HOLD` / `CLOSED`; hidden for POIs), and bottom action row: neutral outlined **`Avoid`** / **`Stop avoiding`** (`Allow` at `1.3×` font scale, or disabled **`Closed by resort`** when in `liveClosedEntityIds`) + solid Alpenglow **`Route here`** (**`Route anyway`** if avoided or on hold), or full-width **`Route here`** CTA for POIs and pins.
   - **Post-Avoid State — `AvoidUndoSnackbar`:** Exclusively occupies the bottom slot for 5 seconds after avoiding a feature (`Avoiding <Name>` / `Rerouted via <Leg> (+Nm)` + **`UNDO (5s)`**), replacing the Base capsule while active.
 
-#### 2. Route Preview & Trade-Off Sheet
-- **Top Floating Bar (`statusBarsPadding() + 8 dp`):** Porcelain Origin/Destination pill (`52 dp` height, `18 dp` radius) with Android system Back arrow, destination title (`Base Lodge · Lot B`), and active rider-mode label (`Boarder` / `Skier`).
+#### 2. Route Preview & Trade-Off Sheet (Proto C)
+- **Top Floating Bar (`statusBarsPadding() + 8 dp`):** Pure Porcelain Destination pill (`56 dp` minHeight, `CircleShape`, matching Explore's Search Pill) with Android system Back arrow, `20 dp` destination icon (`DestinationBadgeMeta`: Material Symbols Outlined POI category icon, `DifficultyBadge`, `ms_gondola_lift` icon, base car icon, pin, or coordinates), and destination title (`Base Lodge · Lot B`) — zero right-hand rider pill.
 - **Visible Upper Map (~45% viewport):** Auto-framed to display all candidate routes simultaneously — selected route rendered via **`R3`** Alpenglow-haloed difficulty segments (or toggleable **`R0`** solid Alpenglow stripe with `11 dp` casing), `L1` inline route-priority labels, and `Q3` gentle `~55–60%` off-route trail quieting; unselected alternate routes render as solid plum-slate lines (`4.2 dp`, `#7B6674` Day / `#9E8898` Night / `#C4B0BE` Aerial at `0.78f`) over cased tracks (`7.2 dp`, `#FFFFFF` Day `0.78f` / `#0B1017` Night & Aerial `0.80f`) so they never mimic dashed chairlifts.
-- **Docked Material 3 Bottom Sheet (`28 dp` top corners, `navigationBarsPadding()`):**
+- **Docked Material 3 Expressive Bottom Sheet (`28 dp` top corners, `navigationBarsPadding()`):**
   1. Standard Material 3 drag handle (`32 × 4 dp`).
-  2. **`M1` Active Avoids Banner (conditional):** Zero extra UI when empty; when non-empty, renders a `36 dp` compact banner above Queue Wait reading **`Avoiding N run(s)/lift(s) · Manage`** (tapping opens the `'Avoided This Session'` sheet).
-  3. **Queue Wait Preset Row:** Left `QUEUE WAIT` micro-label + right segmented pills (`Quiet 2m` | `Normal 5m` | `Busy 12m`). Changing a preset recomputes lift-dependent ETAs live across all cards (e.g., 0-lift *No Flats* becomes faster than 1-lift *Fastest* under `Busy 12m`).
-  4. **Up to 3 Deduplicated Trade-Off Route Cards** (semantic route deduplication across *Fastest*, *Easier*, and *Fewest Lifts / No Flats* by coalesced `(LOWER(TRIM(name)), toRiderTier(gradingSystem))` sequence ignoring `< 60 m` connectors/apron/bowl slivers and collapsing consecutive duplicate names; shows compact single-card, 2-column, or 3-column `equal 1fr` grid with `8 dp` gap and clear agreement labels like `Best overall` or `Also easiest` / `Also fewest lifts` when multiple criteria converge):
+  2. **`M1` Active Avoids Banner (conditional):** Zero extra UI when empty; when non-empty, renders a `48 dp` minHeight (`16 dp` `MaterialTheme.shapes.medium` shape) banner above `MAX + [Tune]` reading **`Avoiding N run(s)/lift(s) · Manage`** (`"Manage"` tinted with `alpenglowOnContainer` `#9E1444` / `#FFA3C2`; tapping opens the `'Avoided This Session'` sheet).
+  3. **1-Row `52 dp` `MaxDifficultySegmentedBar` (`weight(1f)`) + `8 dp` + `52×52 dp` `[Tune]` Button (`IntrinsicSize.Max`):**
+     - `MaxDifficultySegmentedBar` renders all selectable tiers (`4` NA / `5` EU, strictly `52 dp` minHeight and `>= 52×52 dp` on `360 dp` phones at `1.0x`/`1.3x` font scales) inside a `16 dp` outer track (`1 dp` full-opacity `SlateOutline`/`NightOutline` border, `4 dp` horizontal + vertical insets) with a `12 dp` continuous allowed-range backplate across `0..selectedIndex`, `0.30f` alpha on excluded tiers, and an elevated `12 dp` active ceiling thumb (`PorcelainSurface` + `1.5 dp` `SegmentedThumbBorderDay` `#4A5968` + `1.5 dp` shadow in Day / `PillBgNight` + `1.5 dp` `SegmentedThumbBorderNight` `#8FA3B8` + `0 dp` shadow in Night) holding the `18 dp` `DifficultyBadge` directly above `11 sp` ExtraBold **`MAX`**.
+     - `[Tune]` (`52×52 dp`, `.fillMaxHeight()`) applies an M3 Expressive toggle morph (`animateDpAsState` honoring `reduceMotion`: `16 dp` idle → `26 dp` `CircleShape` expanded, `12 dp` pressed), switching to Alpenglow Container + `1.5 dp` border when expanded and displaying an `8 dp` Alpenglow dot (`top = 6 dp, end = 6 dp` with `2 dp` keyline halo) when collapsed and `hasActiveRoutingRules` (`avoidCatwalks || avoidSurfaceLifts || avoidMoguls || avoidGlades || riderType == SNOWBOARDER`), hiding the dot while expanded.
+  4. **Inline Expandable `Routing Tray` (`AnimatedVisibility`, `180 ms` expand + fade):** `20 dp` (`MaterialTheme.shapes.large`) container with `8 dp` padding and `8 dp` gaps (`20 - 8 = 12 dp` concentricity), expanding directly below `MAX + [Tune]` (mutually exclusive with `Route steps` and inline `Lift Wait`; collapsed first on system Predictive Back). Hosts compact `[ Skier | Snowboarder ]` preset (`applyPreset` preserves `avoidMoguls` & `avoidGlades`), `2×2` `48 dp` toggle chips (**`Avoid Flats`**, **`Avoid T-Bars`**, **`Avoid Moguls`**, **`Avoid Glades`** morphing `12 dp` unchecked → `24 dp` `CircleShape` checked via `animateDpAsState` honoring `reduceMotion`), helper caption (`"Standard routing..."` / `"Avoids flats & surface lifts · \"No Flats\" card"` / `"<Preset> · Customised (N rules)"`), and **`Reset`** action when customised.
+  5. **Up to 3 Deduplicated Trade-Off Route Cards via Unified `RouteTradeOffCard(..., columnCount = routes.size)` (or Actionable `No route available` Card):** Semantic route deduplication across *Fastest*, *Easier*, and *Fewest Lifts / No Flats* into 1-, 2-, or 3-column `equal 1fr` grid (`IntrinsicSize.Max` + `Arrangement.SpaceBetween`) with bulleted combined titles (`"Fastest\u00A0• No\u00A0Flats"`, `"Fastest\u00A0• Fewest\u00A0Lifts"`, `"Fastest\u00A0• Easier"`, `"Easier\u00A0• No\u00A0Flats"` in canonical `RouteTradeOff` order using SansSerif `12 sp` ExtraBold with `13.5 sp` line-height, `0 em` tracking, `maxLines = 2`, `Alignment.Top` row + `18 dp` min-height `CenterStart` wrapper; or `"Best overall"` when all three match):
      - **Fastest** (min total time given selected Queue Wait)
      - **Easier** (lowest max difficulty available)
      - **No Flats / Fewest Lifts** (*Snowboard-Friendly* — minimizes cat-tracks and lifts)
-     - Each card displays: Trade-off title + top-right max difficulty badge, `22 sp` tabular ETA, lift count + distance + vertical drop (respecting Metric/Imperial toggle), and a `4 dp` horizontal leg-sequence ribbon (slate dash for lift legs, difficulty color for downhill segments).
-  5. **Expandable 2-Tier Route-Step Timeline:** Geometry-only curve bends along a continuous trail are coalesced into single **Tier-1 primary steps** (with synthetic connectors like `snap:*` / `walk:*` excluded from competing-fork checks so minor merges never fragment a run). Real trail/lift diverge points are surfaced as **subordinate Tier-2 timeline steps** tucked beneath their parent step, listing the diverging branch names in secondary text.
-     - **Header Row Preview Trigger:** The `Route steps` header carries a trailing **`48 dp` quiet tonal `Preview` / `● Sim` pill** (mode governed by Settings Card #3). Tapping any expanded timeline step launches Preview or Sim directly at that step.
+     - **Unified `RouteTradeOffCard` (`16 dp` `MaterialTheme.shapes.medium`, `vertical = 10 dp`, `horizontal = 12 / 10 / 9 dp` for `1 / 2 / 3` columns):** `2 dp` `AlpenglowPrimary`/`Night` border when selected; uniform **`1 dp`** `SlateOutline`/`NightOutline` border when unselected (Day & Night). Non-clickable status `Surface` when `columnCount == 1` with single middot metadata line; `.selectableGroup()` + `Role.RadioButton` with two-line metadata when `columnCount >= 2`. Each card displays: Trade-off title + top-right `18 dp` `DifficultyBadge`, left-aligned `22 sp` (`25 sp` lh) tabular ETA, `11.5 sp` Medium (`14.5 sp` lh `tnum`) lift count + distance + vertical drop (respecting Metric/Imperial toggle), and `Spacer(6 dp)` + **`H1` `5 dp` leg-sequence ribbon** (`2.5 dp` radius, `3 dp` gap / `2.5 dp` when `>= 5` segments, `1.25 dp` hollow lift capsule in `LiftSlate` Day / `LiftHollowNight` Night, solid difficulty fill for runs with centered `1.5 dp` `3 dp`/`3 dp` dashed ticks in `#FFFFFF` Day / `#10151C` Night on `DOUBLE_BLACK`, centered `2 dp` walk bar in `RibbonWalkDay`/`Night`, and TalkBack summary semantics).
+     - When `routes.isEmpty()`, pairs `SkiRouter`'s truthful `failureReason` with a `48 dp` recovery CTA (`"Raise cap to <MaxTier>"`, `"Manage avoids"`, or `"Adjust routing rules"`).
+  6. **Demoted Self-Hiding `Assumed lift wait` Footnote:** Renders a quiet `48 dp`-touch footnote (`"Assumed lift wait: Normal (5m) ▾"`) beneath the trade-off cards ONLY when `routes.any { it.liftCount > 0 }` and `!hasLiveLiftWaitData` (`0 dp` on 0-lift routes); tapping expands compact `MalamuteSegmentedControl` (`Quiet 2m | Normal 5m | Busy 12m`, `48 dp` minHeight, `12 dp` outer / `8 dp` thumb) and collapses `Route steps` / `Routing Tray`.
+  7. **Expandable 2-Tier Route-Step Timeline:** Geometry-only curve bends along a continuous trail are coalesced into single **Tier-1 primary steps** (with synthetic connectors like `snap:*` / `walk:*` excluded from competing-fork checks so minor merges never fragment a run). Real trail/lift diverge points are surfaced as **subordinate Tier-2 timeline steps** tucked beneath their parent step, listing the diverging branch names in secondary text.
+     - **Header Row & `Preview` / `● Sim` Trigger:** `Row` uses `IntrinsicSize.Max`, both pills fill height (`48 dp` minHeight, `16 dp` `MaterialTheme.shapes.medium`, `1 dp` `SlateOutline`/`NightOutline` border), and the `RouteTimelineStepList` drawer uses `16 dp` corners. Tapping any expanded timeline step launches Preview or Sim directly at that step.
      - **Per-Step Avoid Action:** Timeline rows expose a neutral outlined **`Avoid`** tonal pill (`34 dp` visual height inside a `48 dp` touch target, `AltRoute` icon + `Avoid`).
-  6. Single full-width `60 dp` Alpenglow Magenta **`Start Navigation · <N> min`** CTA.
+  8. Single full-width `60 dp` Alpenglow Magenta **`Start Navigation · <N> min`** CTA (`CircleShape` morphing to `16 dp` on press, `contentColor = MaterialTheme.colorScheme.onPrimary`: `#FFFFFF` Day / `#10151C` Night for `4.77:1` AA Night contrast).
 
 #### 3. Unified `NavigationScreen` Shell (`LIVE`, `STEP_PREVIEW`, `HIGH_FIDELITY_SIM`)
 All three navigation states share one unified `NavigationScreen` layout shell with **NO floating top-left SIM capsule**.
@@ -316,7 +338,7 @@ All three navigation states share one unified `NavigationScreen` layout shell wi
   - **Top Ferrostar `InstructionsView` Floating Stack (2 tiers, `statusBarsPadding() + 8 dp`, `12 dp` horizontal margins):**
     - Upper **Porcelain Turn Card** (`20 dp` top radius): Left `56 × 56 dp` Alpenglow Magenta maneuver icon well (`14 dp` radius, pure white vector arrow) + right content column (`32 sp` distance + uppercase direction word `TURN RIGHT` on row 1; `22 dp` NA/EU difficulty emblem + `18–20 sp` trail name on row 2).
     - Lower **Glacier Mist `THEN` Sub-Bar** (`0 dp` top / `20 dp` bottom radius, flush against upper card): `THEN ↖` in Alpenglow Magenta + next trail/lift name + right-aligned leg ETA (`4 min`).
-  - **Right-Edge Control Rail (`end = 12 dp` below banner):** Stacked `60 × 58 dp` controls (`15 dp` radius, `12 dp` gap): **3-Mode Orientation Cycle** (`CRS` → `N-UP` → `BASE`), **3-Mode Lighting & View Rail** (`DAY` → `AERIAL` → `NIGHT`, hidden in `showWhenLocked`), and optional **Re-Center** (`CENTER`) when panned away.
+  - **Right-Edge Control Rail (`end = 12 dp` below banner):** Stacked `60 × 58 dp` controls (`16 dp` `MaterialTheme.shapes.medium` radius, `12 dp` gap): **3-Mode Orientation Cycle** (`CRS` → `N-UP` → `BASE`), **3-Mode Lighting & View Rail** (`DAY` → `AERIAL` → `NIGHT`, hidden in `showWhenLocked`), and optional **Re-Center** (`CENTER`) when panned away.
   - **Bottom 4 Oversized Corner Glove Anchors (`navigationBarsPadding() + 12 dp`, `12 dp` side margins):**
     - **Bottom-Left Column** (Audio controls, safe single-tap): **`REPEAT`** (re-speaks live distance/unload prompt) stacked `12 dp` above **`MUTE`** (silent + haptic screen toggle; Alpenglow tint & strikethrough speaker when muted).
     - **Bottom-Right Column** (Route/session controls): **`DETOUR`** (`AltRoute` icon, Alpenglow Container + `2 dp` border; single-tap personal avoid & reroute) stacked `12 dp` above **`HOLD TO END`** (Slate Ink pad with `5 dp` full-width bottom hold track requiring a `700 ms` continuous press to prevent accidental pocket/mitten termination; short tap shows transient hint `"Hold 0.7s to end"`).
@@ -362,12 +384,12 @@ All three navigation states share one unified `NavigationScreen` layout shell wi
 #### 6. `Settings`, Watch Turn Alerts & Resort Pack Manager (Distilled 5-Section Utility UI)
 - Follow **Android System Light/Dark Theme** (`#F4F6F9` / `#10141A` ground) independently of the map theme.
 - **Sticky Top Bar:** Title **`Settings`** (`MainActivity` gear `contentDescription = "Settings"`), transitioning smoothly from `background` at `scrollState.value == 0` to `surface` + `1 dp` bottom `outline` hairline when `scrollState.value > 0`.
-- **Spacing, Cards & 4 Strict Type Roles:** `16 dp` horizontal screen margin, `16 dp / 12 dp` uniform card padding, `20 dp` inter-section gaps, `8 dp` heading-to-card gaps, `RoundedCornerShape(16.dp)` flat `surface` cards (`1 dp` `outline` border, `0 dp` shadow, zero card-in-card nesting): `headlineMedium` title, `13 sp` Bold section heading, `15 sp` Bold row title, `13 sp` subtitle (`maxLines = 2`), `12 sp` footer/mono.
-- **Shared `MalamuteSegmentedControl<T>` (used across `SettingsAndWatchScreen` & `RiderProfileSheet`):** `RoundedCornerShape(12.dp)` track (`3 dp` padding, `surfaceVariant`, `1 dp` `outline.copy(alpha = 0.55f)`), selected thumb `RoundedCornerShape(9.dp)` (`PorcelainSurface` + `SlateOutline` + `SlateInk` Bold in Light; `#232C3A` `PillBgNight` + `NightOutline` + `NightInk` Bold in Dark), minimum `48 dp` touch target (`44 dp` visual thumb inside `48 dp` touch wrapper for compact watch sample switcher; `48 dp` full height for primary toggles), `Role.RadioButton`, `TextAlign.Center`, `maxLines = 2`, `tnum`, `12 sp+` minimum label size.
+- **Spacing, Cards & 4 Strict Type Roles:** `16 dp` horizontal screen margin, `16 dp × 14 dp` uniform `SettingsCard` padding, `20 dp` inter-section gaps, `8 dp` heading-to-card gaps, `20 dp` (`MaterialTheme.shapes.large`) flat `surface` cards (`1 dp` `outline` border, `0 dp` shadow, zero card-in-card nesting): `headlineMedium` title, `13 sp` Bold section heading, `15 sp` Bold row title, `13 sp` subtitle (`maxLines = 2`), `12 sp` footer/mono.
+- **Shared `MalamuteSegmentedControl<T>` & `MaxDifficultySegmentedBar`:** Standard `MalamuteSegmentedControl` uses `52 dp` minHeight (`16 dp` outer `MaterialTheme.shapes.medium` track, `4 dp` horizontal + vertical insets, `1 dp` full-opacity `SlateOutline`/`NightOutline` border, `44 dp` thumb with `12 dp` radius); Compact (`compact = true`) uses `48 dp` minHeight (`12 dp` outer track, `4 dp` insets, `40 dp` thumb with `8 dp` `MaterialTheme.shapes.small` radius). Selected thumb uses `PorcelainSurface` + `SlateOutline` + `SlateInk` Bold in Light (`#232C3A` `PillBgNight` + `NightOutline` + `NightInk` Bold in Dark), `Role.RadioButton`, `tnum`, and `isDark` override for map-themed sheets. `MaxDifficultySegmentedBar` locks `52 dp` height with `16 dp` outer / `12 dp` thumb & backplate (`1.5 dp` `SegmentedThumbBorderDay`/`Night` + `1.5 dp` Day shadow / `0 dp` Night) across Route Preview and Settings.
 - **5-Section + Unboxed Footer IA:**
   1. **`Notifications & Watch`:** Full-row `.toggleable` **`Watch Turn Alerts`** switch (`"Smartwatch-friendly alerts for turns, lift unloads & reroutes"`). When ON (`AnimatedVisibility`), displays a **`112 dp` outer / `96 dp` inner** circular watch bezel preview (`fontScale.coerceAtMost(1.15f)` inside the watch face, `semantics { contentDescription = ... }`) beside a compact `Turn | Unload | Avoid` `MalamuteSegmentedControl` (stacks centered when `fontScale >= 1.2f`, zero dev character-count or channel telemetry), followed by a divider and the **`Show Difficulty Symbols`** switch (`"Might not work on all watches"`, toggling between Clean Text and difficulty emoji badges). Followed by two flat divider-separated rows: **`Notification & DND Settings`** (`48 dp`) + collapsible **`Watch setup tips`** (`"Enable app notifications during activities in your watch or companion app (not calls & texts only), and allow Malamute to bypass Do Not Disturb."`).
   2. **`On-Mountain Controls`:** **`Lock-Screen Navigation`** (`"Show turn banner while locked (map pan disabled)"`) and **`Bluetooth Media Button`** (`"Use headset button to repeat or mute cues (off keeps music)"`).
-  3. **`Rider & Units`:** Flat divider-separated **`Rider Profile`** row (no nested card) + `MalamuteSegmentedControl` for **`Metric (m, km)` | `Imperial (ft, mi)`**.
+  3. **`Rider & Routing`:** Inline `SettingsCard` (accessed via `[⚙]` Settings; top bar includes `Done` + `Back`) hosting **`Rider Preset`** (`[Skier | Snowboarder]` + helper caption + **`Reset`** when customised), **`Max Difficulty`** (`MaxDifficultySegmentedBar`), 4 full `SettingsSwitchRow`s (**`Avoid Flats / Catwalks`**, **`Avoid T-Bars & Surface Lifts`**, **`Avoid Mapped Moguls`**, **`Avoid Glades`**), **`Default Lift Wait`** (`Quiet 2m | Normal 5m | Busy 12m`), and **`Units`** (`Metric (m, km)` | `Imperial (ft, mi)`).
   4. **`Maps & Resort Packs`** *(promoted above Preview & Desk Testing so Sections 1–3 sit cleanly above the fold)*: Embedded `PackManagerSection` (`embeddedInCard = true`, `maxVisiblePacks = 3`) rendering unified 3-slot `PackRowShell` rows separated by `36 dp` inset dividers (or `50 dp` inside `PackManagerSheet`'s `16 dp`-radius grouped `background` containers with conditional `"Installed"` / `"Available to download"` eyebrows): leading `24 dp` rail (`RadioButtonChecked` `primary` / `RadioButtonUnchecked` `onSurfaceVariant` `0.65f` / `Outlined.CloudDownload` `onSurfaceVariant` `0.70f`), `15 sp` Bold `onSurface` resort name + single middot-joined tabular `13 sp` metadata line (`Active · 170 runs · 24 lifts · NA · 4.4 MB` with `onPrimaryContainer` SemiBold `Active`, omitting trailing badges on up-to-date rows), and trailing `Update` (`primaryContainer` + `1 dp` `primary` `0.35f` border + `onPrimaryContainer`) or `Download` (`PillBgNight`/`PillBgDay` + `outline` + `onSurface`) action pill inside a `48 dp` envelope (stacking onto an indented sub-row at `fontScale >= 1.2f`); `"Show all N packs"` / `"Show fewer"` toggle (`onPrimaryContainer`, `#FFA3C2` in dark mode) when `> 3`; `OutlinedButton("Import file")` + `FilledTonalButton("Sync catalog")` (solid `primary` CTA with `onPrimary` only when empty) + divider + **`Out-of-Resort World Map`** switch (`"Stream roads, lakes, towns & relief outside resort packs"`) + divider + **`Show Trail Color on Route`** switch (`"Show difficulty colors along your route; turn off for a solid route line"`, default `true` = `R3` / `false` = `R0`) + divider + **`Dim Off-Route Trails`** switch (`"Soften unrelated runs and lifts while previewing or navigating"`, default `true` = `Q3` / `false` = `Q1`). (`PackManagerSheet` modal removes the redundant `"Resort Packs"` subheading and moves `Custom pack feed URL` to a quiet footer link.)
   5. **`Preview & Desk Testing`:** **`Route Preview & Simulation`** (`Step Preview` | `High-Fidelity Sim`, conditional `Default Speed` `1x | 3x | 5x` via `AnimatedVisibility`) + divider + collapsible **`Desk Testing & Custom Feed`** containing **`Replay .gpx Track`** (always reachable regardless of preview mode) and **`Custom Pack Feed URL`** (`manifest.json` editor).
   - **Unboxed Footer:** Quiet unboxed **`Map & Imagery Attribution`** directly on the utility background (`12 sp`, `onSurfaceVariant`) crediting OpenFreeMap / OpenMapTiles / OSM / Terrain Tiles by Mapzen and Esri World Imagery.
@@ -388,18 +410,20 @@ Dolomiti Alpenglow uses a **climate-split elevation model** engineered specifica
 
 ## Shapes
 
-Malamute adopts native Jetpack Compose Material 3 rounded silhouettes (`RoundedCornerShape`) tuned to match gloved tactile confidence:
-- **Bottom Sheets & Top Search Pill:** `28 dp` (`RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)` for sheets; full pill for Explore search).
-- **Turn Banner, Quiet Card, `SelectedFeatureCard` & Primary CTAs:** `20 dp` (`Turn Banner` splits cleanly into `20 dp` top corners on the Porcelain upper card and `20 dp` bottom corners on the flush Glacier Mist `THEN` sub-bar, or docks flush onto the `48 dp` Step Control Dock / Sim Transport Footer).
-- **Corner Glove Pads:** `18 dp` generous squircle corners — distinct from circular FABs and unmistakable to thumb/mitten muscle memory.
-- **Route Trade-Off Cards, `AvoidUndoSnackbar` & Pack Rows:** `16 dp`.
-- **Right-Rail Map FABs & Maneuver Arrow Well:** `14–15 dp`.
-- **Base `1A` Quiet Capsule, Status Pills, Queue Presets & Lock Badge:** `999 dp` full capsule (`CircleShape`).
+Malamute aligns `MalamuteShapes` to the **Material 3 Expressive** shape scale (`extraSmall = 4 dp`, `small = 8 dp`, `medium = 16 dp`, `large = 20 dp`, `extraLarge = 28 dp`) plus dedicated glove ergonomics:
+- **Bottom Sheets (`extraLarge`):** `28 dp` (`RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)`).
+- **Turn Banner, Quiet Card, `SelectedFeatureCard`, `SettingsCard` & `RoutingRulesTray` (`large`):** `20 dp` (`Turn Banner` splits cleanly into `20 dp` top corners on the Porcelain upper card and `20 dp` bottom corners on the flush Glacier Mist `THEN` sub-bar, or docks flush onto the `48 dp` Step Control Dock / Sim Transport Footer).
+- **Corner Glove Pads (Domain Diff):** `18 dp` generous squircle corners — distinct from circular FABs and unmistakable to thumb/mitten muscle memory.
+- **Route Trade-Off Cards, Standard Segmented Tracks, `MaxDifficultySegmentedBar`, Right-Rail Map Tiles, `M1` Banner, `Route steps`/`Preview` Pills, `AvoidUndoSnackbar` & Pack Rows (`medium`):** `16 dp` (concentric `12 dp` inner thumbs/backplates via `4 dp` insets; `[Tune]` morphs `16 dp` idle → `26 dp` `CircleShape` expanded / `12 dp` pressed).
+- **Maneuver Arrow Well:** `14 dp`.
+- **Compact Segmented Thumbs & Toggle Chips (`small`):** `8 dp` compact thumb (`12 dp` outer track via `4 dp` inset); `RoutingRuleToggleChip` morphs `12 dp` unchecked → `24 dp` (`CircleShape`) checked.
+- **Search Pill, Top Destination Pill, `Start Navigation` CTA (morphing to `16 dp` on press), `SelectedFeatureCard` Action Buttons, `Base 1A` Quiet Capsule, Status Pills & Lock Badge:** `999 dp` full capsule (`CircleShape`).
 
 ### Dual-Continent Trail Difficulty Silhouettes (Vector SVG / Compose `ImageVector`)
-Every badge renders at `20–24 dp` in headers, `16–18 dp` in route cards, and `14 dp` in map labels, always carrying a `2 dp` white keyline stroke:
-- **North America:** Green Circle (`#15844A`), Blue Square (`3 dp` corner radius, `#0E63E5`), Black Diamond (`45°` rotated square, `#18202A`), Double-Black Diamond (paired overlapping/side-by-side diamonds, `#18202A`), Terrain Park Orange Oval (`#E86A17`).
-- **Europe:** Circular numbered piste discs (`#15844A` Green, `#0E63E5` Blue, `#D92626` Red, `#18202A` Black) with centered bold white tabular piste number (`4`, `7`, `14`, `27`).
+Every badge renders at `20–24 dp` in headers, `16–18 dp` in route cards, and `14 dp` in map labels, always carrying a `2 dp` keyline halo (`#FFFFFF` Day/Aerial, `#0B1017` Night map `runs-badges` matching `#31C274`, `#4E9AFF`, `#F25A5A`, `#C4CEDB`):
+- **North America:** Green Circle (`#15844A` / `#31C274`), Blue Square (`3 dp` corner radius, `#0E63E5` / `#4E9AFF`), Black Diamond (`45°` rotated square, `#18202A` / `#C4CEDB`), Double-Black Diamond (paired overlapping/side-by-side diamonds, `#18202A` / `#C4CEDB`), Terrain Park Orange Oval (`#E86A17`).
+- **Europe:** Circular numbered piste discs (`#15844A`/`#31C274` Green, `#0E63E5`/`#4E9AFF` Blue, `#D92626`/`#F25A5A` Red, `#18202A`/`#C4CEDB` Black) with centered bold white tabular piste number (`4`, `7`, `14`, `27`), and Terrain Park Orange Oval (`#E86A17`, matching `diff-eu-park`).
+- **Lifts & Map POI Parity:** `DifficultyBadge(RawDifficulty.LIFT)` renders the Material Symbols `gondola_lift` (`ms_gondola_lift`) silhouette inside its keylined badge (`RouteTimelineStepList` pairs `SkiManeuverArrow(BOARD_LIFT)` in the `28 dp` spine chip with inline `DifficultyBadge(LIFT)`), while `SkiMapView`'s `lodge-marker` and `peak-triangle` sprites use the Material Symbols `home` and `change_history` Filled paths matching UI `Icons.Outlined.Home` and `Icons.Outlined.ChangeHistory`.
 
 ---
 
@@ -426,15 +450,16 @@ Tactile edge-anchored buttons engineered for thick ski mittens without false tri
 
 ### Explore `Base 1A` Quiet Corner Capsule, `SelectedFeatureCard` & `Start Navigation` CTA
 - **`Base 1A` Quiet Corner Capsule (`Alignment.BottomEnd`):** `50 dp` (`48 dp+` min height) capsule in `0.96f` Porcelain + `1 dp` hairline (`#1A222D` + `1 dp` `#2D3948` Night) displaying `Base · <shortLotName>` + ETA pill (`14m`). Occupies the strict exclusive Explore bottom slot when idle.
-- **`SelectedFeatureCard` (`CardA`):** `RoundedCornerShape(20.dp)` 2-row card replacing the `Base 1A` capsule when a feature is pinned (predictive Back dismissible). Shows trail/lift difficulty badge, name, optional status badge (`AVOIDED` / `ON HOLD` / `CLOSED`), neutral outlined **`Avoid`** / **`Stop avoiding`** (`Allow` at `1.3×` font scale, or disabled **`Closed by resort`** if live closed) + solid Alpenglow **`Route here`** (**`Route anyway`**).
-- **`Start Navigation · <N> min` Primary Action Button:** `RoundedCornerShape(20.dp)`, `60 dp` height, full width minus `12 dp` horizontal margins. Alpenglow Primary (`#B81D52` Daylight / `#E5457B` Night) fill, pure white `16 sp` ExtraBold label, leading `20 dp` vector icon. Pressed darkens 8% with `0.98f` scale (`100 ms`); disabled drops to `38%` container alpha with `50%` text alpha when no resort pack is loaded.
+- **`SelectedFeatureCard` (`CardA`):** `20 dp` (`MaterialTheme.shapes.large`) 2-row card replacing the `Base 1A` capsule when a feature is pinned (predictive Back dismissible). Shows trail/bowl `DifficultyBadge`, `ms_gondola_lift` for lifts, or `poiIconFor` icon for POIs, name + optional subtitle (formatted category + elevation for POIs, `"<Tier> · Bowl / Area"` for `Bowl`), optional status badge (`AVOIDED` / `ON HOLD` / `CLOSED`; hidden for POIs/pins), and bottom `CircleShape` (`48 dp` minHeight) action row: neutral outlined **`Avoid`** / **`Stop avoiding`** (`Allow` at `1.3×` font scale, or disabled **`Closed by resort`** if live closed) + solid Alpenglow **`Route here`** (**`Route anyway`**) for runs/lifts/bowls, or full-width **`Route here`** CTA for POIs and pins.
+- **`Start Navigation · <N> min` Primary Action Button:** `CircleShape` morphing to `16 dp` (`MaterialTheme.shapes.medium`) on press, `60 dp` minHeight, full width minus `16 dp` sheet margins. Alpenglow Primary (`#B81D52` Daylight / `#E5457B` Night) fill with `MaterialTheme.colorScheme.onPrimary` (`#FFFFFF` Day / `#10151C` Night for `4.77:1` AA Night contrast), `16 sp` ExtraBold label, leading `20 dp` vector icon; disabled drops to `38%` container alpha with `55%` `onPrimary` alpha when no route is available.
 
-### Route Trade-Off Cards, Queue Wait Presets & Timeline Controls
-Compact 3-column comparison system designed to fit above the fold without horizontal scrolling.
-- **`M1` Active Avoids Banner (Conditional):** When `avoidedEntityIds` is non-empty, renders a `36 dp` `Avoiding N run(s)/lift(s) · Manage` banner above Queue Wait (zero extra UI when empty).
-- **Queue Wait Segmented Pills:** `Quiet 2m` | `Normal 5m` | `Busy 12m` in capsule pills (`36 dp` visual / `48 dp` touch envelope). Unselected `#ECF1F6` (`#232C3A` Night); selected solid `#111821` with white text (`#E5457B` Night).
-- **Trade-Off Cards:** `RoundedCornerShape(16.dp)`, `10 dp` padding, equal 3-column grid (`8 dp` gap). Unselected: `#F5F8FA` with `1.5 dp` `#DCE3EB` border. Selected: `#FFF2F7` with `2 dp` `#B81D52` border (`#361524` + `#E5457B` Night). Each card carries a `4 dp` bottom leg-sequence ribbon visualizing lift vs. difficulty legs proportionally.
-- **Timeline `Preview` / `● Sim` & `Avoid` Pills:** `Route steps` header exposes a trailing `48 dp` quiet tonal `Preview` / `● Sim` pill; tapping any expanded step launches Preview/Sim at that step. Timeline rows expose a neutral outlined `Avoid` tonal pill (`34 dp` visual in `48 dp` touch target, `AltRoute` icon + `Avoid`).
+### Route Trade-Off Cards, Proto C Routing Controls & Timeline
+Compact 1-to-3-column comparison system designed to fit above the fold without horizontal scrolling.
+- **`M1` Active Avoids Banner (Conditional):** When `avoidedEntityIds` is non-empty, renders a `48 dp` minHeight (`16 dp` shape) `Avoiding N run(s)/lift(s) · Manage` banner above `MAX + [Tune]` with `"Manage"` tinted in `alpenglowOnContainer` (`#9E1444` / `#FFA3C2`; zero extra UI when empty).
+- **`MAX + [Tune]` Bar & Inline `Routing Tray`:** `Row(IntrinsicSize.Max)` pairing `52 dp` `MaxDifficultySegmentedBar` (`weight(1f)`, `16 dp` outer / `12 dp` thumb & backplate, `1.5 dp` `SegmentedThumbBorderDay`/`Night` + `1.5 dp` Day shadow / `0 dp` Night, `>= 52×52 dp` cells at `360 dp`) + `8 dp` + `52×52 dp` `[Tune]` morphing toggle button (`16 dp` idle → `26 dp` `CircleShape` expanded / `12 dp` pressed; `8 dp` active dot at `top = 6 dp, end = 6 dp` hidden when expanded) expanding a `20 dp` (`8 dp` padded) `Routing Tray` (`[Skier | Snowboarder]` compact control, `2×2` `Avoid Flats`/`T-Bars`/`Moguls`/`Glades` morphing `12 → 24 dp` chips, helper caption, and `Reset`).
+- **Demoted `Assumed lift wait` Footnote:** Quiet `48 dp`-touch footnote (`"Assumed lift wait: Normal (5m) ▾"`) beneath the Route Trade-Off Cards shown only when `routes.any { it.liftCount > 0 }` and `!hasLiveLiftWaitData`; expands a compact `MalamuteSegmentedControl` (`Quiet 2m | Normal 5m | Busy 12m`, `48 dp` minHeight, `12 dp` outer / `8 dp` thumb).
+- **Unified `RouteTradeOffCard(..., columnCount = routes.size)`:** `16 dp` (`MaterialTheme.shapes.medium`), `vertical = 10 dp`, `horizontal = 12 / 10 / 9 dp` (`1 / 2 / 3` columns), `8 dp` gap. Unselected: `#F5F8FA` Day / `#131A23` Night with uniform **`1 dp`** `SlateOutline`/`NightOutline` border. Selected: `#FFF1F6` Day / `#381523` Night with `2 dp` `#B81D52` / `#E5457B` border. Non-clickable status `Surface` (single middot metadata line) when `columnCount == 1`; `.selectableGroup()` + `Role.RadioButton` (two-line metadata) when `columnCount >= 2`. Each card carries an `H1` `5 dp` bottom leg-sequence ribbon (`1.25 dp` hollow lift capsule, difficulty-filled runs with dashed `DOUBLE_BLACK` ticks, and `2 dp` centered walk bar).
+- **Timeline `Preview` / `● Sim` & `Avoid` Pills:** `Route steps` header row (`IntrinsicSize.Max`, `fillMaxHeight()`, `48 dp` minHeight, `16 dp` shape, matching `1 dp` `SlateOutline`/`NightOutline` border on both pills) exposes a trailing quiet tonal `Preview` / `● Sim` pill; `RouteTimelineStepList` drawer uses `16 dp` corners. Tapping any expanded step launches Preview/Sim at that step; timeline rows expose a neutral outlined `Avoid` tonal pill (`34 dp` visual in `48 dp` touch target, `AltRoute` icon + `Avoid`).
 
 ### 1-Tap `AvoidUndoSnackbar`
 Glove-friendly safety net replacing slow confirmation dialogs (shared in Explore's exclusive bottom slot and above corner glove pads in Navigation).

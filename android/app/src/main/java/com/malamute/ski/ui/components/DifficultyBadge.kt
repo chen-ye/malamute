@@ -3,6 +3,7 @@ package com.malamute.ski.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -22,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.malamute.ski.R
 import com.malamute.ski.graph.DifficultyTier
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.pack.GradingSystem
@@ -105,7 +108,10 @@ fun DifficultyBadge(
             val inset = haloPx / 2f
 
             when {
-                gradingSystem == GradingSystem.EU && difficulty != RawDifficulty.LIFT && difficulty != RawDifficulty.WALK -> {
+                gradingSystem == GradingSystem.EU &&
+                    difficulty != RawDifficulty.LIFT &&
+                    difficulty != RawDifficulty.WALK &&
+                    difficulty != RawDifficulty.SNOW_PARK -> {
                     val radius = (minOf(this.size.width, this.size.height) - haloPx) / 2f
                     val center = Offset(this.size.width / 2f, this.size.height / 2f)
                     drawCircle(color = fillColor, radius = radius, center = center)
@@ -255,24 +261,23 @@ fun DifficultyBadge(
                         cornerRadius = corner,
                         style = Stroke(width = haloPx)
                     )
-                    // Minimal diagonal lift cable glyph inside badge
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(this.size.width * 0.28f, this.size.height * 0.72f),
-                        end = Offset(this.size.width * 0.72f, this.size.height * 0.28f),
-                        strokeWidth = 1.8.dp.toPx()
-                    )
                 }
             }
         }
 
-        if (gradingSystem == GradingSystem.EU &&
-            difficulty != RawDifficulty.LIFT &&
-            difficulty != RawDifficulty.WALK
+        if (difficulty == RawDifficulty.LIFT) {
+            Icon(
+                painter = painterResource(R.drawable.ms_gondola_lift),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(size * 0.68f)
+            )
+        } else if (gradingSystem == GradingSystem.EU &&
+            difficulty != RawDifficulty.WALK &&
+            difficulty != RawDifficulty.SNOW_PARK
         ) {
             val discText = when {
                 pisteRef.isNotBlank() -> pisteRef.trim().take(3)
-                difficulty == RawDifficulty.SNOW_PARK -> "P"
                 difficulty == RawDifficulty.DOUBLE_BLACK -> "2×"
                 else -> "·"
             }

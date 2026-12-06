@@ -22,14 +22,50 @@ enum class QueueWaitPreset(val waitSeconds: Int, val shortLabel: String) {
     BUSY(720, "Busy 12m")
 }
 
-data class RiderProfile(
+data class RiderProfile @JvmOverloads constructor(
     val riderType: RiderType = RiderType.SKIER,
     val maxDifficulty: DifficultyTier = DifficultyTier.BLACK,
     val avoidCatwalks: Boolean = false,
     val avoidSurfaceLifts: Boolean = false,
     val queueWaitPreset: QueueWaitPreset = QueueWaitPreset.NORMAL,
-    val unitSystem: UnitSystem = UnitSystem.METRIC
-)
+    val unitSystem: UnitSystem = UnitSystem.METRIC,
+    val avoidMoguls: Boolean = false,
+    val avoidGlades: Boolean = false
+) {
+    fun applyPreset(type: RiderType): RiderProfile = when (type) {
+        RiderType.SKIER -> copy(
+            riderType = RiderType.SKIER,
+            avoidCatwalks = false,
+            avoidSurfaceLifts = false
+        )
+        RiderType.SNOWBOARDER -> copy(
+            riderType = RiderType.SNOWBOARDER,
+            avoidCatwalks = true,
+            avoidSurfaceLifts = true
+        )
+    }
+
+    fun matchesPreset(type: RiderType): Boolean = when (type) {
+        RiderType.SKIER -> riderType == RiderType.SKIER && !avoidCatwalks && !avoidSurfaceLifts
+        RiderType.SNOWBOARDER -> riderType == RiderType.SNOWBOARDER && avoidCatwalks && avoidSurfaceLifts
+    }
+
+    val hasActiveRoutingRules: Boolean
+        get() = avoidCatwalks ||
+            avoidSurfaceLifts ||
+            avoidMoguls ||
+            avoidGlades ||
+            riderType == RiderType.SNOWBOARDER
+
+    val activeRuleCount: Int
+        get() = listOf(avoidCatwalks, avoidSurfaceLifts, avoidMoguls, avoidGlades).count { it }
+
+    val isCustomisedFromPreset: Boolean
+        get() = !matchesPreset(riderType) || avoidMoguls || avoidGlades
+
+    fun resetToPreset(): RiderProfile =
+        applyPreset(riderType).copy(avoidMoguls = false, avoidGlades = false)
+}
 
 enum class RouteTradeOff(val title: String, val snowboardTitle: String = title) {
     FASTEST("Fastest"),

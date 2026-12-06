@@ -237,8 +237,7 @@ class Wave15PackAndCameraTest {
                             downloadQueueState = PackDownloadQueueState(),
                             importError = null,
                             onSettingsChange = {},
-                            onUnitSystemChange = {},
-                            onOpenRiderProfile = {},
+                            onRiderProfileChange = {},
                             onSelectPack = {},
                             onRemovePack = {},
                             onDownloadRemotePack = {},
@@ -252,7 +251,7 @@ class Wave15PackAndCameraTest {
                 }
                 inst.waitForIdleSync()
                 val dm = targetCtx.resources.displayMetrics
-                repeat(10) {
+                repeat(20) {
                     val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
                     if ("Maps & Resort Packs" in texts &&
                         "Mammoth Mountain" in texts &&
@@ -260,7 +259,7 @@ class Wave15PackAndCameraTest {
                     ) {
                         return@repeat
                     }
-                    swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f, dm.heightPixels * 0.44f)
+                    swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f, dm.heightPixels * 0.50f)
                 }
                 waitForAccessibilityBounds("Maps & Resort Packs")
                 waitForAccessibilityContentDescription("Remove Mammoth Mountain")
@@ -350,6 +349,7 @@ class Wave15PackAndCameraTest {
         val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val executor = Executors.newCachedThreadPool()
         val releaseFirstTransfer = CountDownLatch(1)
+        val releaseSecondTransfer = CountDownLatch(1)
         val firstDownloadStarted = CountDownLatch(1)
         val running = AtomicBoolean(true)
 
@@ -365,22 +365,24 @@ class Wave15PackAndCameraTest {
                             if (line.isEmpty()) break
                         }
                         val path = reqLine.split(" ").getOrNull(1).orEmpty()
-                        val (ctype, body, throttleFirst) = when (path) {
-                            "/manifest.json" -> Triple("application/json", catalogJson, false)
-                            "/mammoth.skipack" -> Triple("application/zip", mammothBytes, true)
-                            "/whistler.skipack" -> Triple("application/zip", whistlerBytes, false)
-                            else -> Triple("text/plain", ByteArray(0), false)
+                        val (ctype, body, throttleGate) = when (path) {
+                            "/manifest.json" -> Triple("application/json", catalogJson, null)
+                            "/mammoth.skipack" -> Triple("application/zip", mammothBytes, releaseFirstTransfer)
+                            "/whistler.skipack" -> Triple("application/zip", whistlerBytes, releaseSecondTransfer)
+                            else -> Triple("text/plain", ByteArray(0), null)
                         }
                         val out = client.getOutputStream()
                         val status = if (body.isNotEmpty()) "200 OK" else "404 Not Found"
                         val headers = "HTTP/1.1 $status\r\nContent-Type: $ctype\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                         out.write(headers.toByteArray(Charsets.US_ASCII))
-                        if (throttleFirst && body.size > 4096) {
+                        if (throttleGate != null && body.size > 4096) {
                             val half = body.size / 2
                             out.write(body, 0, half)
                             out.flush()
-                            firstDownloadStarted.countDown()
-                            releaseFirstTransfer.await(8, TimeUnit.SECONDS)
+                            if (throttleGate === releaseFirstTransfer) {
+                                firstDownloadStarted.countDown()
+                            }
+                            throttleGate.await(8, TimeUnit.SECONDS)
                             out.write(body, half, body.size - half)
                         } else if (body.isNotEmpty()) {
                             out.write(body)
@@ -433,6 +435,7 @@ class Wave15PackAndCameraTest {
                 // docked bar shows "<Name> ready" + "Open", and Whistler runs next!
                 releaseFirstTransfer.countDown()
                 waitForAccessibilityBounds("${mammothMeta.name} ready", timeoutMs = 15_000L)
+                releaseSecondTransfer.countDown()
                 waitForAccessibilityBounds("${whistlerMeta.name} ready", timeoutMs = 15_000L)
                 waitForAccessibilityBounds("Offline Resort Packs") // Sheet never dismissed!
                 waitForAccessibilityBounds("Open")
@@ -448,6 +451,7 @@ class Wave15PackAndCameraTest {
         } finally {
             running.set(false)
             releaseFirstTransfer.countDown()
+            releaseSecondTransfer.countDown()
             runCatching { serverSocket.close() }
             executor.shutdownNow()
             prefs.save(originalSettings)
@@ -759,13 +763,13 @@ class Wave15PackAndCameraTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val down = SystemClock.uptimeMillis()
         inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, startY, 0))
-        val steps = 4
+        val steps = 8
         for (i in 1..steps) {
             val frac = i.toFloat() / steps.toFloat()
             val y = startY + (endY - startY) * frac
-            inst.sendPointerSync(MotionEvent.obtain(down, down + i * 35L, MotionEvent.ACTION_MOVE, x, y, 0))
+            inst.sendPointerSync(MotionEvent.obtain(down, down + i * 30L, MotionEvent.ACTION_MOVE, x, y, 0))
         }
-        inst.sendPointerSync(MotionEvent.obtain(down, down + (steps + 1) * 35L, MotionEvent.ACTION_UP, x, endY, 0))
+        inst.sendPointerSync(MotionEvent.obtain(down, down + (steps + 1) * 30L, MotionEvent.ACTION_UP, x, endY, 0))
         inst.waitForIdleSync()
         Thread.sleep(200L)
     }

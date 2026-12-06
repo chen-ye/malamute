@@ -110,13 +110,18 @@ class MalamutePreferencesStore(context: Context) {
             ?.let { name -> UnitSystem.entries.firstOrNull { it.name == name } }
             ?: UnitSystem.METRIC
 
+        val avoidCatwalks = prefs.getBoolean(KEY_AVOID_CATWALKS, false)
+        val avoidSurfaceLifts = prefs.getBoolean(KEY_AVOID_SURFACE_LIFTS, false)
+
         return RiderProfile(
             riderType = riderType,
             maxDifficulty = maxDiff,
-            avoidCatwalks = prefs.getBoolean(KEY_AVOID_CATWALKS, false),
-            avoidSurfaceLifts = prefs.getBoolean(KEY_AVOID_SURFACE_LIFTS, false),
+            avoidCatwalks = avoidCatwalks,
+            avoidSurfaceLifts = avoidSurfaceLifts,
             queueWaitPreset = queuePreset,
-            unitSystem = unitSystem
+            unitSystem = unitSystem,
+            avoidMoguls = prefs.getBoolean(KEY_AVOID_MOGULS, false),
+            avoidGlades = prefs.getBoolean(KEY_AVOID_GLADES, false)
         )
     }
 
@@ -128,6 +133,8 @@ class MalamutePreferencesStore(context: Context) {
             .putBoolean(KEY_AVOID_SURFACE_LIFTS, profile.avoidSurfaceLifts)
             .putString(KEY_QUEUE_WAIT, profile.queueWaitPreset.name)
             .putString(KEY_UNIT_SYSTEM, profile.unitSystem.name)
+            .putBoolean(KEY_AVOID_MOGULS, profile.avoidMoguls)
+            .putBoolean(KEY_AVOID_GLADES, profile.avoidGlades)
             .apply()
     }
 
@@ -151,5 +158,7 @@ class MalamutePreferencesStore(context: Context) {
         private const val KEY_AVOID_SURFACE_LIFTS = "avoid_surface_lifts"
         private const val KEY_QUEUE_WAIT = "queue_wait"
         private const val KEY_UNIT_SYSTEM = "unit_system"
+        private const val KEY_AVOID_MOGULS = "avoid_moguls"
+        private const val KEY_AVOID_GLADES = "avoid_glades"
     }
 }

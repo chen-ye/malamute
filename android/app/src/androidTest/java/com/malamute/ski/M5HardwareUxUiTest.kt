@@ -337,7 +337,6 @@ class M5HardwareUxUiTest {
                                         isNight = false,
                                         onSelectRoute = {},
                                         onQueueWaitChange = {},
-                                        onRiderProfileClick = {},
                                         onAvoidEntity = { _, _ -> },
                                         onStartNavigation = {},
                                         routePreviewMode = previewModeState,
@@ -767,7 +766,6 @@ class M5HardwareUxUiTest {
                             isNight = false,
                             onSelectRoute = {},
                             onQueueWaitChange = {},
-                            onRiderProfileClick = {},
                             onAvoidEntity = { id, name -> avoidedCalls += id to name },
                             onStartNavigation = {},
                             onLaunchPreviewOrSim = { _, stepIdx -> launchedSteps += stepIdx },
@@ -782,8 +780,16 @@ class M5HardwareUxUiTest {
             inst.waitForIdleSync()
             Thread.sleep(250L)
 
-            // 1. Compact single-route card renders single-line metrics + trade-off label (no multi-card siblings)
-            waitForAccessibilityBounds("Fastest")
+            // 1. Unified RouteTradeOffCard (columnCount = 1) renders single middot metrics + trade-off label (no multi-card siblings) and is non-clickable
+            val fastestNode = waitForAccessibilityNode("Fastest")
+            var fastestClickable: AccessibilityNodeInfo? = fastestNode
+            while (fastestClickable != null && !fastestClickable.isClickable) {
+                fastestClickable = fastestClickable.parent
+            }
+            assertTrue(
+                "Single-route unified RouteTradeOffCard must be non-clickable status Surface",
+                fastestClickable == null
+            )
             waitForAccessibilityBounds("1 lift · 1.2 km · -250 m vert")
             val initialTexts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
             assertFalse("Single route should not render Easier card", "Easier" in initialTexts)
@@ -793,7 +799,38 @@ class M5HardwareUxUiTest {
                 initialTexts.any { it.startsWith("Close ") }
             )
 
-            // 2. Tap "Route steps ·" toggle to expand RouteTimelineStepList
+            // 2. Tap "Route steps ·" toggle to expand RouteTimelineStepList & verify M3 Expressive matched pill heights + 60dp CTA
+            val stepsToggleNode = waitForAccessibilityNode("Route steps ·", prefixMatch = true)
+            var stepsClickable: AccessibilityNodeInfo? = stepsToggleNode
+            while (stepsClickable != null && !stepsClickable.isClickable) {
+                stepsClickable = stepsClickable.parent
+            }
+            val stepsPillRect = Rect().also { (stepsClickable ?: stepsToggleNode).getBoundsInScreen(it) }
+            val previewNodeForHeight = waitForAccessibilityNode("Preview")
+            var previewClickableForHeight: AccessibilityNodeInfo? = previewNodeForHeight
+            while (previewClickableForHeight != null && !previewClickableForHeight.isClickable) {
+                previewClickableForHeight = previewClickableForHeight.parent
+            }
+            val previewPillRect = Rect().also { (previewClickableForHeight ?: previewNodeForHeight).getBoundsInScreen(it) }
+            val densityPx = inst.targetContext.resources.displayMetrics.density
+            assertTrue(
+                "Route steps pill (${stepsPillRect.height()}px) must match Preview pill (${previewPillRect.height()}px) via IntrinsicSize.Max",
+                kotlin.math.abs(stepsPillRect.height() - previewPillRect.height()) <= 3
+            )
+            assertTrue(
+                "Route steps pill height >= 48dp (${stepsPillRect.height()}px)",
+                stepsPillRect.height() >= (47f * densityPx).toInt()
+            )
+            val startNavNode = waitForAccessibilityNode("Start Navigation", prefixMatch = true)
+            var startNavClickable: AccessibilityNodeInfo? = startNavNode
+            while (startNavClickable != null && !startNavClickable.isClickable) {
+                startNavClickable = startNavClickable.parent
+            }
+            val startNavRect = Rect().also { (startNavClickable ?: startNavNode).getBoundsInScreen(it) }
+            assertTrue(
+                "Start Navigation CTA height >= 60dp (${startNavRect.height()}px)",
+                startNavRect.height() >= (59f * densityPx).toInt()
+            )
             val stepsToggleRect = waitForAccessibilityBounds("Route steps ·", prefixMatch = true)
             tapRect(stepsToggleRect)
             Thread.sleep(300L)

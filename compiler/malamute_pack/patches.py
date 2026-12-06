@@ -12,6 +12,8 @@ import yaml
 from .osm import OsmData, parse_osm_xml
 
 MAX_DRIFT_M = 50.0
+VALID_SYNTHETIC_EDGE_KINDS = {"RUN", "BOWL_EDGE", "WALK_CONNECTOR"}
+VALID_SYNTHETIC_DIFFICULTIES = {"green", "blue", "red", "black", "double_black", "snow_park", "walk"}
 
 
 class PatchConfigError(ValueError):
@@ -65,7 +67,7 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 @dataclass
 class CurationPatch:
     patch_id: str
-    osm_type: str  # "way" | "node"
+    osm_type: str  # "way" | "node" | "synthetic"
     osm_id: int
     osm_safe: bool
     local_only: bool
@@ -76,6 +78,15 @@ class CurationPatch:
     tag_deltas: dict[str, str] = field(default_factory=dict)
     allow_download: bool = False
     note: str = ""
+    from_osm_node: int | None = None
+    to_osm_node: int | None = None
+    edge_kind: str = "RUN"
+    difficulty: str = "black"
+    is_gladed: bool = False
+    is_mogul: bool = False
+    is_catwalk: bool = False
+    name: str = "Connector"
+    logical_entity_id: str = ""
 
 
 def load_patches(patch_path: Path) -> list[CurationPatch]:
@@ -94,15 +105,42 @@ def load_patches(patch_path: Path) -> list[CurationPatch]:
             raise PatchConfigError(
                 f"Patch '{patch_id}' must set mutually exclusive osm_safe: true OR local_only: true"
             )
+        osm_type = str(cfg.get("osm_type", "way"))
+        if osm_type == "synthetic" and not local_only:
+            raise PatchConfigError(f"Synthetic patch '{patch_id}' must set local_only: true")
         ep_raw = cfg.get("endpoint_coords", [])
         endpoints = [(float(pt[0]), float(pt[1])) for pt in ep_raw]
         bbox_raw = cfg.get("bbox")
         bbox = tuple(float(x) for x in bbox_raw) if bbox_raw else None
+        from_osm_node = int(cfg["from_osm_node"]) if "from_osm_node" in cfg else None
+        to_osm_node = int(cfg["to_osm_node"]) if "to_osm_node" in cfg else None
+        edge_kind = str(cfg.get("edge_kind", "RUN")).strip()
+        default_diff = "walk" if edge_kind == "WALK_CONNECTOR" else "black"
+        difficulty = str(cfg.get("difficulty", default_diff)).strip().lower()
+        if osm_type == "synthetic":
+            if from_osm_node is None or to_osm_node is None:
+                raise PatchConfigError(
+                    f"Synthetic patch '{patch_id}' must define from_osm_node and to_osm_node"
+                )
+            if len(endpoints) != 2:
+                raise PatchConfigError(
+                    f"Synthetic patch '{patch_id}' must define exactly 2 endpoint_coords"
+                )
+            if edge_kind not in VALID_SYNTHETIC_EDGE_KINDS:
+                raise PatchConfigError(
+                    f"Synthetic patch '{patch_id}' has unsupported edge_kind '{edge_kind}' "
+                    f"(expected one of {sorted(VALID_SYNTHETIC_EDGE_KINDS)})"
+                )
+            if difficulty not in VALID_SYNTHETIC_DIFFICULTIES:
+                raise PatchConfigError(
+                    f"Synthetic patch '{patch_id}' has unsupported difficulty '{difficulty}' "
+                    f"(expected one of {sorted(VALID_SYNTHETIC_DIFFICULTIES)})"
+                )
         patches.append(
             CurationPatch(
                 patch_id=str(patch_id),
-                osm_type=str(cfg.get("osm_type", "way")),
-                osm_id=int(cfg["osm_id"]),
+                osm_type=osm_type,
+                osm_id=int(cfg.get("osm_id", 0)),
                 osm_safe=osm_safe,
                 local_only=local_only,
                 expected_version=int(cfg["expected_version"]) if "expected_version" in cfg else None,
@@ -112,6 +150,15 @@ def load_patches(patch_path: Path) -> list[CurationPatch]:
                 tag_deltas={str(k): str(v) for k, v in (cfg.get("tag_deltas") or {}).items()},
                 allow_download=bool(cfg.get("allow_download", False)),
                 note=str(cfg.get("note", "")),
+                from_osm_node=from_osm_node,
+                to_osm_node=to_osm_node,
+                edge_kind=edge_kind,
+                difficulty=difficulty,
+                is_gladed=bool(cfg.get("is_gladed", False)),
+                is_mogul=bool(cfg.get("is_mogul", False)),
+                is_catwalk=bool(cfg.get("is_catwalk", False)),
+                name=str(cfg.get("name", "Connector")),
+                logical_entity_id=str(cfg.get("logical_entity_id", "")),
             )
         )
     return patches
@@ -139,8 +186,38 @@ def _find_candidate_ways(osm_data: OsmData, endpoint_coords: list[tuple[float, f
 
 def validate_patches(patches: list[CurationPatch], osm_data: OsmData) -> None:
     for p in patches:
-        if p.osm_type not in ("way", "node"):
+        if p.osm_type not in ("way", "node", "synthetic"):
             raise PatchConfigError(f"Patch '{p.patch_id}' has unsupported osm_type '{p.osm_type}'")
+
+        if p.osm_type == "synthetic":
+            if not p.local_only:
+                raise PatchConfigError(f"Synthetic patch '{p.patch_id}' must set local_only: true")
+            if p.from_osm_node is None or p.to_osm_node is None:
+                raise PatchConfigError(f"Synthetic patch '{p.patch_id}' missing endpoint node IDs")
+            if p.edge_kind not in VALID_SYNTHETIC_EDGE_KINDS:
+                raise PatchConfigError(
+                    f"Synthetic patch '{p.patch_id}' has unsupported edge_kind '{p.edge_kind}'"
+                )
+            if p.difficulty not in VALID_SYNTHETIC_DIFFICULTIES:
+                raise PatchConfigError(
+                    f"Synthetic patch '{p.patch_id}' has unsupported difficulty '{p.difficulty}'"
+                )
+            if len(p.endpoint_coords) != 2:
+                raise PatchConfigError(
+                    f"Synthetic patch '{p.patch_id}' must define exactly 2 endpoint_coords"
+                )
+            n_from = osm_data.nodes.get(p.from_osm_node)
+            n_to = osm_data.nodes.get(p.to_osm_node)
+            if n_from is None or n_to is None:
+                missing_id = p.from_osm_node if n_from is None else p.to_osm_node
+                raise PatchWaySplitError(p.patch_id, missing_id, [], "synthetic endpoint node ID not found in OSM XML")
+            drift = max(
+                haversine_m(p.endpoint_coords[0][0], p.endpoint_coords[0][1], n_from.lat, n_from.lon),
+                haversine_m(p.endpoint_coords[-1][0], p.endpoint_coords[-1][1], n_to.lat, n_to.lon),
+            )
+            if drift > MAX_DRIFT_M:
+                raise StalePatchError(p.patch_id, p.from_osm_node, drift, [])
+            continue
 
         if p.osm_type == "way":
             way = osm_data.ways.get(p.osm_id)

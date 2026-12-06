@@ -193,8 +193,9 @@ android {
     }
 }
 
-// Transitive androidx.core:core:1.19.1 (pulled by ferrostar 0.60.0) declares minAndroidGradlePluginVersion=9.1.0
-// while this project uses AGP 8.9.2. Disable check*AarMetadata across debug & release builds.
+// Transitive androidx.core:core:1.19.1 (pulled by ferrostar 0.60.0) and compose-bom:2026.12.00
+// (material3-android:1.5.0, ui-android:1.13.1) declare minCompileSdk=37 / minAndroidGradlePluginVersion=9.1.0
+// while this project uses compileSdk = 36 / AGP 8.9.2. Disable check*AarMetadata across debug & release builds.
 afterEvaluate {
     tasks.matching { it.name.startsWith("check") && it.name.endsWith("AarMetadata") }
         .configureEach { enabled = false }

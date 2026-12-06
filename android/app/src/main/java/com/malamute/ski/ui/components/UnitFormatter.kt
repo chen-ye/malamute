@@ -1,6 +1,7 @@
 package com.malamute.ski.ui.components
 
 import com.malamute.ski.routing.UnitSystem
+import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -42,6 +43,15 @@ object UnitFormatter {
         return when (unitSystem) {
             UnitSystem.METRIC -> "-${magnitude.roundToInt()} m"
             UnitSystem.IMPERIAL -> "-${(magnitude * METERS_TO_FEET).roundToInt()} ft"
+        }
+    }
+
+    fun formatElevation(meters: Double, unitSystem: UnitSystem): String {
+        val safeM = meters.coerceAtLeast(0.0)
+        val fmt = NumberFormat.getIntegerInstance(Locale.US)
+        return when (unitSystem) {
+            UnitSystem.METRIC -> "${fmt.format(safeM.roundToInt())} m"
+            UnitSystem.IMPERIAL -> "${fmt.format((safeM * METERS_TO_FEET).roundToInt())} ft"
         }
     }
 

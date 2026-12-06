@@ -1,13 +1,27 @@
 package com.malamute.ski
 
 import android.content.Context
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChangeHistory
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LocalBar
+import androidx.compose.material.icons.outlined.LocalCafe
+import androidx.compose.material.icons.outlined.LocalParking
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Wc
+import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
+import com.malamute.ski.graph.BowlPolygon
 import com.malamute.ski.graph.DifficultyTier
 import com.malamute.ski.graph.EdgeKind
 import com.malamute.ski.graph.GeoPoint
 import com.malamute.ski.graph.GraphEdge
 import com.malamute.ski.graph.GraphNode
 import com.malamute.ski.graph.NodeKind
+import com.malamute.ski.graph.PolygonWithHoles
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.graph.SkiGraphStore
@@ -21,6 +35,13 @@ import com.malamute.ski.map.buildMapLibreOkHttpClient
 import com.malamute.ski.map.computeEffectiveCameraPadding
 import com.malamute.ski.map.computeExploreVisualFocalPointPx
 import com.malamute.ski.map.computeRouteFocusKey
+import com.malamute.ski.map.drawDifficultyCircleSprite
+import com.malamute.ski.map.drawLodgeMarkerBitmap
+import com.malamute.ski.map.drawNaBlackDiamondSprite
+import com.malamute.ski.map.drawNaBlueSquareSprite
+import com.malamute.ski.map.drawNaDoubleBlackSprite
+import com.malamute.ski.map.drawParkOvalSprite
+import com.malamute.ski.map.drawPeakTriangleBitmap
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.map.resolveEffectiveMinZoom
 import com.malamute.ski.nav.ActiveNavUiSnapshot
@@ -43,13 +64,19 @@ import com.malamute.ski.routing.StepKind
 import com.malamute.ski.settings.MalamutePreferencesStore
 import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.settings.RoutePreviewMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.malamute.ski.ui.components.UnitFormatter
 import com.malamute.ski.ui.components.canDetourFromSnapshot
 import com.malamute.ski.ui.components.formatPackStatsSummary
+import com.malamute.ski.ui.components.formatRouteCardTitle
 import com.malamute.ski.ui.components.isTier2DivergeStep
+import com.malamute.ski.ui.components.poiIconFor
 import com.malamute.ski.ui.components.resolveDownstreamBadgeStep
 import com.malamute.ski.ui.components.routeTimelineStepCounts
 import com.malamute.ski.ui.components.tier2DivergeVerb
+import com.malamute.ski.ui.theme.MalamuteColors
+import com.malamute.ski.ui.theme.MalamuteShapes
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -524,69 +551,60 @@ class BaseDownAndPolishUnitTest {
         // Map-only modes follow map surface brightness
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.DAYLIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false)
+            computeSystemBarDarkFlags(MapLightingMode.DAYLIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false)
         )
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = true),
-            computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false)
+            computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false)
         )
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = true),
-            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false)
+            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false)
         )
 
         // Full-screen utility overlays (Settings / Search) follow system theme even over Aerial or Night
         for (mode in MapLightingMode.entries) {
             assertEquals(
                 SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-                computeSystemBarDarkFlags(mode, systemDark = false, showSearch = false, showSettingsScreen = true, showPackManager = false, showProfileSheet = false)
+                computeSystemBarDarkFlags(mode, systemDark = false, showSearch = false, showSettingsScreen = true, showPackManager = false)
             )
             assertEquals(
                 SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-                computeSystemBarDarkFlags(mode, systemDark = false, showSearch = true, showSettingsScreen = false, showPackManager = false, showProfileSheet = false)
+                computeSystemBarDarkFlags(mode, systemDark = false, showSearch = true, showSettingsScreen = false, showPackManager = false)
             )
             assertEquals(
                 SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = true),
-                computeSystemBarDarkFlags(mode, systemDark = true, showSearch = false, showSettingsScreen = true, showPackManager = false, showProfileSheet = false)
+                computeSystemBarDarkFlags(mode, systemDark = true, showSearch = false, showSettingsScreen = true, showPackManager = false)
             )
         }
 
         // Porcelain bottom sheets use dark icons when light sheet + lightingMode != FLAT_LIGHT
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = true, showProfileSheet = false)
-        )
-        assertEquals(
-            SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.DAYLIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = true)
+            computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = true)
         )
         // Over FLAT_LIGHT map top, sheet keeps status bar light-on-dark while nav bar behind sheet follows system theme
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = true, showProfileSheet = false)
-        )
-        // RiderProfile opened on top of Settings in FLAT_LIGHT mode still sees full-screen light overlay
-        assertEquals(
-            SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = true, showPackManager = false, showProfileSheet = true)
+            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = true)
         )
 
         // Avoided Trails sheet behaves as a porcelain bottom sheet overlay
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false, showAvoidedSheet = true)
+            computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showAvoidedSheet = true)
         )
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.DAYLIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false, showAvoidedSheet = true)
+            computeSystemBarDarkFlags(MapLightingMode.DAYLIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showAvoidedSheet = true)
         )
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = false),
-            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false, showAvoidedSheet = true)
+            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showAvoidedSheet = true)
         )
         assertEquals(
             SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = true),
-            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = true, showSearch = false, showSettingsScreen = false, showPackManager = false, showProfileSheet = false, showAvoidedSheet = true)
+            computeSystemBarDarkFlags(MapLightingMode.FLAT_LIGHT, systemDark = true, showSearch = false, showSettingsScreen = false, showPackManager = false, showAvoidedSheet = true)
         )
     }
 
@@ -1095,5 +1113,515 @@ class BaseDownAndPolishUnitTest {
         val (cx, cy) = computeExploreVisualFocalPointPx(viewW = 1080, viewH = 2424, pad = pad)
         assertEquals((1080 + 20 - 60) / 2f, cx, 0.01f)
         assertEquals((2424 + 300 - 180) / 2f, cy, 0.01f)
+    }
+
+    @Test
+    fun riderProfilePersistsAvoidMogulsGladesAndSupportsPresets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rawPrefs = context.getSharedPreferences("malamute_settings_prefs", Context.MODE_PRIVATE)
+        rawPrefs.edit().clear().commit()
+        val store = MalamutePreferencesStore(context)
+
+        val defaultProfile = store.loadRiderProfile()
+        assertFalse(defaultProfile.avoidMoguls)
+        assertFalse(defaultProfile.avoidGlades)
+        assertTrue(defaultProfile.matchesPreset(com.malamute.ski.routing.RiderType.SKIER))
+        assertFalse(defaultProfile.matchesPreset(com.malamute.ski.routing.RiderType.SNOWBOARDER))
+
+        val boardPreset = defaultProfile.applyPreset(com.malamute.ski.routing.RiderType.SNOWBOARDER)
+        assertEquals(com.malamute.ski.routing.RiderType.SNOWBOARDER, boardPreset.riderType)
+        assertTrue(boardPreset.avoidCatwalks)
+        assertTrue(boardPreset.avoidSurfaceLifts)
+        assertTrue(boardPreset.matchesPreset(com.malamute.ski.routing.RiderType.SNOWBOARDER))
+
+        val customized = boardPreset.copy(avoidMoguls = true, avoidGlades = true, avoidCatwalks = false)
+        assertFalse(customized.matchesPreset(com.malamute.ski.routing.RiderType.SNOWBOARDER))
+        store.saveRiderProfile(customized)
+
+        val reloaded = store.loadRiderProfile()
+        assertEquals(com.malamute.ski.routing.RiderType.SNOWBOARDER, reloaded.riderType)
+        assertFalse(reloaded.avoidCatwalks)
+        assertTrue(reloaded.avoidSurfaceLifts)
+        assertTrue(reloaded.avoidMoguls)
+        assertTrue(reloaded.avoidGlades)
+
+        val backToSki = reloaded.applyPreset(com.malamute.ski.routing.RiderType.SKIER)
+        assertEquals(com.malamute.ski.routing.RiderType.SKIER, backToSki.riderType)
+        assertFalse(backToSki.avoidCatwalks)
+        assertFalse(backToSki.avoidSurfaceLifts)
+        assertTrue(backToSki.avoidMoguls) // applyPreset preserves avoidMoguls/avoidGlades
+        assertTrue(backToSki.avoidGlades)
+        assertTrue(backToSki.isCustomisedFromPreset)
+
+        val reset = backToSki.resetToPreset()
+        assertFalse(reset.avoidMoguls)
+        assertFalse(reset.avoidGlades)
+        assertFalse(reset.isCustomisedFromPreset)
+        assertFalse(reset.hasActiveRoutingRules)
+
+        // Elevation formatter + POI resolution
+        assertEquals("2,628 m", UnitFormatter.formatElevation(2628.2, com.malamute.ski.routing.UnitSystem.METRIC))
+        assertEquals("8,622 ft", UnitFormatter.formatElevation(2628.0, com.malamute.ski.routing.UnitSystem.IMPERIAL))
+
+        val nPoi = GraphNode(10L, 37.64, -119.03, 2628.0, NodeKind.POI)
+        val nPeakTrail = GraphNode(11L, 37.63, -119.04, 2900.0, NodeKind.PISTE)
+        val lodgePoi = SkiPoi(1L, "McCoy Station", "lodge", 37.64, -119.03, 10L)
+        val peakPoi = SkiPoi(2L, "Lincoln Peak", "peak", 37.62, -119.05, 11L)
+        val poiGraph = SkiGraph(
+            PackManifest("poi-test", "POI Test", "h"),
+            listOf(nPoi, nPeakTrail),
+            emptyList(),
+            emptyList(),
+            listOf(lodgePoi, peakPoi)
+        )
+        val tapLodge = com.malamute.ski.map.resolvePoiFromTileOrGraph(
+            graph = poiGraph,
+            tapLat = 37.64005,
+            tapLon = -119.03005,
+            featName = "McCoy Station",
+            featCategory = "lodge",
+            featKind = "lodge",
+            featLat = 37.64,
+            featLon = -119.03,
+            featEleM = 2620.0
+        )
+        assertNotNull(tapLodge)
+        assertEquals("McCoy Station", tapLodge!!.poi.name)
+        assertEquals(2628.0, tapLodge.eleM!!, 0.01)
+
+        val tapPeak = com.malamute.ski.map.resolvePoiFromTileOrGraph(
+            graph = poiGraph,
+            tapLat = 37.62,
+            tapLon = -119.05,
+            featName = "Lincoln Peak",
+            featCategory = "peak",
+            featKind = "peak",
+            featLat = 37.62,
+            featLon = -119.05,
+            featEleM = 3067.0
+        )
+        assertNotNull(tapPeak)
+        assertEquals(3067.0, tapPeak!!.eleM!!, 0.01)
+
+        // HIGH-2 regression: named tile peak ("Mount Disney") with unrelated POI 3m away ("Mt. Disney Sundeck")
+        // must NOT hijack into the nearby POI and must fall through to synthetic SkiPoi(anchorNodeId = -1L).
+        val sundeckPoi = SkiPoi(3L, "Mt. Disney Sundeck", "restaurant", 39.300025, -120.33000, 10L)
+        val toiletsPoi = SkiPoi(4L, "Toilets", "toilets", 39.301015, -120.33100, 10L)
+        val distantExactLodge = SkiPoi(5L, "Far Lodge", "lodge", 39.302100, -120.33100, 10L) // ~120m north of toiletsPoi
+        val sugarGraph = SkiGraph(
+            PackManifest("sugar-test", "Sugar Bowl Test", "h"),
+            listOf(nPoi, nPeakTrail),
+            emptyList(),
+            emptyList(),
+            listOf(sundeckPoi, toiletsPoi, distantExactLodge)
+        )
+        val tapMountDisney = com.malamute.ski.map.resolvePoiFromTileOrGraph(
+            graph = sugarGraph,
+            tapLat = 39.30000,
+            tapLon = -120.33000,
+            featName = "Mount Disney",
+            featCategory = "peak",
+            featKind = "peak",
+            featLat = 39.30000,
+            featLon = -120.33000,
+            featEleM = 2424.0
+        )
+        assertNotNull(tapMountDisney)
+        assertEquals("Mount Disney", tapMountDisney!!.poi.name)
+        assertEquals(-1L, tapMountDisney.poi.anchorNodeId)
+        assertEquals(2424.0, tapMountDisney.eleM!!, 0.01)
+
+        // Exact-name match at ~120m (<= 250m) remains reachable even when unrelated POI sits 2m away
+        val tapFarLodge = com.malamute.ski.map.resolvePoiFromTileOrGraph(
+            graph = sugarGraph,
+            tapLat = 39.30100,
+            tapLon = -120.33100,
+            featName = "Far Lodge",
+            featCategory = "lodge",
+            featKind = "lodge",
+            featLat = 39.30100,
+            featLon = -120.33100,
+            featEleM = null
+        )
+        assertNotNull(tapFarLodge)
+        assertEquals("Far Lodge", tapFarLodge!!.poi.name)
+        assertEquals(10L, tapFarLodge.poi.anchorNodeId)
+
+        // Nameless tile feature still resolves to closest POI within 45m
+        val tapNamelessToilets = com.malamute.ski.map.resolvePoiFromTileOrGraph(
+            graph = sugarGraph,
+            tapLat = 39.30100,
+            tapLon = -120.33100,
+            featName = null,
+            featCategory = "toilets",
+            featKind = "toilets",
+            featLat = 39.30100,
+            featLon = -120.33100,
+            featEleM = null
+        )
+        assertNotNull(tapNamelessToilets)
+        assertEquals("Toilets", tapNamelessToilets!!.poi.name)
+    }
+
+    @Test
+    fun riderProfileNormalizedSaveLoadApplyPresetAndExplicitOverridesPersist() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rawPrefs = context.getSharedPreferences("malamute_settings_prefs", Context.MODE_PRIVATE)
+        val store = MalamutePreferencesStore(context)
+
+        // 1. Clean empty prefs load default normalized RiderProfile without persisting stale keys
+        rawPrefs.edit().clear().commit()
+        val initial = store.loadRiderProfile()
+        assertEquals(com.malamute.ski.routing.RiderType.SKIER, initial.riderType)
+        assertEquals(DifficultyTier.BLACK, initial.maxDifficulty)
+        assertFalse(initial.avoidCatwalks)
+        assertFalse(initial.avoidSurfaceLifts)
+        assertFalse(initial.avoidMoguls)
+        assertFalse(initial.avoidGlades)
+        assertEquals(com.malamute.ski.routing.QueueWaitPreset.NORMAL, initial.queueWaitPreset)
+        assertEquals(com.malamute.ski.routing.UnitSystem.METRIC, initial.unitSystem)
+        assertTrue(rawPrefs.all.isEmpty())
+
+        // 2. applyPreset(SNOWBOARDER) turns on flats + surface lifts while preserving moguls/glades
+        val boardPreset = initial.copy(avoidMoguls = true).applyPreset(com.malamute.ski.routing.RiderType.SNOWBOARDER)
+        assertEquals(com.malamute.ski.routing.RiderType.SNOWBOARDER, boardPreset.riderType)
+        assertTrue(boardPreset.avoidCatwalks)
+        assertTrue(boardPreset.avoidSurfaceLifts)
+        assertTrue(boardPreset.avoidMoguls)
+        store.saveRiderProfile(boardPreset)
+        assertEquals(
+            setOf(
+                "rider_type",
+                "max_difficulty",
+                "avoid_catwalks",
+                "avoid_surface_lifts",
+                "queue_wait",
+                "unit_system",
+                "avoid_moguls",
+                "avoid_glades"
+            ),
+            rawPrefs.all.keys
+        )
+
+        val reloadedBoard = store.loadRiderProfile()
+        assertEquals(boardPreset, reloadedBoard)
+
+        // 3. Explicit false overrides on SNOWBOARDER persist verbatim without legacy re-enablement
+        val boardCustom = reloadedBoard.copy(
+            maxDifficulty = DifficultyTier.DOUBLE_BLACK,
+            avoidCatwalks = false,
+            avoidSurfaceLifts = false,
+            avoidGlades = true,
+            queueWaitPreset = com.malamute.ski.routing.QueueWaitPreset.BUSY,
+            unitSystem = com.malamute.ski.routing.UnitSystem.IMPERIAL
+        )
+        store.saveRiderProfile(boardCustom)
+        val reloadedCustom = store.loadRiderProfile()
+        assertEquals(boardCustom, reloadedCustom)
+        assertTrue(reloadedCustom.isCustomisedFromPreset)
+
+        // 4. applyPreset(SKIER) resets flats/surface lifts while keeping explicit mogul/glade toggles
+        val backToSkier = reloadedCustom.applyPreset(com.malamute.ski.routing.RiderType.SKIER)
+        assertFalse(backToSkier.avoidCatwalks)
+        assertFalse(backToSkier.avoidSurfaceLifts)
+        assertTrue(backToSkier.avoidMoguls)
+        assertTrue(backToSkier.avoidGlades)
+        store.saveRiderProfile(backToSkier)
+        assertEquals(backToSkier, store.loadRiderProfile())
+    }
+
+    @Test
+    fun formatRouteCardTitleJoinsCanonicalTradeOffsWithNbspBullets() {
+        val baseRoute = SkiRoute(
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Base",
+            steps = emptyList(),
+            geometry = emptyList(),
+            canonicalEntitySignature = listOf("piste:1"),
+            totalDurationSeconds = 180.0,
+            totalDistanceMeters = 500.0,
+            verticalDropMeters = 100.0,
+            liftCount = 0,
+            maxDifficulty = DifficultyTier.BLUE,
+            rawMaxDifficulty = RawDifficulty.BLUE,
+            legRibbons = emptyList(),
+            edgeIdsUsed = emptyList()
+        )
+
+        // Single / empty matchedTradeOffs falls back cleanly to primary tradeOff label
+        assertEquals("Fastest", formatRouteCardTitle(baseRoute, com.malamute.ski.routing.RiderType.SKIER))
+        assertEquals(
+            "Fewest Lifts",
+            formatRouteCardTitle(
+                baseRoute.copy(tradeOff = RouteTradeOff.FEWEST_LIFTS, matchedTradeOffs = listOf(RouteTradeOff.FEWEST_LIFTS)),
+                com.malamute.ski.routing.RiderType.SKIER
+            )
+        )
+        assertEquals(
+            "No Flats",
+            formatRouteCardTitle(
+                baseRoute.copy(tradeOff = RouteTradeOff.FEWEST_LIFTS, matchedTradeOffs = listOf(RouteTradeOff.FEWEST_LIFTS)),
+                com.malamute.ski.routing.RiderType.SNOWBOARDER
+            )
+        )
+
+        // Two matched trade-offs join in canonical RouteTradeOff order with NBSP before bullet & inside multi-word names
+        assertEquals(
+            "Fastest\u00A0• No\u00A0Flats",
+            formatRouteCardTitle(
+                baseRoute.copy(matchedTradeOffs = listOf(RouteTradeOff.FEWEST_LIFTS, RouteTradeOff.FASTEST)),
+                com.malamute.ski.routing.RiderType.SNOWBOARDER
+            )
+        )
+        assertEquals(
+            "Fastest\u00A0• Fewest\u00A0Lifts",
+            formatRouteCardTitle(
+                baseRoute.copy(matchedTradeOffs = listOf(RouteTradeOff.FASTEST, RouteTradeOff.FEWEST_LIFTS)),
+                com.malamute.ski.routing.RiderType.SKIER
+            )
+        )
+        assertEquals(
+            "Fastest\u00A0• Easier",
+            formatRouteCardTitle(
+                baseRoute.copy(matchedTradeOffs = listOf(RouteTradeOff.FASTEST, RouteTradeOff.EASIER)),
+                com.malamute.ski.routing.RiderType.SKIER
+            )
+        )
+        assertEquals(
+            "Easier\u00A0• No\u00A0Flats",
+            formatRouteCardTitle(
+                baseRoute.copy(tradeOff = RouteTradeOff.EASIER, matchedTradeOffs = listOf(RouteTradeOff.EASIER, RouteTradeOff.FEWEST_LIFTS)),
+                com.malamute.ski.routing.RiderType.SNOWBOARDER
+            )
+        )
+
+        // Three matched trade-offs collapse to "Best overall"
+        assertEquals(
+            "Best overall",
+            formatRouteCardTitle(
+                baseRoute.copy(matchedTradeOffs = listOf(RouteTradeOff.FASTEST, RouteTradeOff.EASIER, RouteTradeOff.FEWEST_LIFTS)),
+                com.malamute.ski.routing.RiderType.SNOWBOARDER
+            )
+        )
+    }
+
+    @Test
+    fun poiFallbackRespectsStyleZoomVisibilityAndNeverHijacksRenderedTrailsOrPins() {
+        val peak = SkiPoi(1L, "Lincoln Peak", "peak", 37.62, -119.05, 1L)
+        val lodge = SkiPoi(2L, "Main Lodge", "lodge", 37.65, -119.03, 2L)
+        val dining = SkiPoi(3L, "Outpost Cafe", "cafe", 37.64, -119.03, 3L)
+        val infoNamed = SkiPoi(4L, "Mid Mountain Info", "information", 37.64, -119.03, 4L)
+        val toilets = SkiPoi(5L, "Toilets", "toilets", 37.64, -119.03, 5L)
+        val shelter = SkiPoi(6L, "Patrol Shelter", "shelter", 37.64, -119.03, 6L)
+        val genericStation = SkiPoi(7L, "Station", "station", 37.64, -119.03, 7L)
+        val genericRestaurant = SkiPoi(8L, "Restaurant", "restaurant", 37.64, -119.03, 8L)
+
+        // At z9 (zoomed out): NO POI fallback matches
+        for (p in listOf(peak, lodge, dining, infoNamed, toilets, shelter, genericStation, genericRestaurant)) {
+            assertFalse("Expected ${p.name} hidden at z9", com.malamute.ski.map.isFallbackPoiVisibleAtZoom(p, 9.0))
+        }
+
+        // At z11.0: peaks only
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(peak, 11.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(lodge, 11.0))
+
+        // At z11.4..14.1: Tier-1 lodges/chalets/stations match, Tier-2/Tier-3/generic do NOT
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(lodge, 11.4))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(dining, 13.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(infoNamed, 13.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(toilets, 13.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(shelter, 13.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericStation, 13.0))
+
+        // At z14.5: named Tier-2 restaurant/cafe/parking/information match; Tier-3 & generic NEVER match
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(dining, 14.5))
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(infoNamed, 14.5))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(toilets, 16.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(shelter, 16.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericStation, 16.0))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericRestaurant, 16.0))
+
+        // Unrendered fallback POI (hasRenderedPoiHit = false) NEVER beats rendered trail edge even if closer in px
+        val poiTarget = com.malamute.ski.map.MapTapTarget.Poi(lodge, 2700.0, lodge.lat, lodge.lon)
+        val edgeTarget = com.malamute.ski.map.MapTapTarget.Edge("piste:1", "Broadway", RawDifficulty.BLUE, "", false, lodge.lat, lodge.lon)
+
+        val fallbackPicked = com.malamute.ski.map.pickPreferredMapTapTarget(
+            poiCandidate = poiTarget,
+            hasRenderedPoiHit = false,
+            poiScreenDistPx = 2f,
+            edgeCandidate = edgeTarget,
+            edgeScreenDistPx = 12f,
+            graph = null,
+            tapLat = lodge.lat,
+            tapLon = lodge.lon
+        )
+        assertEquals(edgeTarget, fallbackPicked)
+
+        // Rendered POI (hasRenderedPoiHit = true) beats edge when closer in px
+        val renderedPicked = com.malamute.ski.map.pickPreferredMapTapTarget(
+            poiCandidate = poiTarget,
+            hasRenderedPoiHit = true,
+            poiScreenDistPx = 2f,
+            edgeCandidate = edgeTarget,
+            edgeScreenDistPx = 12f,
+            graph = null,
+            tapLat = lodge.lat,
+            tapLon = lodge.lon
+        )
+        assertEquals(poiTarget, renderedPicked)
+
+        // Unrendered fallback POI loses to Bowl when edgeCandidate == null, while rendered POI beats Bowl
+        // and unrendered fallback POI still matches open plazas outside any Bowl
+        val bowlAroundLodge = BowlPolygon(
+            bowlId = 1L,
+            logicalEntityId = "piste:bowl1",
+            name = "Summit Bowl",
+            difficulty = RawDifficulty.BLACK,
+            polygons = listOf(
+                PolygonWithHoles(
+                    exterior = listOf(
+                        GeoPoint(lodge.lat - 0.005, lodge.lon - 0.005),
+                        GeoPoint(lodge.lat + 0.005, lodge.lon - 0.005),
+                        GeoPoint(lodge.lat + 0.005, lodge.lon + 0.005),
+                        GeoPoint(lodge.lat - 0.005, lodge.lon + 0.005),
+                        GeoPoint(lodge.lat - 0.005, lodge.lon - 0.005)
+                    ),
+                    holes = emptyList()
+                )
+            )
+        )
+        val bowlGraph = SkiGraph(
+            manifest = PackManifest("bowl-tap", "Bowl Tap", "h", listOf(-119.1, 37.6, -119.0, 37.7), GradingSystem.NA, 256, PackStats()),
+            nodes = emptyList(),
+            edges = emptyList(),
+            bowls = listOf(bowlAroundLodge),
+            pois = listOf(lodge)
+        )
+        val unrenderedVsBowl = com.malamute.ski.map.pickPreferredMapTapTarget(
+            poiCandidate = poiTarget,
+            hasRenderedPoiHit = false,
+            poiScreenDistPx = 2f,
+            edgeCandidate = null,
+            edgeScreenDistPx = Float.MAX_VALUE,
+            graph = bowlGraph,
+            tapLat = lodge.lat,
+            tapLon = lodge.lon
+        )
+        assertTrue("Unrendered fallback POI must lose to Bowl", unrenderedVsBowl is com.malamute.ski.map.MapTapTarget.Bowl)
+
+        val renderedVsBowl = com.malamute.ski.map.pickPreferredMapTapTarget(
+            poiCandidate = poiTarget,
+            hasRenderedPoiHit = true,
+            poiScreenDistPx = 2f,
+            edgeCandidate = null,
+            edgeScreenDistPx = Float.MAX_VALUE,
+            graph = bowlGraph,
+            tapLat = lodge.lat,
+            tapLon = lodge.lon
+        )
+        assertEquals(poiTarget, renderedVsBowl)
+
+        val openPlazaFallback = com.malamute.ski.map.pickPreferredMapTapTarget(
+            poiCandidate = poiTarget,
+            hasRenderedPoiHit = false,
+            poiScreenDistPx = 2f,
+            edgeCandidate = null,
+            edgeScreenDistPx = Float.MAX_VALUE,
+            graph = bowlGraph,
+            tapLat = lodge.lat + 0.02,
+            tapLon = lodge.lon + 0.02
+        )
+        assertEquals(poiTarget, openPlazaFallback)
+
+        val nonGenericTier3 = SkiPoi(9L, "Summit Restrooms", "toilets", 37.64, -119.03, 9L)
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(nonGenericTier3, 16.0))
+
+        // Base POI search destination maps to DestinationBadgeMeta.BaseCar
+        val baseSearchDest = com.malamute.ski.routing.SearchDestination.Poi(
+            id = "base_poi:2",
+            poi = lodge,
+            title = lodge.name,
+            subtitle = "Lodge"
+        )
+        assertEquals(
+            com.malamute.ski.ui.components.DestinationBadgeMeta.BaseCar,
+            baseSearchDest.toDestinationBadgeMeta()
+        )
+        val regularPoiSearchDest = baseSearchDest.copy(id = "poi:2")
+        assertEquals(
+            com.malamute.ski.ui.components.DestinationBadgeMeta.Poi("lodge"),
+            regularPoiSearchDest.toDestinationBadgeMeta()
+        )
+    }
+
+    @Test
+    fun materialSymbolsSymbologyNightBadgesAndMapSpritesMatchSpec() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val density = 2.0f
+
+        // 1. POI Outlined Material Symbols mapping
+        assertEquals(Icons.Outlined.Home, poiIconFor("lodge"))
+        assertEquals(Icons.Outlined.Home, poiIconFor("alpine_hut"))
+        assertEquals(Icons.Outlined.Home, poiIconFor("chalet"))
+        assertEquals(Icons.Outlined.Home, poiIconFor("station"))
+        assertEquals(Icons.Outlined.Home, poiIconFor("building"))
+        assertEquals(Icons.Outlined.ChangeHistory, poiIconFor("peak"))
+        assertEquals(Icons.Outlined.LocalCafe, poiIconFor("cafe"))
+        assertEquals(Icons.Outlined.LocalBar, poiIconFor("bar"))
+        assertEquals(Icons.Outlined.Wc, poiIconFor("toilets"))
+        assertEquals(Icons.Outlined.Restaurant, poiIconFor("restaurant"))
+        assertEquals(Icons.Outlined.Restaurant, poiIconFor("fast_food"))
+        assertEquals(Icons.Outlined.Restaurant, poiIconFor("food_court"))
+        assertEquals(Icons.Outlined.LocalParking, poiIconFor("parking"))
+        assertEquals(Icons.Outlined.Info, poiIconFor("information"))
+        assertEquals(Icons.Outlined.Place, poiIconFor("viewpoint"))
+
+        // 2. Official Material Symbols gondola_lift XML loads cleanly
+        val gondolaDrawable = ContextCompat.getDrawable(context, R.drawable.ms_gondola_lift)
+        assertNotNull("Expected ms_gondola_lift drawable to resolve", gondolaDrawable)
+
+        // 3. Difficulty & Material Symbols map sprites instantiate with expected dimensions
+        val nightGreen = drawDifficultyCircleSprite(density, "#31C274", isNight = true)
+        val dayGreen = drawDifficultyCircleSprite(density, "#15844A", isNight = false)
+        val nightBlue = drawNaBlueSquareSprite(density, isNight = true)
+        val nightRed = drawDifficultyCircleSprite(density, "#F25A5A", isNight = true)
+        val nightBlack = drawNaBlackDiamondSprite(density, isNight = true)
+        val nightDoubleBlack = drawNaDoubleBlackSprite(density, isNight = true)
+        val nightPark = drawParkOvalSprite(density, isNight = true)
+
+        assertEquals(36, nightGreen.width)
+        assertEquals(36, nightGreen.height)
+        assertEquals(36, dayGreen.width)
+        assertEquals(36, nightBlue.width)
+        assertEquals(36, nightRed.width)
+        assertEquals(36, nightBlack.width)
+        assertEquals(48, nightDoubleBlack.width)
+        assertEquals(36, nightDoubleBlack.height)
+        assertEquals(40, nightPark.width)
+        assertEquals(32, nightPark.height)
+
+        for ((night, aerial) in listOf(false to false, true to false, false to true)) {
+            val lodgeBmp = drawLodgeMarkerBitmap(density, isNight = night, isAerial = aerial)
+            assertEquals(32, lodgeBmp.width)
+            assertEquals(32, lodgeBmp.height)
+
+            val peakBmp = drawPeakTriangleBitmap(density, isNight = night, isAerial = aerial)
+            assertEquals(30, peakBmp.width)
+            assertEquals(30, peakBmp.height)
+        }
+    }
+
+    @Test
+    fun m3ExpressiveShapesAndSegmentedThumbBorderTokensMatchSpec() {
+        assertEquals(RoundedCornerShape(4.dp), MalamuteShapes.extraSmall)
+        assertEquals(RoundedCornerShape(8.dp), MalamuteShapes.small)
+        assertEquals(RoundedCornerShape(16.dp), MalamuteShapes.medium)
+        assertEquals(RoundedCornerShape(20.dp), MalamuteShapes.large)
+        assertEquals(RoundedCornerShape(28.dp), MalamuteShapes.extraLarge)
+
+        assertEquals(MalamuteColors.LiftSlate, MalamuteColors.SegmentedThumbBorderDay)
+        assertEquals(Color(0xFF4A5968), MalamuteColors.SegmentedThumbBorderDay)
+        assertEquals(MalamuteColors.RibbonWalkNight, MalamuteColors.SegmentedThumbBorderNight)
+        assertEquals(Color(0xFF8FA3B8), MalamuteColors.SegmentedThumbBorderNight)
     }
 }

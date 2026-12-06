@@ -321,17 +321,17 @@ class SkiCueSchedulerTest {
 
     @Test
     fun palisadesUnnamedTrailSynthesisAvoidsRawIdsAndUsesLookahead() {
-        val unnamedEdges = palisades.edgesByLogicalEntityId["piste:249144528"]!!
+        val unnamedEdges = palisades.edgesByLogicalEntityId["piste:1579458378"]!!
             .map { palisades.edges[it] }
             .sortedBy { palisades.nodes[it.toIndex].eleM }
         val unnamedEdge = unnamedEdges[(unnamedEdges.size / 2).coerceAtMost(unnamedEdges.lastIndex)]
-        val namedDest = palisades.edgesByLogicalEntityId["piste:993519220"]!!
+        val namedDest = palisades.edgesByLogicalEntityId["piste:452731674"]!!
             .map { palisades.edges[it] }
             .minBy { palisades.nodes[it.toIndex].eleM }
         val routeRes = SkiRouter.route(
             palisades,
             RouteOrigin.SurfacePoint(unnamedEdge.coords.first().lat, unnamedEdge.coords.first().lon),
-            RouteDestination.SurfacePoint(namedDest.coords.last().lat, namedDest.coords.last().lon, "Poulsen's Gully"),
+            RouteDestination.SurfacePoint(namedDest.coords.last().lat, namedDest.coords.last().lon, "Tiegel"),
             profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
         )
         assertTrue(routeRes.routes.isNotEmpty())

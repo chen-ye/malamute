@@ -199,7 +199,7 @@ class ReadmeScreenshotCaptureTest {
                     worldBasemapEnabled = true
                 )
             )
-            prefs.saveRiderProfile(baseProfile)
+            prefs.saveRiderProfile(baseProfile.copy(maxDifficulty = spec.maxDifficulty))
 
             val launchIntent = Intent().apply {
                 putExtra("route_to", spec.destQuery)
@@ -368,14 +368,14 @@ class ReadmeScreenshotCaptureTest {
                 waitForText(scenario, "On-Mountain Controls", timeoutMs = 10_000L)
                 waitForText(scenario, "Lock-Screen Navigation", timeoutMs = 10_000L)
                 waitForText(scenario, "Bluetooth Media Button", timeoutMs = 10_000L)
-                waitForText(scenario, "Rider & Units", timeoutMs = 10_000L)
-                waitForText(scenario, "Rider Profile", timeoutMs = 10_000L)
-                val metricBounds = waitForTextBounds(scenario, "Metric (m, km)", timeoutMs = 10_000L)
-                waitForText(scenario, "Imperial (ft, mi)", timeoutMs = 10_000L)
+                waitForText(scenario, "Rider & Routing", timeoutMs = 10_000L)
+                val riderPresetBounds = waitForTextBounds(scenario, "Rider Preset", timeoutMs = 10_000L)
+                waitForText(scenario, "Skier", timeoutMs = 10_000L)
+                waitForText(scenario, "Snowboarder", timeoutMs = 10_000L)
                 val screenH = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.heightPixels
                 assertTrue(
-                    "Sections 1-3 (including Units) must sit cleanly above the fold (${metricBounds.bottom} <= $screenH)",
-                    metricBounds.bottom <= screenH
+                    "Sections 1-2 + top of Section 3 (Rider & Routing) must sit cleanly above the fold (${riderPresetBounds.bottom} <= $screenH)",
+                    riderPresetBounds.bottom <= screenH
                 )
 
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync()
@@ -432,58 +432,89 @@ class ReadmeScreenshotCaptureTest {
     private data class RoutePreviewSpec(
         val origin: GeoPoint,
         val destQuery: String,
-        val avoidStepName: String
+        val avoidStepName: String,
+        val maxDifficulty: DifficultyTier = DifficultyTier.BLACK
     )
 
     private fun findRoutePreviewSpec(graph: SkiGraph): RoutePreviewSpec {
-        val profile = RiderProfile(
-            riderType = RiderType.SKIER,
-            maxDifficulty = DifficultyTier.BLACK,
-            queueWaitPreset = QueueWaitPreset.NORMAL
-        )
-        val candidates = listOf(
+        val seedCandidates = listOf(
             GeoPoint(37.6290862, -119.026564),
             GeoPoint(37.6306485, -119.033229),
             GeoPoint(37.6371221, -119.017134),
             GeoPoint(37.6420321, -119.0357243),
             GeoPoint(37.638658, -119.020076)
         )
-        val queries = listOf("Adventure Center", "Main Lodge", "Eagle Lodge")
-        for (query in queries) {
-            val dest = DestinationSearch.search(graph, query, GraphOverlay()).firstOrNull()?.toRouteDestination()
-                ?: continue
-            for (orig in candidates) {
-                val initial = SkiRouter.route(
-                    graph,
-                    RouteOrigin.SurfacePoint(orig.lat, orig.lon),
-                    dest,
-                    profile,
-                    GraphOverlay()
-                )
-                if (initial.routes.size < 3) continue
-                val avoidableStep = initial.routes.first().steps.take(3).firstOrNull { step ->
-                    step.kind == StepKind.RUN &&
-                        !RouteStepBuilder.isUnnamedEntity(step.name) &&
-                        step.primaryEntityId.isNotBlank()
-                } ?: continue
-                val afterAvoid = SkiRouter.route(
-                    graph,
-                    RouteOrigin.SurfacePoint(orig.lat, orig.lon),
-                    dest,
-                    profile,
-                    GraphOverlay().withAvoided(avoidableStep.primaryEntityId)
-                )
-                if (afterAvoid.routes.size == 3) {
-                    val stepDisplayName = RouteStepBuilder.formatStepDisplayName(
-                        step = avoidableStep,
-                        gradingSystem = graph.manifest.grading_system,
-                        includeLookahead = false
+        val extraRunOrigins = graph.edges
+            .asSequence()
+            .filter {
+                it.edgeKind == EdgeKind.RUN &&
+                    it.lengthM >= 150.0 &&
+                    !RouteStepBuilder.isUnnamedEntity(it.name) &&
+                    it.coords.size >= 2
+            }
+            .distinctBy { it.logicalEntityId }
+            .take(60)
+            .mapNotNull { GeoMath.slicePolyline(it.coords, 0.25, 0.25).firstOrNull() }
+            .toList()
+        val candidates = seedCandidates + extraRunOrigins
+        val queries = listOf("Adventure Center", "Main Lodge", "Eagle Lodge", "Canyon Lodge")
+
+        fun findSpec(tier: DifficultyTier, requireLifts: Boolean): RoutePreviewSpec? {
+            val profile = RiderProfile(
+                riderType = RiderType.SKIER,
+                maxDifficulty = tier,
+                queueWaitPreset = QueueWaitPreset.NORMAL
+            )
+            for (query in queries) {
+                val dest = DestinationSearch.search(graph, query, GraphOverlay()).firstOrNull()?.toRouteDestination()
+                    ?: continue
+                for (orig in candidates) {
+                    val initial = SkiRouter.route(
+                        graph,
+                        RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                        dest,
+                        profile,
+                        GraphOverlay()
                     )
-                    return RoutePreviewSpec(orig, query, stepDisplayName)
+                    if (initial.routes.size < 3) continue
+                    val steps = initial.routes.first().steps
+                    for (stepIdx in 0 until minOf(3, steps.size)) {
+                        val avoidableStep = steps[stepIdx]
+                        if (avoidableStep.kind != StepKind.RUN ||
+                            com.malamute.ski.ui.components.isTier2DivergeStep(steps, stepIdx) ||
+                            RouteStepBuilder.isUnnamedEntity(avoidableStep.name) ||
+                            avoidableStep.primaryEntityId.isBlank()
+                        ) {
+                            continue
+                        }
+                        val afterAvoid = SkiRouter.route(
+                            graph,
+                            RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                            dest,
+                            profile,
+                            GraphOverlay().withAvoided(avoidableStep.primaryEntityId)
+                        )
+                        if (afterAvoid.routes.size == 3 &&
+                            (!requireLifts || afterAvoid.routes.any { it.liftCount > 0 })
+                        ) {
+                            val stepDisplayName = RouteStepBuilder.formatStepDisplayName(
+                                step = avoidableStep,
+                                gradingSystem = graph.manifest.grading_system,
+                                includeLookahead = false
+                            )
+                            return RoutePreviewSpec(orig, query, stepDisplayName, tier)
+                        }
+                    }
                 }
             }
+            return null
         }
-        error("Expected Mammoth multi-tradeoff route supporting 3 cards after avoiding 1 run")
+
+        return findSpec(DifficultyTier.BLACK, requireLifts = true)
+            ?: findSpec(DifficultyTier.BLACK, requireLifts = false)
+            ?: findSpec(DifficultyTier.DOUBLE_BLACK, requireLifts = true)
+            ?: findSpec(DifficultyTier.DOUBLE_BLACK, requireLifts = false)
+            ?: error("Expected Mammoth multi-tradeoff route supporting 3 cards after avoiding 1 run")
     }
 
     private data class StepPreviewSpec(

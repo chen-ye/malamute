@@ -45,6 +45,11 @@ object MalamuteColors {
     val TrailParkOrange = Color(0xFFE86A17)
     val LiftSlate = Color(0xFF4A5968)
     val LiftSlateNight = Color(0xFF6B8CAE)
+    val LiftHollowNight = Color(0xFF7EA0C4)
+    val RibbonWalkDay = Color(0xFF64748B)
+    val RibbonWalkNight = Color(0xFF8FA3B8)
+    val SegmentedThumbBorderDay = LiftSlate
+    val SegmentedThumbBorderNight = RibbonWalkNight
 
     // Semantic Pills & Utility Grounds
     val QuietPillBg = Color(0xFFDCE7F2)

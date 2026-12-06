@@ -592,12 +592,12 @@ class SkiGraphAndRouterTest {
 
     @Test
     fun stepCoalescingForkSplittingAndPalisadesUnnamedLookahead() {
-        // 1. Real Palisades unnamed run (Run 249144528 -> Poulsen's Gully within <= 3 steps / 400m)
-        val unnamedEdges = palisades.edgesByLogicalEntityId["piste:249144528"]!!
+        // 1. Real Palisades unnamed run (Run 1579458378 -> Tiegel within <= 3 steps / 400m)
+        val unnamedEdges = palisades.edgesByLogicalEntityId["piste:1579458378"]!!
             .map { palisades.edges[it] }
             .sortedBy { palisades.nodes[it.toIndex].eleM }
         val unnamedEdge = unnamedEdges[(unnamedEdges.size / 2).coerceAtMost(unnamedEdges.lastIndex)]
-        val namedDest = palisades.edgesByLogicalEntityId["piste:993519220"]!!
+        val namedDest = palisades.edgesByLogicalEntityId["piste:452731674"]!!
             .map { palisades.edges[it] }
             .minBy { palisades.nodes[it.toIndex].eleM }
         val origPt = unnamedEdge.coords.first()
@@ -606,7 +606,7 @@ class SkiGraphAndRouterTest {
         val palisadesRes = SkiRouter.route(
             palisades,
             RouteOrigin.SurfacePoint(origPt.lat, origPt.lon),
-            RouteDestination.SurfacePoint(destPt.lat, destPt.lon, "Poulsen's Gully"),
+            RouteDestination.SurfacePoint(destPt.lat, destPt.lon, "Tiegel"),
             profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
         )
         assertTrue("Expected Palisades unnamed->named route: ${palisadesRes.failureReason}", palisadesRes.routes.isNotEmpty())
@@ -614,7 +614,7 @@ class SkiGraphAndRouterTest {
         assertEquals(StepKind.ARRIVE, pRoute.steps.last().kind)
         // Verify unnamed step carries lookahead within <= 3 steps & <= 400m
         val unnamedStep = pRoute.steps.firstOrNull { RouteStepBuilder.isUnnamedEntity(it.name) }
-        assertNotNull("Expected an unnamed step on Palisades Run 249144528 -> Poulsen's Gully", unnamedStep)
+        assertNotNull("Expected an unnamed step on Palisades Run 1579458378 -> Tiegel", unnamedStep)
         val la = unnamedStep!!.lookahead
         assertNotNull("Expected lookahead target on Palisades unnamed step", la)
         assertTrue(la!!.stepsAhead in 1..3)
@@ -1782,5 +1782,558 @@ class SkiGraphAndRouterTest {
             "Expected 0 RUN/BOWL slivers on East Peak Lodge -> Dipper Express plaza walk, got ${directRoute.steps.map { it.kind to it.name }}",
             directRoute.steps.none { it.kind == StepKind.RUN || it.kind == StepKind.BOWL }
         )
+    }
+
+    @Test
+    fun wave16aMogulGladedFlagsSoftCostMultipliersFailureDiagnosisAndDistinctLiftRibbons() {
+        // 1. Real packs expose isMogul / isGladed on edges & bowls + Heavenly Mott/Killebrew routes succeed
+        val heavenlyDir = File(tempRoot, "heavenly_w16a")
+        locateSkipack("heavenly").inputStream().use { PackExtractor.extractZipToDirectory(it, heavenlyDir) }
+        val heavenly = SkiGraphStore.load(heavenlyDir)
+        assertTrue("Heavenly must contain mogul edges", heavenly.edges.any { it.isMogul })
+        assertTrue("Heavenly must contain gladed edges", heavenly.edges.any { it.isGladed })
+        assertTrue("Whistler must contain gladed bowls", whistler.bowls.any { it.isGladed })
+        assertTrue(
+            "Palisades piste:249144528 must resolve piste:name 'Poulsen's Gully'",
+            palisades.edgesByLogicalEntityId["piste:249144528"]?.firstOrNull()?.let { palisades.edges[it].name } == "Poulsen's Gully"
+        )
+
+        val dipperLiftId = "lift:313466538"
+        val dipperTop = heavenly.edgesByLogicalEntityId[dipperLiftId]!!
+            .map { heavenly.edges[it] }
+            .first { it.edgeKind == EdgeKind.LIFT_ALIGHT }
+            .toNode
+        for (targetName in listOf("Bobs Boulevard", "Outer Limits", "Stateline", "Bill's")) {
+            val targetEdge = heavenly.edges.first { it.edgeKind == EdgeKind.RUN && it.name == targetName }
+            val res = SkiRouter.route(
+                heavenly,
+                RouteOrigin.GraphNodeOrigin(dipperTop),
+                RouteDestination.LogicalEntityTarget(targetEdge.logicalEntityId, targetName, preferTop = true),
+                profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
+            )
+            assertTrue("Expected Dipper Express:top -> $targetName route: ${res.failureReason}", res.routes.isNotEmpty())
+        }
+
+        // 2. Legacy pack without is_mogul / is_gladed columns loads cleanly via PRAGMA table_info fallback
+        val legacyDir = File(tempRoot, "legacy_pack").apply { mkdirs() }
+        File(legacyDir, "manifest.json").writeText(
+            """{"resort_id":"legacy","name":"Legacy","pack_hash":"000000000000","bbox":[-120.1,39.0,-119.9,39.1],"grading_system":"NA","dem_tile_size":256,"stats":{"nodes":2,"edges":1,"bowls":1,"pois":0}}"""
+        )
+        val legacyDb = File(legacyDir, "graph.sqlite")
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${legacyDb.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE nodes (node_id INTEGER PRIMARY KEY, lat REAL, lon REAL, ele_m REAL, node_kind TEXT)")
+                st.execute("CREATE TABLE edges (edge_id INTEGER PRIMARY KEY, from_node INTEGER, to_node INTEGER, logical_entity_id TEXT, edge_kind TEXT, name TEXT, piste_ref TEXT, difficulty TEXT, base_duration_s REAL, length_m REAL, ele_delta_m REAL, avg_grade REAL, is_catwalk INTEGER, is_surface_lift INTEGER, allow_download INTEGER, geom_wkb BLOB)")
+                st.execute("CREATE TABLE bowls (bowl_id INTEGER PRIMARY KEY, logical_entity_id TEXT, name TEXT, difficulty TEXT, poly_wkb BLOB)")
+                st.execute("CREATE TABLE pois (poi_id INTEGER PRIMARY KEY, name TEXT, category TEXT, lat REAL, lon REAL, anchor_node_id INTEGER)")
+                st.execute("INSERT INTO nodes VALUES (1, 39.000, -120.000, 3000.0, 'PISTE'), (2, 39.002, -120.000, 2900.0, 'PISTE')")
+                st.execute("INSERT INTO edges VALUES (1, 1, 2, 'piste:1', 'RUN', 'Old Run', '', 'blue', 20.0, 220.0, -100.0, -0.45, 0, 0, 0, X'')")
+                st.execute("INSERT INTO bowls VALUES (1, 'piste:2', 'Old Bowl', 'black', X'')")
+            }
+        }
+        val legacyGraph = SkiGraphStore.load(legacyDir)
+        assertEquals(1, legacyGraph.edgeCount)
+        assertFalse(legacyGraph.edges.first().isMogul)
+        assertFalse(legacyGraph.edges.first().isGladed)
+        assertEquals(1, legacyGraph.bowls.size)
+        assertFalse(legacyGraph.bowls.first().isMogul)
+        assertFalse(legacyGraph.bowls.first().isGladed)
+
+        // 3. Soft 4.0x cost multiplier on avoidMoguls / avoidGlades + syntheticBowlEdge propagation + failure diagnosis
+        val manifest = PackManifest("w16a", "Wave 16A", "h", listOf(-120.1, 39.0, -119.9, 39.1), GradingSystem.NA, 256, PackStats())
+        val p1 = GeoPoint(39.0000, -120.0000)
+        val p2 = stepPoint(p1, 0.0, 200.0)
+        val p3 = stepPoint(p2, 90.0, 200.0)
+        val pIso = stepPoint(p1, 270.0, 500.0)
+        val nodes = listOf(
+            GraphNode(1L, p1.lat, p1.lon, 3000.0, NodeKind.PISTE),
+            GraphNode(2L, p2.lat, p2.lon, 2920.0, NodeKind.PISTE),
+            GraphNode(3L, p2.lat, p2.lon, 2920.0, NodeKind.POI),
+            GraphNode(4L, pIso.lat, pIso.lon, 2800.0, NodeKind.POI),
+            GraphNode(5L, p3.lat, p3.lon, 2860.0, NodeKind.BOWL_PORTAL)
+        )
+        val mogulEdge = GraphEdge(
+            1L, 1L, 2L, 0, 1, "piste:mogul", EdgeKind.RUN, "Bump Run", "", RawDifficulty.BLACK,
+            20.0, 200.0, -80.0, -0.40, false, false, false, listOf(p1, p2),
+            isMogul = true, isGladed = false
+        )
+        val gladeEdge = GraphEdge(
+            2L, 1L, 2L, 0, 1, "piste:glade", EdgeKind.RUN, "Tree Line", "", RawDifficulty.BLACK,
+            20.0, 200.0, -80.0, -0.40, false, false, false, listOf(p1, p2),
+            isMogul = false, isGladed = true
+        )
+        val groomedBypass = GraphEdge(
+            3L, 1L, 2L, 0, 1, "piste:groomed", EdgeKind.RUN, "Groomer", "", RawDifficulty.BLACK,
+            35.0, 260.0, -80.0, -0.31, false, false, false, listOf(p1, p2),
+            isMogul = false, isGladed = false
+        )
+        val poiWalk = GraphEdge(
+            4L, 2L, 3L, 1, 2, "poi_walk:3", EdgeKind.WALK_CONNECTOR, "Base", "", RawDifficulty.WALK,
+            2.0, 2.0, 0.0, 0.0, false, false, false, listOf(p2, p2)
+        )
+        val gladedBowl = BowlPolygon(
+            1L,
+            "piste:gbowl",
+            "Gladed Bowl",
+            RawDifficulty.BLACK,
+            listOf(
+                PolygonWithHoles(
+                    listOf(
+                        GeoPoint(38.999, -120.001),
+                        GeoPoint(39.003, -120.001),
+                        GeoPoint(39.003, -119.996),
+                        GeoPoint(38.999, -119.996),
+                        GeoPoint(38.999, -120.001)
+                    ),
+                    emptyList()
+                )
+            ),
+            isMogul = true,
+            isGladed = true
+        )
+        val gBowlEdge = GraphEdge(
+            5L, 1L, 5L, 0, 4, "piste:gbowl", EdgeKind.BOWL_EDGE, "Gladed Bowl", "", RawDifficulty.BLACK,
+            25.0, 200.0, -60.0, -0.30, false, false, false, listOf(p1, p3),
+            isMogul = true, isGladed = true
+        )
+        val basePoi = com.malamute.ski.graph.SkiPoi(1L, "Base Lodge", "lodge", p2.lat, p2.lon, 3L)
+        val isoPoi = com.malamute.ski.graph.SkiPoi(2L, "Island Lodge", "lodge", pIso.lat, pIso.lon, 4L)
+        val g = SkiGraph(manifest, nodes, listOf(mogulEdge, gladeEdge, groomedBypass, poiWalk, gBowlEdge), listOf(gladedBowl), listOf(basePoi, isoPoi))
+
+        val (_, baseMogulCost) = SkiRouter.computeEdgeEtaAndCost(g, mogulEdge, RouteTradeOff.FASTEST, RiderProfile(), GraphOverlay())
+        val (_, avoidMogulCost) = SkiRouter.computeEdgeEtaAndCost(g, mogulEdge, RouteTradeOff.FASTEST, RiderProfile(avoidMoguls = true), GraphOverlay())
+        assertEquals(baseMogulCost * 4.0, avoidMogulCost, 1e-6)
+
+        val (_, baseGladeCost) = SkiRouter.computeEdgeEtaAndCost(g, gladeEdge, RouteTradeOff.FASTEST, RiderProfile(), GraphOverlay())
+        val (_, avoidGladeCost) = SkiRouter.computeEdgeEtaAndCost(g, gladeEdge, RouteTradeOff.FASTEST, RiderProfile(avoidGlades = true), GraphOverlay())
+        assertEquals(baseGladeCost * 4.0, avoidGladeCost, 1e-6)
+
+        // With both avoidMoguls + avoidGlades, soft 4x penalty picks Groomer (35s vs 80s)
+        val preferGroomer = SkiRouter.route(
+            g,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(basePoi),
+            RiderProfile(maxDifficulty = DifficultyTier.BLACK, avoidMoguls = true, avoidGlades = true)
+        )
+        assertEquals("piste:groomed", preferGroomer.routes.first().steps.first().primaryEntityId)
+
+        // Soft penalty never hard-filters when Groomer is blocked (still routes over mogul/glade!)
+        val soleMogulAllowed = SkiRouter.route(
+            g,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(basePoi),
+            RiderProfile(maxDifficulty = DifficultyTier.BLACK, avoidMoguls = true, avoidGlades = true),
+            GraphOverlay().withAvoided("piste:groomed").withAvoided("piste:glade")
+        )
+        assertTrue(soleMogulAllowed.routes.isNotEmpty())
+        assertEquals("piste:mogul", soleMogulAllowed.routes.first().steps.first().primaryEntityId)
+
+        // syntheticBowlEdge propagates BowlPolygon isMogul & isGladed flags
+        val bowlSplit = VirtualEdgeSplitter.prepareSplitQuery(
+            g,
+            RouteOrigin.SurfacePoint(39.0000, -120.0005),
+            RouteDestination.PoiTarget(basePoi),
+            GraphOverlay()
+        )
+        val synthBowl = bowlSplit.outgoingFromOrigin.firstOrNull { it.isBowlInteriorShortcut }?.baseEdge
+        assertNotNull(synthBowl)
+        assertTrue(synthBowl!!.isMogul)
+        assertTrue(synthBowl.isGladed)
+
+        // SkiRouter error reason distinguishes disconnect vs avoided vs difficulty cap
+        val disconnectedRes = SkiRouter.route(
+            g,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(isoPoi),
+            RiderProfile(maxDifficulty = DifficultyTier.BLUE)
+        )
+        assertEquals("No connected route available to Island Lodge", disconnectedRes.failureReason)
+
+        val avoidedRes = SkiRouter.route(
+            g,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(basePoi),
+            RiderProfile(maxDifficulty = DifficultyTier.BLACK),
+            GraphOverlay().withAvoided("piste:mogul").withAvoided("piste:glade").withAvoided("piste:groomed")
+        )
+        assertEquals("No open route with current avoided runs", avoidedRes.failureReason)
+
+        val closedRes = SkiRouter.route(
+            g,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(basePoi),
+            RiderProfile(maxDifficulty = DifficultyTier.BLACK),
+            GraphOverlay(liveClosedEntityIds = setOf("piste:mogul", "piste:glade", "piste:groomed"))
+        )
+        assertEquals("No open route due to resort closures", closedRes.failureReason)
+
+        val capRes = SkiRouter.route(
+            g,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(basePoi),
+            RiderProfile(maxDifficulty = DifficultyTier.BLUE)
+        )
+        assertEquals("No open route within Blue difficulty cap", capRes.failureReason)
+
+        // 4. buildLegRibbons keeps distinct consecutive lifts separate
+        val l1 = GraphNode(1L, p1.lat, p1.lon, 2500.0, NodeKind.GROUND_STATION)
+        val l2 = GraphNode(2L, p2.lat, p2.lon, 2700.0, NodeKind.GROUND_STATION)
+        val l3 = GraphNode(3L, p3.lat, p3.lon, 2950.0, NodeKind.GROUND_STATION)
+        val liftGraph = SkiGraph(
+            manifest,
+            listOf(l1, l2, l3),
+            listOf(
+                GraphEdge(1L, 1L, 2L, 0, 1, "lift:10", EdgeKind.LIFT_RIDE, "Lower Lift", "", RawDifficulty.LIFT, 120.0, 500.0, 200.0, 0.4, false, false, false, listOf(p1, p2)),
+                GraphEdge(2L, 2L, 3L, 1, 2, "lift:20", EdgeKind.LIFT_RIDE, "Upper Lift", "", RawDifficulty.LIFT, 150.0, 600.0, 250.0, 0.4, false, false, false, listOf(p2, p3))
+            ),
+            emptyList(),
+            emptyList()
+        )
+        val twoLiftRoute = RouteStepBuilder.buildRoute(
+            graph = liftGraph,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Summit",
+            segments = listOf(seg(liftGraph, 1L), seg(liftGraph, 2L)),
+            fallbackEndPoint = p3,
+            profile = RiderProfile(),
+            overlay = GraphOverlay()
+        )
+        assertEquals(2, twoLiftRoute.legRibbons.size)
+        assertEquals(listOf("lift:10", "lift:20"), twoLiftRoute.legRibbons.map { it.logicalEntityId })
+
+        // 5. SkiRouter preset vs explicit switch honesty:
+        // Selecting Snowboarder preset then explicitly turning OFF avoidCatwalks / avoidSurfaceLifts
+        // must NOT secretly penalize catwalks or surface lifts on FASTEST or EASIER.
+        val catwalkEdge = GraphEdge(
+            10L, 1L, 2L, 0, 1, "piste:catwalk", EdgeKind.RUN, "Long Flat", "", RawDifficulty.GREEN,
+            30.0, 200.0, -5.0, -0.025, true, false, false, listOf(p1, p2)
+        )
+        val surfaceLiftEdge = GraphEdge(
+            11L, 1L, 2L, 0, 1, "lift:tbar", EdgeKind.LIFT_RIDE, "Alpine T-Bar", "", RawDifficulty.LIFT,
+            100.0, 400.0, 120.0, 0.30, false, true, false, listOf(p1, p2)
+        )
+        val skierBaseProfile = RiderProfile(
+            riderType = RiderType.SKIER,
+            avoidCatwalks = false,
+            avoidSurfaceLifts = false
+        )
+        val boardExplicitOffProfile = RiderProfile(
+            riderType = RiderType.SNOWBOARDER,
+            avoidCatwalks = false,
+            avoidSurfaceLifts = false
+        )
+        val boardPresetProfile = RiderProfile().applyPreset(RiderType.SNOWBOARDER)
+
+        for (tradeOff in listOf(RouteTradeOff.FASTEST, RouteTradeOff.EASIER)) {
+            val (_, skierCatCost) = SkiRouter.computeEdgeEtaAndCost(g, catwalkEdge, tradeOff, skierBaseProfile, GraphOverlay())
+            val (_, boardOffCatCost) = SkiRouter.computeEdgeEtaAndCost(g, catwalkEdge, tradeOff, boardExplicitOffProfile, GraphOverlay())
+            assertEquals(
+                "Snowboarder with avoidCatwalks=false must not secretly penalize catwalks on $tradeOff",
+                skierCatCost,
+                boardOffCatCost,
+                1e-6
+            )
+            val (_, boardOnCatCost) = SkiRouter.computeEdgeEtaAndCost(g, catwalkEdge, tradeOff, boardPresetProfile, GraphOverlay())
+            assertTrue(boardOnCatCost > boardOffCatCost)
+
+            val (_, skierSurfCost) = SkiRouter.computeEdgeEtaAndCost(g, surfaceLiftEdge, tradeOff, skierBaseProfile, GraphOverlay())
+            val (_, boardOffSurfCost) = SkiRouter.computeEdgeEtaAndCost(g, surfaceLiftEdge, tradeOff, boardExplicitOffProfile, GraphOverlay())
+            assertEquals(
+                "Snowboarder with avoidSurfaceLifts=false must not secretly penalize surface lifts on $tradeOff",
+                skierSurfCost,
+                boardOffSurfCost,
+                1e-6
+            )
+            val (_, boardOnSurfCost) = SkiRouter.computeEdgeEtaAndCost(g, surfaceLiftEdge, tradeOff, boardPresetProfile, GraphOverlay())
+            assertTrue(boardOnSurfCost > boardOffSurfCost)
+        }
+    }
+
+    @Test
+    fun syntheticUnanchoredPoiFallsBackToSurfaceSnappingWithoutAnchorError() {
+        val stumpEdge = mammoth.edges.first {
+            it.edgeKind == EdgeKind.RUN && it.name == "Stump Alley" && it.lengthM > 300.0
+        }
+        val origPt = GeoMath.slicePolyline(stumpEdge.coords, 0.2, 0.2).first()
+        val destPt = GeoMath.slicePolyline(stumpEdge.coords, 0.8, 0.8).first()
+
+        val syntheticPoi = com.malamute.ski.graph.SkiPoi(
+            poiId = -1L,
+            name = "Information",
+            category = "information",
+            lat = destPt.lat,
+            lon = destPt.lon,
+            anchorNodeId = -1L
+        )
+
+        val split = VirtualEdgeSplitter.prepareSplitQuery(
+            mammoth,
+            RouteOrigin.SurfacePoint(origPt.lat, origPt.lon),
+            RouteDestination.PoiTarget(syntheticPoi),
+            GraphOverlay()
+        )
+        assertNull("Unanchored synthetic POI must not fail with anchor node -1 error", split.failureReason)
+        assertTrue(split.incomingToDest.isNotEmpty() || split.directEdges.isNotEmpty())
+
+        val routeRes = SkiRouter.route(
+            mammoth,
+            RouteOrigin.SurfacePoint(origPt.lat, origPt.lon),
+            RouteDestination.PoiTarget(syntheticPoi)
+        )
+        assertNull(routeRes.failureReason)
+        assertTrue("Expected route to synthetic unanchored POI", routeRes.routes.isNotEmpty())
+        assertEquals("Information", routeRes.routes.first().destinationLabel)
+    }
+
+    @Test
+    fun wave16gSearchExcludesSyntheticConnectorsAndPromotesCoalescedDifficultyAndBridgedRuns() {
+        // 1. [HIGH-1] Zero "Connector" or snap:* entries in Heavenly & Whistler search catalogs
+        val heavenlyDir = File(tempRoot, "heavenly_w16g")
+        locateSkipack("heavenly").inputStream().use { PackExtractor.extractZipToDirectory(it, heavenlyDir) }
+        val heavenly = SkiGraphStore.load(heavenlyDir)
+
+        for (graph in listOf(heavenly, whistler)) {
+            assertTrue(
+                "${graph.manifest.resort_id} searchableDestinations must contain 0 'Connector' titles",
+                graph.searchableDestinations.none { it.title.equals("Connector", ignoreCase = true) }
+            )
+            assertTrue(
+                "${graph.manifest.resort_id} searchableDestinations must contain 0 snap:* entities",
+                graph.searchableDestinations.none {
+                    (it as? SearchDestination.RunOrBowl)?.logicalEntityId?.startsWith("snap:") == true ||
+                        (it as? SearchDestination.Lift)?.logicalEntityId?.startsWith("snap:") == true
+                }
+            )
+        }
+        assertTrue(
+            DestinationSearch.search(heavenly, "Connector").none {
+                it.title.equals("Connector", ignoreCase = true) ||
+                    ((it as? SearchDestination.RunOrBowl)?.logicalEntityId?.startsWith("snap:") == true)
+            }
+        )
+
+        // Verify valid trails starting with "Lift " or "Run " (e.g. "Lift Line", "Run Out") remain searchable
+        // while synthetic snap:* RUN edges and "Connector" RUN edges are excluded.
+        val m = PackManifest("w16g", "Wave 16G", "h", listOf(-120.1, 39.0, -119.9, 39.1), GradingSystem.NA, 256, PackStats())
+        val p0 = GeoPoint(39.0000, -120.0000)
+        val p1 = stepPoint(p0, 0.0, 100.0)
+        val p2 = stepPoint(p1, 0.0, 18.0) // < 40 m bridge
+        val p3 = stepPoint(p2, 0.0, 100.0)
+        val p4 = stepPoint(p3, 18.0, 100.0)
+        val p5 = stepPoint(p4, 0.0, 25.0) // < 40 m tail double_black connector
+        val pFork = stepPoint(p3, 5.0, 90.0) // competing fork within +20 deg at p3
+        val pLiftTop = stepPoint(p5, 180.0, 300.0)
+        val pEnd = stepPoint(pLiftTop, 0.0, 20.0)
+
+        val searchNodes = listOf(
+            GraphNode(1L, p0.lat, p0.lon, 3000.0, NodeKind.PISTE),
+            GraphNode(2L, p1.lat, p1.lon, 2970.0, NodeKind.PISTE),
+            GraphNode(3L, p2.lat, p2.lon, 2965.0, NodeKind.PISTE),
+            GraphNode(4L, p3.lat, p3.lon, 2935.0, NodeKind.PISTE),
+            GraphNode(5L, p4.lat, p4.lon, 2905.0, NodeKind.PISTE),
+            GraphNode(6L, p5.lat, p5.lon, 2895.0, NodeKind.GROUND_STATION),
+            GraphNode(7L, pFork.lat, pFork.lon, 2910.0, NodeKind.PISTE),
+            GraphNode(8L, pLiftTop.lat, pLiftTop.lon, 3020.0, NodeKind.GROUND_STATION),
+            GraphNode(9L, pEnd.lat, pEnd.lon, 3015.0, NodeKind.POI)
+        )
+        val eMain1 = GraphEdge(1L, 1L, 2L, 0, 1, "piste:main", EdgeKind.RUN, "Lift Line", "", RawDifficulty.BLUE, 10.0, 100.0, -30.0, -0.30, false, false, false, listOf(p0, p1))
+        val eBridge = GraphEdge(2L, 2L, 3L, 1, 2, "snap:bridge", EdgeKind.RUN, "Connector", "", RawDifficulty.BLUE, 2.0, 18.0, -5.0, -0.28, false, false, false, listOf(p1, p2))
+        val eMain2 = GraphEdge(3L, 3L, 4L, 2, 3, "piste:main", EdgeKind.RUN, "Lift Line", "", RawDifficulty.BLUE, 10.0, 100.0, -30.0, -0.30, false, false, false, listOf(p2, p3))
+        val eMain3 = GraphEdge(4L, 4L, 5L, 3, 4, "piste:main", EdgeKind.RUN, "Lift Line", "", RawDifficulty.BLUE, 10.0, 100.0, -30.0, -0.30, false, false, false, listOf(p3, p4))
+        val eFork = GraphEdge(5L, 4L, 7L, 3, 6, "piste:side", EdgeKind.RUN, "Run Out", "", RawDifficulty.BLACK, 10.0, 90.0, -25.0, -0.28, false, false, false, listOf(p3, pFork))
+        val eCustomSnap = GraphEdge(6L, 5L, 6L, 4, 5, "snap:gate-short", EdgeKind.RUN, "Gate Spur", "", RawDifficulty.DOUBLE_BLACK, 3.0, 25.0, -10.0, -0.40, false, false, false, listOf(p4, p5))
+        val eLift = GraphEdge(7L, 6L, 8L, 5, 7, "lift:1", EdgeKind.LIFT_RIDE, "Ridge Chair", "", RawDifficulty.LIFT, 80.0, 300.0, 125.0, 0.42, false, false, false, listOf(p5, pLiftTop))
+        val eTailDoubleBlack = GraphEdge(8L, 8L, 9L, 7, 8, "snap:exit-gate", EdgeKind.RUN, "Connector", "", RawDifficulty.DOUBLE_BLACK, 3.0, 20.0, -5.0, -0.25, false, false, false, listOf(pLiftTop, pEnd))
+        val eNonSnapConnector = GraphEdge(9L, 4L, 5L, 3, 4, "piste:conn-non-snap", EdgeKind.RUN, "Connector", "", RawDifficulty.BLUE, 8.0, 60.0, -10.0, -0.17, false, false, false, listOf(p3, p4))
+
+        val g = SkiGraph(
+            m,
+            searchNodes,
+            listOf(eMain1, eBridge, eMain2, eMain3, eFork, eCustomSnap, eLift, eTailDoubleBlack, eNonSnapConnector),
+            emptyList(),
+            emptyList()
+        )
+        val searchIds = g.searchableDestinations.filterIsInstance<SearchDestination.RunOrBowl>().map { it.logicalEntityId }.toSet()
+        assertEquals(setOf("piste:main", "piste:side"), searchIds)
+
+        // Verify Pack runs/lifts summary counts (SkiGraphStore & built manifest.json) match Search exclusion identically:
+        // "Connector" (even with non-snap ID) and snap:* edges are elided, while "Lift Line" & "Run Out" count!
+        val countDir = File(tempRoot, "w16g_counts").apply { mkdirs() }
+        File(countDir, "manifest.json").writeText(
+            """{"resort_id":"w16g-cnt","name":"Counts","pack_hash":"000000000000","bbox":[-120.1,39.0,-119.9,39.1],"grading_system":"NA","dem_tile_size":256,"stats":{"nodes":9,"edges":9,"bowls":0,"pois":0,"runs":0,"lifts":0}}"""
+        )
+        val countDb = File(countDir, "graph.sqlite")
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${countDb.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE nodes (node_id INTEGER PRIMARY KEY, lat REAL, lon REAL, ele_m REAL, node_kind TEXT)")
+                st.execute("CREATE TABLE edges (edge_id INTEGER PRIMARY KEY, from_node INTEGER, to_node INTEGER, logical_entity_id TEXT, edge_kind TEXT, name TEXT, piste_ref TEXT, difficulty TEXT, base_duration_s REAL, length_m REAL, ele_delta_m REAL, avg_grade REAL, is_catwalk INTEGER, is_surface_lift INTEGER, allow_download INTEGER, geom_wkb BLOB)")
+                st.execute("CREATE TABLE bowls (bowl_id INTEGER PRIMARY KEY, logical_entity_id TEXT, name TEXT, difficulty TEXT, poly_wkb BLOB)")
+                st.execute("CREATE TABLE pois (poi_id INTEGER PRIMARY KEY, name TEXT, category TEXT, lat REAL, lon REAL, anchor_node_id INTEGER)")
+                for (n in searchNodes) {
+                    st.execute("INSERT INTO nodes VALUES (${n.nodeId}, ${n.lat}, ${n.lon}, ${n.eleM}, '${n.kind.name}')")
+                }
+                for (e in listOf(eMain1, eBridge, eMain2, eMain3, eFork, eCustomSnap, eLift, eTailDoubleBlack, eNonSnapConnector)) {
+                    st.execute(
+                        "INSERT INTO edges VALUES (${e.edgeId}, ${e.fromNode}, ${e.toNode}, '${e.logicalEntityId}', '${e.edgeKind.name}', '${e.name}', '', '${e.difficulty.wireName}', ${e.baseDurationS}, ${e.lengthM}, ${e.eleDeltaM}, ${e.avgGrade}, 0, 0, 0, X'')"
+                    )
+                }
+            }
+        }
+        val loadedCountsGraph = SkiGraphStore.load(countDir)
+        assertEquals(2, loadedCountsGraph.manifest.stats.runs)
+        assertEquals(1, loadedCountsGraph.manifest.stats.lifts)
+        assertEquals(2 to 1, SkiGraphStore.readRunLiftCounts(countDb))
+        assertTrue(heavenly.manifest.stats.runs > 0 && heavenly.manifest.stats.lifts > 0)
+
+        // 2. [MEDIUM-2] Two same-run RUN steps bridged by < 40 m snap:* EdgeKind.RUN coalesce cleanly (bridged == true)
+        val bridgedCoalesce = RouteStepBuilder.buildRoute(
+            graph = g,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Mid",
+            segments = listOf(seg(g, 1L), seg(g, 2L), seg(g, 3L)),
+            fallbackEndPoint = p3,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(
+            "Same-run segments bridged by <40m snap:* EdgeKind.RUN must coalesce into 1 step + ARRIVE",
+            2,
+            bridgedCoalesce.steps.size
+        )
+        assertEquals("Lift Line", bridgedCoalesce.steps[0].name)
+        assertEquals(218.0, bridgedCoalesce.steps[0].distanceMeters, 1.0)
+
+        // When a competing fork ("Run Out") exists at the exit of the <40m snap:* bridge, steps split AND preserve isSameRunContinuation + fork lookup
+        val bridgedWithPrefixAndFork = RouteStepBuilder.buildRoute(
+            graph = g,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Bottom",
+            segments = listOf(seg(g, 1L), seg(g, 2L), seg(g, 3L), seg(g, 4L)),
+            fallbackEndPoint = p4,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(3, bridgedWithPrefixAndFork.steps.size)
+        assertEquals("Lift Line", bridgedWithPrefixAndFork.steps[0].name)
+        assertEquals(218.0, bridgedWithPrefixAndFork.steps[0].distanceMeters, 1.0)
+        assertTrue(bridgedWithPrefixAndFork.steps[0].maneuver.isSameRunContinuation)
+        assertEquals(listOf("Run Out"), bridgedWithPrefixAndFork.steps[0].maneuver.divergingBranches.map { it.name })
+
+        // Verify line 872 collectDivergingBranches when <40m snap:* EdgeKind.RUN is prepended onto nxt after a >=40m walk
+        val pWalkStart = stepPoint(p1, 180.0, 50.0)
+        val nWalkStart = GraphNode(10L, pWalkStart.lat, pWalkStart.lon, 2970.0, NodeKind.PISTE)
+        val eLongWalk = GraphEdge(11L, 10L, 2L, 9, 1, "footway:1", EdgeKind.WALK_CONNECTOR, "Village Walk", "", RawDifficulty.WALK, 40.0, 50.0, 0.0, 0.0, false, false, false, listOf(pWalkStart, p1))
+        val eBridgeToMain3 = GraphEdge(12L, 2L, 4L, 1, 3, "snap:mid-gap", EdgeKind.RUN, "Connector", "", RawDifficulty.BLUE, 2.0, 18.0, -5.0, -0.28, false, false, false, listOf(p1, p3))
+        val gPrefixedNxt = SkiGraph(
+            m,
+            searchNodes + nWalkStart,
+            listOf(eLongWalk, eBridgeToMain3, eMain3, eFork),
+            emptyList(),
+            emptyList()
+        )
+        val prefixedForkRoute = RouteStepBuilder.buildRoute(
+            graph = gPrefixedNxt,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Bottom",
+            segments = listOf(
+                seg(gPrefixedNxt, 11L),
+                seg(gPrefixedNxt, 12L),
+                seg(gPrefixedNxt, 4L)
+            ),
+            fallbackEndPoint = p4,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(3, prefixedForkRoute.steps.size)
+        assertEquals(StepKind.WALK, prefixedForkRoute.steps[0].kind)
+        assertEquals(listOf("Run Out"), prefixedForkRoute.steps[0].maneuver.divergingBranches.map { it.name })
+
+        // 3. [MEDIUM-1] Multi-leg black + double_black coalescing (snap:killebrew-gate) AND <40m DOUBLE_BLACK connector promotion
+        val kg1 = GraphEdge(20L, 1L, 2L, 0, 1, "snap:killebrew-gate", EdgeKind.RUN, "Connector", "", RawDifficulty.BLACK, 20.0, 210.0, -15.0, -0.07, false, false, false, listOf(p0, p1))
+        val kg2 = GraphEdge(21L, 2L, 3L, 1, 2, "snap:killebrew-gate", EdgeKind.RUN, "Connector", "", RawDifficulty.DOUBLE_BLACK, 20.0, 210.0, -10.0, -0.05, false, false, false, listOf(p1, p2))
+        val gKillebrew = SkiGraph(m, searchNodes, listOf(kg1, kg2), emptyList(), emptyList())
+        val kgBuilt = RouteStepBuilder.buildRoute(
+            graph = gKillebrew,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Killebrew",
+            segments = listOf(seg(gKillebrew, 20L), seg(gKillebrew, 21L)),
+            fallbackEndPoint = p2,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(2, kgBuilt.steps.size)
+        assertEquals(RawDifficulty.DOUBLE_BLACK, kgBuilt.steps[0].difficulty)
+        assertEquals(RawDifficulty.DOUBLE_BLACK, kgBuilt.rawMaxDifficulty)
+        assertEquals(DifficultyTier.DOUBLE_BLACK, kgBuilt.maxDifficulty)
+
+        // Trailing <40m DOUBLE_BLACK connector absorbed into BLUE RUN AND trailing <40m DOUBLE_BLACK absorbed after LIFT
+        val promotedRunRoute = RouteStepBuilder.buildRoute(
+            graph = g,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Summit",
+            segments = listOf(seg(g, 4L), seg(g, 6L), seg(g, 7L), seg(g, 8L)),
+            fallbackEndPoint = pEnd,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(
+            "Absorbed <40m DOUBLE_BLACK connector must promote RUN step difficulty",
+            RawDifficulty.DOUBLE_BLACK,
+            promotedRunRoute.steps.first { it.kind == StepKind.RUN }.difficulty
+        )
+        assertEquals(RawDifficulty.DOUBLE_BLACK, promotedRunRoute.rawMaxDifficulty)
+        assertEquals(DifficultyTier.DOUBLE_BLACK, promotedRunRoute.maxDifficulty)
+
+        // Leading <40m DOUBLE_BLACK connector prepended into BLUE RUN promotes step difficulty
+        val leadingPromoRoute = RouteStepBuilder.buildRoute(
+            graph = g,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Bottom",
+            segments = listOf(seg(g, 8L).copy(fromNode = 1L, toNode = 2L, fromIndex = 0, toIndex = 1), seg(g, 3L).copy(fromNode = 2L, toNode = 4L, fromIndex = 1, toIndex = 3)),
+            fallbackEndPoint = p3,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(RawDifficulty.DOUBLE_BLACK, leadingPromoRoute.steps.first().difficulty)
+        assertEquals(RawDifficulty.DOUBLE_BLACK, leadingPromoRoute.rawMaxDifficulty)
+        assertEquals(DifficultyTier.DOUBLE_BLACK, leadingPromoRoute.maxDifficulty)
+
+        // Even if the only DOUBLE_BLACK segment is a <40m RUN absorbed into a LIFT step, route maxDifficulty sees it
+        val liftWithTailDbRoute = RouteStepBuilder.buildRoute(
+            graph = g,
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Top",
+            segments = listOf(seg(g, 7L), seg(g, 8L)),
+            fallbackEndPoint = pEnd,
+            profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK),
+            overlay = GraphOverlay()
+        )
+        assertEquals(StepKind.LIFT, liftWithTailDbRoute.steps.first().kind)
+        assertEquals(RawDifficulty.DOUBLE_BLACK, liftWithTailDbRoute.rawMaxDifficulty)
+        assertEquals(DifficultyTier.DOUBLE_BLACK, liftWithTailDbRoute.maxDifficulty)
+
+        // 4. [LOW] SkiRouter normalizes persisted RED tier on NA pack to Blue in failure copy
+        val naBlackOnlyGraph = SkiGraph(
+            m,
+            listOf(
+                GraphNode(1L, p0.lat, p0.lon, 3000.0, NodeKind.PISTE),
+                GraphNode(2L, p1.lat, p1.lon, 2940.0, NodeKind.PISTE),
+                GraphNode(3L, p1.lat, p1.lon, 2940.0, NodeKind.POI)
+            ),
+            listOf(
+                GraphEdge(1L, 1L, 2L, 0, 1, "piste:blk", EdgeKind.RUN, "Black Chute", "", RawDifficulty.BLACK, 12.0, 100.0, -60.0, -0.60, false, false, false, listOf(p0, p1)),
+                GraphEdge(2L, 2L, 3L, 1, 2, "poi_walk:3", EdgeKind.WALK_CONNECTOR, "Base", "", RawDifficulty.WALK, 2.0, 2.0, 0.0, 0.0, false, false, false, listOf(p1, p1))
+            ),
+            emptyList(),
+            listOf(com.malamute.ski.graph.SkiPoi(1L, "Base", "lodge", p1.lat, p1.lon, 3L))
+        )
+        val naRedCapRes = SkiRouter.route(
+            naBlackOnlyGraph,
+            RouteOrigin.GraphNodeOrigin(1L),
+            RouteDestination.PoiTarget(naBlackOnlyGraph.pois.first()),
+            profile = RiderProfile(maxDifficulty = DifficultyTier.RED)
+        )
+        assertTrue(naRedCapRes.routes.isEmpty())
+        assertEquals("No open route within Blue difficulty cap", naRedCapRes.failureReason)
     }
 }

@@ -1592,13 +1592,18 @@ def test_linter_synthetic_topology_and_metadata_issues(tmp_path: Path) -> None:
     #    - disconnected POI & distant POI (>250m) -> WARN
     #    - non-downloading gondola -> WARN
     def _inject_issues(conn: sqlite3.Connection) -> None:
+        ins_edge = (
+            "INSERT INTO edges (edge_id, from_node, to_node, logical_entity_id, edge_kind, name, "
+            "piste_ref, difficulty, base_duration_s, length_m, ele_delta_m, avg_grade, "
+            "is_catwalk, is_surface_lift, allow_download, geom_wkb) VALUES "
+        )
         conn.execute("UPDATE edges SET allow_download=0 WHERE logical_entity_id='lift:101'")
         # Dead-end trap: node 2 (summit ~3058m) -> node 9001 (~2850m, ~600m east, no out edges)
         conn.execute(
             "INSERT INTO nodes VALUES (9001, 37.6460, -119.0260, 2850.0, 'PISTE')"
         )
         conn.execute(
-            "INSERT INTO edges VALUES (9001, 2, 9001, 'piste:9001', 'RUN', 'Dead End Chute', '', 'blue', 40.0, 850.0, -208.0, -0.24, 0, 0, 0, X'')"
+            ins_edge + "(9001, 2, 9001, 'piste:9001', 'RUN', 'Dead End Chute', '', 'blue', 40.0, 850.0, -208.0, -0.24, 0, 0, 0, X'')"
         )
         # Reversed uphill one-way RUN (+28m) + unknown difficulty + unnamed >120m
         conn.execute(
@@ -1608,17 +1613,17 @@ def test_linter_synthetic_topology_and_metadata_issues(tmp_path: Path) -> None:
             "INSERT INTO nodes VALUES (9003, 37.6490, -119.0355, 2738.0, 'PISTE')"
         )
         conn.execute(
-            "INSERT INTO edges VALUES (9002, 9002, 9003, 'piste:9002', 'RUN', 'Run 9002', '', 'unknown', 25.0, 180.0, 28.0, 0.15, 0, 0, 0, X'')"
+            ins_edge + "(9002, 9002, 9003, 'piste:9002', 'RUN', 'Run 9002', '', 'unknown', 25.0, 180.0, 28.0, 0.15, 0, 0, 0, X'')"
         )
         conn.execute(
-            "INSERT INTO edges VALUES (9003, 9003, 1, 'piste:9003', 'RUN', 'Return Link', '', 'green', 15.0, 120.0, -38.0, -0.31, 0, 0, 0, X'')"
+            ins_edge + "(9003, 9003, 1, 'piste:9003', 'RUN', 'Return Link', '', 'green', 15.0, 120.0, -38.0, -0.31, 0, 0, 0, X'')"
         )
         # Named unreachable run start
         conn.execute(
             "INSERT INTO nodes VALUES (9004, 37.6390, -119.0350, 3100.0, 'PISTE')"
         )
         conn.execute(
-            "INSERT INTO edges VALUES (9004, 9004, 2, 'piste:9004', 'RUN', 'Unreachable Summit Entry', '', 'black', 12.0, 110.0, -42.0, -0.38, 0, 0, 0, X'')"
+            ins_edge + "(9004, 9004, 2, 'piste:9004', 'RUN', 'Unreachable Summit Entry', '', 'black', 12.0, 110.0, -42.0, -0.38, 0, 0, 0, X'')"
         )
         # Disconnected island with stranded named lift (lift:9900, base 9100 -> top 9102, >350m away)
         conn.execute("INSERT INTO nodes VALUES (9100, 37.6300, -119.0100, 2800.0, 'GROUND_STATION')")
@@ -1626,13 +1631,13 @@ def test_linter_synthetic_topology_and_metadata_issues(tmp_path: Path) -> None:
         conn.execute("INSERT INTO nodes VALUES (9102, 37.6240, -119.0100, 2950.0, 'CABIN_STATION')")
         conn.execute("INSERT INTO nodes VALUES (9103, 37.6240, -119.0100, 2950.0, 'GROUND_STATION')")
         conn.execute(
-            "INSERT INTO edges VALUES (9100, 9100, 9101, 'lift:9900', 'LIFT_BOARD', 'Ghost Lift', '', 'lift', 1.0, 1.0, 0.0, 0.0, 0, 0, 0, X'')"
+            ins_edge + "(9100, 9100, 9101, 'lift:9900', 'LIFT_BOARD', 'Ghost Lift', '', 'lift', 1.0, 1.0, 0.0, 0.0, 0, 0, 0, X'')"
         )
         conn.execute(
-            "INSERT INTO edges VALUES (9101, 9101, 9102, 'lift:9900', 'LIFT_RIDE', 'Ghost Lift', '', 'lift', 140.0, 670.0, 150.0, 0.22, 0, 0, 0, X'')"
+            ins_edge + "(9101, 9101, 9102, 'lift:9900', 'LIFT_RIDE', 'Ghost Lift', '', 'lift', 140.0, 670.0, 150.0, 0.22, 0, 0, 0, X'')"
         )
         conn.execute(
-            "INSERT INTO edges VALUES (9102, 9102, 9103, 'lift:9900', 'LIFT_ALIGHT', 'Ghost Lift', '', 'lift', 5.0, 1.0, 0.0, 0.0, 0, 0, 0, X'')"
+            ins_edge + "(9102, 9102, 9103, 'lift:9900', 'LIFT_ALIGHT', 'Ghost Lift', '', 'lift', 5.0, 1.0, 0.0, 0.0, 0, 0, 0, X'')"
         )
         # Disconnected POI (anchored on island) & far off-mountain POI (>250m)
         conn.execute(
@@ -1912,5 +1917,607 @@ def test_anchor_poi_keeps_clustered_lodge_on_hub_plaza_and_160m_centroid_radius(
         conn.close()
 
 
+def test_mogul_gladed_piste_name_and_option_a_wood_guard(tmp_path: Path) -> None:
+    import rustworkx as rx
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+
+    bbox = (-119.05, 37.62, -119.01, 37.65)
+    xml_path = tmp_path / "glade_wood.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <!-- Lift + main groomed run (2 -> 1) -->
+  <node id="1" lat="37.6450" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Base"/></node>
+  <node id="2" lat="37.6300" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Summit"/></node>
+  <way id="10"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Chair 1"/></way>
+  <way id="101"><nd ref="2"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="intermediate"/><tag k="piste:grooming" v="classic"/><tag k="name" v="Mainline"/></way>
+
+  <!-- Two non-gladed groomed branches separated by 20m across a natural=wood polygon (must NOT snap!) -->
+  <node id="10" lat="37.6380" lon="-119.0350"/>
+  <node id="11" lat="37.6410" lon="-119.0348"/>
+  <node id="12" lat="37.6380" lon="-119.0345"/>
+  <node id="13" lat="37.6410" lon="-119.0343"/>
+  <way id="102"><nd ref="2"/><nd ref="10"/><nd ref="11"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Groomed West"/></way>
+  <way id="103"><nd ref="12"/><nd ref="13"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Groomed East"/></way>
+
+  <!-- Wood barrier polygon covering area between Groomed West & East AND between Mainline & Powder Glades -->
+  <node id="20" lat="37.6370" lon="-119.03475"/>
+  <node id="21" lat="37.6420" lon="-119.03475"/>
+  <node id="22" lat="37.6420" lon="-119.03380"/>
+  <node id="23" lat="37.6370" lon="-119.03380"/>
+  <way id="500">
+    <nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="23"/><nd ref="20"/>
+    <tag k="natural" v="wood"/>
+  </way>
+
+  <!-- piste:name-only mogul;gladed run starting ~65m east of Mainline midpoint, across wood (polyline snap!) -->
+  <node id="30" lat="37.6382" lon="-119.03425"/>
+  <node id="31" lat="37.6448" lon="-119.03425"/>
+  <way id="104">
+    <nd ref="30"/><nd ref="31"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="piste:grooming" v="mogul;gladed"/>
+    <tag k="piste:name" v="Powder Glades"/>
+  </way>
+
+  <!-- Crossing run splitting Powder Glades (tests is_mogul / is_gladed propagation through splits_by_eid) -->
+  <node id="32" lat="37.6420" lon="-119.0346"/>
+  <node id="33" lat="37.6420" lon="-119.0340"/>
+  <way id="105">
+    <nd ref="32"/><nd ref="33"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="name" v="Cross Cut"/>
+  </way>
+
+  <!-- gladed=no overrides piste:grooming=gladed -->
+  <node id="40" lat="37.6330" lon="-119.0340"/>
+  <node id="41" lat="37.6340" lon="-119.0340"/>
+  <way id="106">
+    <nd ref="40"/><nd ref="41"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="piste:grooming" v="gladed"/>
+    <tag k="gladed" v="no"/>
+    <tag k="name" v="No Glade Override"/>
+  </way>
+
+  <!-- Orphaned gladed run starting 15m before crossing Mainline (tests 4c directed check) -->
+  <node id="50" lat="37.6360" lon="-119.0352"/>
+  <node id="51" lat="37.6361" lon="-119.0348"/>
+  <node id="52" lat="37.6448" lon="-119.0351"/>
+  <way id="107">
+    <nd ref="50"/><nd ref="51"/><nd ref="52"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="gladed" v="yes"/>
+    <tag k="name" v="Orphan Glades"/>
+  </way>
+
+  <!-- area=yes mogul bowl -->
+  <node id="60" lat="37.6305" lon="-119.0360"/>
+  <node id="61" lat="37.6305" lon="-119.0351"/>
+  <node id="62" lat="37.6320" lon="-119.0351"/>
+  <node id="63" lat="37.6320" lon="-119.0360"/>
+  <way id="108">
+    <nd ref="60"/><nd ref="61"/><nd ref="62"/><nd ref="63"/><nd ref="60"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="piste:grooming" v="mogul"/>
+    <tag k="area" v="yes"/>
+    <tag k="name" v="Mogul Bowl"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+    db_path = tmp_path / "glade.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path, bbox=bbox)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        # 1. piste:name fallback & split propagation for is_mogul / is_gladed
+        pg_edges = conn.execute(
+            "SELECT name, is_mogul, is_gladed FROM edges WHERE logical_entity_id='piste:104'"
+        ).fetchall()
+        assert len(pg_edges) >= 2, "Powder Glades must split at Cross Cut intersection"
+        assert all(r == ("Powder Glades", 1, 1) for r in pg_edges)
+
+        # 2. gladed=no overrides piste:grooming=gladed
+        ng_edges = conn.execute(
+            "SELECT is_mogul, is_gladed FROM edges WHERE logical_entity_id='piste:106'"
+        ).fetchall()
+        assert ng_edges == [(0, 0)]
+
+        # 3. Bowl & BOWL_EDGE flags
+        bowl_row = conn.execute(
+            "SELECT name, is_mogul, is_gladed FROM bowls WHERE logical_entity_id='piste:108'"
+        ).fetchone()
+        assert bowl_row == ("Mogul Bowl", 1, 0)
+        bowl_edges = conn.execute(
+            "SELECT is_mogul, is_gladed FROM edges WHERE logical_entity_id='piste:108' AND edge_kind='BOWL_EDGE'"
+        ).fetchall()
+        assert len(bowl_edges) > 0 and all(r == (1, 0) for r in bowl_edges)
+
+        # 4. Option A wood guard blocks non-gladed snap:* between Groomed West (node 11) and Groomed East (node 13)
+        non_gladed_wood_snaps = conn.execute(
+            """
+            SELECT e.logical_entity_id
+            FROM edges e
+            JOIN edges w ON (w.from_node = e.from_node OR w.to_node = e.from_node)
+            JOIN edges ea ON (ea.from_node = e.to_node OR ea.to_node = e.to_node)
+            WHERE e.logical_entity_id LIKE 'snap:%'
+              AND e.edge_kind = 'WALK_CONNECTOR'
+              AND ((w.name = 'Groomed West' AND ea.name = 'Groomed East')
+                   OR (w.name = 'Groomed East' AND ea.name = 'Groomed West'))
+            """
+        ).fetchall()
+        assert non_gladed_wood_snaps == []
+
+        # 5. Powder Glades & Orphan Glades are both reachable from Mainline (main_scc) via RUN connectors
+        nodes = {r[0] for r in conn.execute("SELECT node_id FROM nodes").fetchall()}
+        all_edges = conn.execute("SELECT from_node, to_node FROM edges").fetchall()
+        g = rx.PyDiGraph()
+        n2i = {nid: g.add_node(nid) for nid in nodes}
+        for u, v in all_edges:
+            g.add_edge(n2i[u], n2i[v], None)
+        main_scc = set(max(rx.strongly_connected_components(g), key=len))
+        main_nids = {nid for nid, idx in n2i.items() if idx in main_scc}
+
+        pg_from = conn.execute(
+            "SELECT from_node FROM edges WHERE logical_entity_id='piste:104'"
+        ).fetchall()
+        assert any(r[0] in main_nids for r in pg_from)
+        og_top = conn.execute(
+            "SELECT e.from_node FROM edges e JOIN nodes n ON e.from_node=n.node_id WHERE e.logical_entity_id='piste:107' ORDER BY n.ele_m DESC LIMIT 1"
+        ).fetchone()[0]
+        assert og_top in main_nids
+    finally:
+        conn.close()
 
 
+def test_linter_length_weighted_unreachable_and_canyon_cluster(tmp_path: Path) -> None:
+    from malamute_pack.linter import lint_skipack, should_fail
+
+    clean_sp = build_pack_for_resort(
+        "mammoth",
+        FIXTURES / "mammoth.osm.xml",
+        tmp_path / "dem",
+        tmp_path / "clean_out",
+        patch_file=None,
+        fallback_ele_fn=_mammoth_ele,
+    )
+
+    def _inject_apron_and_canyon(conn: sqlite3.Connection) -> None:
+        # 10% exit apron reachable: 8001 (290m, unreachable) -> node 1 (in main_scc) -> node 8003 (25m, reachable from main_scc!)
+        base_id = conn.execute(
+            "SELECT from_node FROM edges WHERE edge_kind='LIFT_BOARD' ORDER BY from_node LIMIT 1"
+        ).fetchone()[0]
+        b_lat, b_lon, b_ele = conn.execute(
+            "SELECT lat, lon, ele_m FROM nodes WHERE node_id=?", (base_id,)
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO nodes VALUES (8001, ?, ?, ?, 'PISTE')",
+            (b_lat - 0.0025, b_lon + 0.0005, b_ele + 190.0),
+        )
+        conn.execute(
+            "INSERT INTO nodes VALUES (8003, ?, ?, ?, 'PISTE')",
+            (b_lat + 0.00022, b_lon + 0.0001, b_ele - 5.0),
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (8001, 8001, ?, 'piste:8001', 'RUN', 'Exit Apron Chute', '', 'double_black', 20.0, 290.0, -190.0, -0.65, 0, 0, 0, X'', 0, 1)",
+            (base_id,),
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (8002, ?, 8003, 'piste:8001', 'RUN', 'Exit Apron Chute', '', 'double_black', 2.0, 25.0, -5.0, -0.20, 0, 0, 0, X'', 0, 1)",
+            (base_id,),
+        )
+        # Add 5 more gladed unreachable chutes within 350m draining to base_id -> 6 gladed cluster ERROR!
+        for k in range(5):
+            nid = 8100 + k
+            eid = 8100 + k
+            conn.execute(
+                "INSERT INTO nodes VALUES (?, ?, ?, ?, 'PISTE')",
+                (nid, b_lat - 0.0024 + k * 0.00015, b_lon + 0.0007, b_ele + 185.0),
+            )
+            conn.execute(
+                "INSERT INTO edges VALUES (?, ?, ?, ?, 'RUN', ?, '', 'double_black', 25.0, 300.0, -185.0, -0.61, 0, 0, 0, X'', 0, 1)",
+                (eid, nid, base_id, f"piste:{eid}", f"Canyon Chute {k}"),
+            )
+
+    canyon_sp = _repack_skipack_with_sqlite(
+        clean_sp, tmp_path / "canyon_cluster.skipack", _inject_apron_and_canyon
+    )
+    rep = lint_skipack(canyon_sp)
+    apron_finding = next(
+        f for f in rep.findings if f.code == "UNREACHABLE_RUN_START" and f.entity_id == "piste:8001"
+    )
+    assert apron_finding.metrics["gap_kind"] == "unreachable_run"
+    assert apron_finding.metrics["reachable_fraction"] < 0.15
+    assert any(
+        f.code == "UNROUTABLE_CANYON_CLUSTER" and f.severity == "ERROR"
+        for f in rep.findings
+    )
+    assert any(f.code == "MISSING_BOWL_COVERAGE" for f in rep.findings)
+    assert should_fail([rep], "error") is True
+
+    # Verify un-patched Heavenly (only when Heavenly's local z14 DEM tiles are cached) triggers UNROUTABLE_CANYON_CLUSTER ERROR
+    from malamute_pack.dem import tiles_for_bbox
+    from malamute_pack.resorts import get_resort
+
+    dem_cache = Path(__file__).resolve().parent.parent / "cache" / "dem"
+    heavenly_z14_tiles = tiles_for_bbox(get_resort("heavenly").bbox, 14)
+    has_heavenly_dem = dem_cache.is_dir() and all(
+        (dem_cache / str(z) / str(x) / f"{y}.png").is_file()
+        for z, x, y in heavenly_z14_tiles
+    )
+    if has_heavenly_dem:
+        unpatched_heavenly = build_pack_for_resort(
+            "heavenly",
+            FIXTURES / "heavenly.osm.xml.gz",
+            dem_cache,
+            tmp_path / "unpatched",
+            patch_file=None,
+        )
+        # Strip synthetic glade connectors on Killebrew Canyon or verify Killebrew cluster without patch:
+        def _drop_killebrew_gate(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """DELETE FROM edges WHERE logical_entity_id LIKE 'snap:%'
+                   AND (from_node IN (SELECT from_node FROM edges WHERE name IN ('Outer Limits','The Fingers','Ramarah''s','Stateline','Pipeline','Meadows','Boundry Chutes'))
+                        OR to_node IN (SELECT from_node FROM edges WHERE name IN ('Outer Limits','The Fingers','Ramarah''s','Stateline','Pipeline','Meadows','Boundry Chutes')))"""
+            )
+        broken_killebrew = _repack_skipack_with_sqlite(
+            unpatched_heavenly, tmp_path / "broken_killebrew.skipack", _drop_killebrew_gate
+        )
+        krep = lint_skipack(broken_killebrew)
+        assert any(
+            f.code == "UNROUTABLE_CANYON_CLUSTER" and f.severity == "ERROR"
+            for f in krep.findings
+        )
+
+
+def test_stage_4g_non_planar_exclusion_and_replaced_eids_wave_deferral(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+
+    bbox = (-119.05, 37.62, -119.01, 37.65)
+    xml_path = tmp_path / "stage4g.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.6450" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Base"/></node>
+  <node id="2" lat="37.6300" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Summit"/></node>
+  <way id="10"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Chair 1"/></way>
+
+  <!-- Primary reachable feeder run (2 -> 1) -->
+  <node id="3" lat="37.6375" lon="-119.0350"/>
+  <way id="101"><nd ref="2"/><nd ref="3"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="intermediate"/><tag k="name" v="Primary Feeder"/></way>
+
+  <!-- Non-planar bridge way running close east of glade chutes (~25m away, must NOT be split!) -->
+  <node id="4" lat="37.6345" lon="-119.0347"/>
+  <node id="5" lat="37.6365" lon="-119.0347"/>
+  <way id="102"><nd ref="2"/><nd ref="4"/><nd ref="5"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="bridge" v="yes"/><tag k="name" v="Bridge Span"/></way>
+
+  <!-- Farther secondary reachable feeder run (~140m east of chutes) -->
+  <node id="6" lat="37.6340" lon="-119.0332"/>
+  <way id="103"><nd ref="2"/><nd ref="6"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="intermediate"/><tag k="name" v="Far East Run"/></way>
+
+  <!-- Two gladed chutes (~35m from Primary Feeder edge 2->3, ~140m from Far East Run).
+       Chute A splits Primary Feeder in wave 0; Chute B must defer to wave 1 and snap to the
+       newly split Primary Feeder segment (~35m), NOT take the ~140m Far East Run in wave 0. -->
+  <node id="20" lat="37.6335" lon="-119.03465"/>
+  <node id="21" lat="37.6370" lon="-119.03465"/>
+  <way id="201"><nd ref="20"/><nd ref="21"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="black"/><tag k="gladed" v="yes"/><tag k="name" v="Glade A"/></way>
+
+  <node id="22" lat="37.6345" lon="-119.03460"/>
+  <node id="23" lat="37.6372" lon="-119.03460"/>
+  <way id="202"><nd ref="22"/><nd ref="23"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="black"/><tag k="gladed" v="yes"/><tag k="name" v="Glade B"/></way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+    db_path = tmp_path / "stage4g.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path, bbox=bbox)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        # 1. Bridge Span (piste:102) must NOT be split mid-span by stage 4g
+        bridge_edges = conn.execute(
+            "SELECT edge_id, from_node, to_node FROM edges WHERE logical_entity_id='piste:102'"
+        ).fetchall()
+        assert len(bridge_edges) == 3, f"Bridge Span should retain its 3 original segments without 4g splitting, got {bridge_edges}"
+        # Specifically ensure Bridge Span's interior non-planar nodes (those not touched by lifts/portals) have zero snap:* edges
+        interior_bridge = conn.execute(
+            """SELECT DISTINCT n.node_id FROM nodes n
+               JOIN edges e ON (e.from_node = n.node_id OR e.to_node = n.node_id)
+               WHERE e.logical_entity_id = 'piste:102'
+                 AND n.node_id NOT IN (SELECT from_node FROM edges WHERE logical_entity_id = 'lift:10')
+                 AND n.node_id NOT IN (SELECT to_node FROM edges WHERE logical_entity_id = 'lift:10')
+                 AND n.node_id IN (SELECT from_node FROM edges WHERE logical_entity_id LIKE 'snap:%'
+                                   UNION SELECT to_node FROM edges WHERE logical_entity_id LIKE 'snap:%')"""
+        ).fetchall()
+        assert interior_bridge == [], f"Non-planar bridge interior nodes must never receive snap:* connectors: {interior_bridge}"
+
+        # 2. Both Glade A & Glade B reach main_scc and their entry connectors stay short (< 80m from Primary Feeder, NOT ~140m from Far East Run)
+        for glade_lid in ("piste:201", "piste:202"):
+            top_nid = conn.execute(
+                "SELECT e.from_node FROM edges e JOIN nodes n ON e.from_node=n.node_id WHERE e.logical_entity_id=? ORDER BY n.ele_m DESC LIMIT 1",
+                (glade_lid,),
+            ).fetchone()[0]
+            in_snaps = conn.execute(
+                "SELECT length_m FROM edges WHERE to_node=? AND logical_entity_id LIKE 'snap:%'",
+                (top_nid,),
+            ).fetchall()
+            assert in_snaps, f"Expected incoming snap connector for {glade_lid}"
+            assert all(r[0] < 80.0 for r in in_snaps), f"{glade_lid} snapped to worse far edge instead of deferring wave: {in_snaps}"
+    finally:
+        conn.close()
+
+
+def test_synthetic_patch_validation_walk_speed_and_linter_unnamed(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+    from malamute_pack.linter import _is_unnamed
+    from malamute_pack.patches import PatchConfigError
+
+    # 1. _is_unnamed matches ^Run \d+$ / ^Lift \d+$ only, never real trails named "Lift Line"
+    assert _is_unnamed("") is True
+    assert _is_unnamed("Run 12345") is True
+    assert _is_unnamed("Lift 99") is True
+    assert _is_unnamed("Lift Line") is False
+    assert _is_unnamed("Run Out") is False
+
+    # 2. Invalid synthetic patch edge_kind / difficulty / endpoint_coords rejected at load_patches
+    bad_kind_yaml = tmp_path / "bad_kind.yaml"
+    bad_kind_yaml.write_text(
+        """patches:
+  bad_kind:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 1
+    to_osm_node: 2
+    endpoint_coords:
+      - [37.650, -119.035]
+      - [37.649, -119.035]
+    edge_kind: LIFT_RIDE
+    difficulty: black
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(PatchConfigError):
+        load_patches(bad_kind_yaml)
+
+    bad_diff_yaml = tmp_path / "bad_diff.yaml"
+    bad_diff_yaml.write_text(
+        """patches:
+  bad_diff:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 1
+    to_osm_node: 2
+    endpoint_coords:
+      - [37.650, -119.035]
+      - [37.649, -119.035]
+    edge_kind: RUN
+    difficulty: triple_black
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(PatchConfigError):
+        load_patches(bad_diff_yaml)
+
+    bad_ep_yaml = tmp_path / "bad_ep.yaml"
+    bad_ep_yaml.write_text(
+        """patches:
+  bad_ep:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 1
+    to_osm_node: 2
+    endpoint_coords:
+      - [37.650, -119.035]
+    edge_kind: RUN
+    difficulty: black
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(PatchConfigError):
+        load_patches(bad_ep_yaml)
+
+    # 3. Missing piste_osm_node_to_graph_node endpoint raises ValueError instead of silent continue;
+    #    valid WALK_CONNECTOR synthetic patch computes duration at 1.2 m/s
+    xml_path = tmp_path / "synth_walk.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.6450" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Base"/></node>
+  <node id="2" lat="37.6400" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Mid"/></node>
+  <node id="3" lat="37.6420" lon="-119.0350"/>
+  <node id="4" lat="37.6420" lon="-119.0345"/>
+  <node id="999" lat="37.6430" lon="-119.0340"/>
+  <way id="10"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Chair 1"/></way>
+  <way id="101"><nd ref="2"/><nd ref="3"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Main"/></way>
+  <way id="102"><nd ref="2"/><nd ref="4"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Side"/></way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+
+    missing_yaml = tmp_path / "missing_ep.yaml"
+    missing_yaml.write_text(
+        """patches:
+  missing_ep:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 3
+    to_osm_node: 999
+    endpoint_coords:
+      - [37.6420, -119.0350]
+      - [37.6430, -119.0340]
+    edge_kind: WALK_CONNECTOR
+    difficulty: walk
+""",
+        encoding="utf-8",
+    )
+    missing_patches = load_patches(missing_yaml)
+    validate_patches(missing_patches, osm_data)
+    with pytest.raises(ValueError, match="piste_osm_node_to_graph_node"):
+        build_graph_sqlite(osm_data, sampler, tmp_path / "missing.sqlite", patches=missing_patches)
+
+    walk_yaml = tmp_path / "walk_patch.yaml"
+    walk_yaml.write_text(
+        """patches:
+  walk_link:
+    local_only: true
+    osm_type: synthetic
+    from_osm_node: 3
+    to_osm_node: 4
+    endpoint_coords:
+      - [37.6420, -119.0350]
+      - [37.6420, -119.0345]
+    edge_kind: WALK_CONNECTOR
+    difficulty: walk
+    logical_entity_id: "snap:walk-test"
+""",
+        encoding="utf-8",
+    )
+    walk_patches = load_patches(walk_yaml)
+    validate_patches(walk_patches, osm_data)
+    walk_db = tmp_path / "walk.sqlite"
+    build_graph_sqlite(osm_data, sampler, walk_db, patches=walk_patches)
+    conn = sqlite3.connect(walk_db)
+    try:
+        row = conn.execute(
+            "SELECT length_m, base_duration_s, edge_kind FROM edges WHERE logical_entity_id='snap:walk-test'"
+        ).fetchone()
+        assert row is not None
+        length_m, dur_s, kind = row
+        assert kind == "WALK_CONNECTOR"
+        assert abs(dur_s - round(length_m / 1.2, 2)) <= 0.05
+    finally:
+        conn.close()
+
+
+def test_unified_synthetic_connector_exclusion_in_counts_manifest_and_linter(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite, compute_coalesced_run_lift_counts
+    from malamute_pack.linter import lint_graph_sqlite
+
+    xml_path = tmp_path / "unified_predicates.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.6510" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Base"/></node>
+  <node id="2" lat="37.6400" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Summit"/></node>
+  <node id="3" lat="37.6455" lon="-119.0345"/>
+  <node id="4" lat="37.6455" lon="-119.0340"/>
+  <way id="101"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Chair 1"/></way>
+  <way id="201"><nd ref="2"/><nd ref="3"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Lift Line"/></way>
+  <way id="202"><nd ref="2"/><nd ref="4"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="advanced"/><tag k="name" v="Connector"/></way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+    db_path = tmp_path / "unified.sqlite"
+    res = build_graph_sqlite(osm_data, sampler, db_path)
+    # "Chair 1" -> 1 lift, "Lift Line" -> 1 run, "Connector" (even with piste:202 ID) -> excluded!
+    assert res["stats"]["runs"] == 1
+    assert res["stats"]["lifts"] == 1
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """INSERT INTO edges (edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
+                                  piste_ref, difficulty, base_duration_s, length_m, ele_delta_m, avg_grade,
+                                  is_catwalk, is_surface_lift, allow_download, geom_wkb)
+               VALUES (9999, 2, 3, 'snap:custom-gate', 'RUN', 'Gate Spur', '', 'double_black',
+                       30.0, 250.0, -50.0, -0.2, 0, 0, 0, X''),
+                      (9998, 3, 1, 'snap:long-conn', 'RUN', 'Connector', '', 'black',
+                       35.0, 300.0, -50.0, -0.17, 0, 0, 0, X'')"""
+        )
+        conn.commit()
+        runs, lifts = compute_coalesced_run_lift_counts(conn)
+        assert (runs, lifts) == (1, 1)
+    finally:
+        conn.close()
+
+    rep = lint_graph_sqlite(db_path, manifest={"resort_id": "test", "name": "Test"})
+    # Synthetic snap:* Connector must not trigger UNNAMED_MAJOR_ENTITY or UNREACHABLE_RUN_START
+    assert not any(
+        f.entity_id in ("snap:custom-gate", "snap:long-conn") for f in rep.findings
+    )
+
+    # Built .skipack internal manifest.json includes stats.runs and stats.lifts directly
+    built_sp = build_pack_for_resort(
+        "mammoth",
+        FIXTURES / "mammoth.osm.xml.gz",
+        tmp_path / "dem_m",
+        tmp_path / "out_m",
+        patch_file=PATCHES / "mammoth.yaml",
+        fallback_ele_fn=_mammoth_ele,
+    )
+    with zipfile.ZipFile(built_sp, "r") as zf:
+        inner_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+    assert inner_manifest["stats"]["runs"] > 0
+    assert inner_manifest["stats"]["lifts"] > 0
+
+
+def test_gladed_exit_connector_preserves_harder_difficulty_and_mogul(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import _piste_speed_mps, build_graph_sqlite
+
+    bbox = (-119.05, 37.62, -119.01, 37.65)
+    xml_path = tmp_path / "glade_exit_diff.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.6450" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Base"/></node>
+  <node id="2" lat="37.6300" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Summit"/></node>
+  <node id="3" lat="37.6410" lon="-119.0350"/>
+  <node id="5" lat="37.6400" lon="-119.03435"/>
+  <way id="101"><nd ref="1"/><nd ref="2"/><tag k="aerialway" v="chair_lift"/><tag k="name" v="Chair 1"/></way>
+  <way id="201"><nd ref="2"/><nd ref="3"/><nd ref="1"/><tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="intermediate"/><tag k="name" v="Blue Egress"/></way>
+  <way id="202">
+    <nd ref="2"/><nd ref="5"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="expert"/>
+    <tag k="piste:grooming" v="mogul;gladed"/>
+    <tag k="name" v="Expert Glade"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+    db_path = tmp_path / "glade_exit.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path, bbox=bbox)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        exits = conn.execute(
+            """SELECT from_node, to_node, edge_kind, difficulty, is_mogul, is_gladed, is_catwalk, length_m, base_duration_s
+               FROM edges
+               WHERE logical_entity_id LIKE 'snap:%' AND edge_kind='RUN' AND is_gladed=1"""
+        ).fetchall()
+        assert len(exits) == 1, f"Expected 1 gladed RUN exit connector, got {exits}"
+        _, _, ekind, diff, is_mog, is_glad, is_cw, length_m, dur_s = exits[0]
+        assert ekind == "RUN"
+        assert diff == "double_black"
+        assert is_mog == 1
+        assert is_glad == 1
+        expected_spd = _piste_speed_mps("double_black", bool(is_cw))
+        assert abs(dur_s - round(length_m / expected_spd, 2)) <= 0.05
+    finally:
+        conn.close()

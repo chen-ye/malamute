@@ -33,14 +33,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -93,6 +88,7 @@ fun SearchOverlay(
     onPickPinOnMap: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onSelectBaseDestination: (SearchDestination) -> Unit = onSelectDestination,
     backHandlerEnabled: Boolean = true
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -117,6 +113,10 @@ fun SearchOverlay(
     val selectAndHideKeyboard: (SearchDestination) -> Unit = { dest ->
         clearFocusAndHideKeyboard()
         onSelectDestination(dest)
+    }
+    val selectBaseAndHideKeyboard: (SearchDestination) -> Unit = { dest ->
+        clearFocusAndHideKeyboard()
+        onSelectBaseDestination(dest)
     }
     val pickPinAndHideKeyboard = {
         clearFocusAndHideKeyboard()
@@ -268,7 +268,7 @@ fun SearchOverlay(
                                 emphasized = baseDestination != null,
                                 enabled = baseDestination != null,
                                 onClick = {
-                                    baseDestination?.let(selectAndHideKeyboard)
+                                    baseDestination?.let(selectBaseAndHideKeyboard)
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -576,8 +576,7 @@ private fun SearchDestinationRow(
                         color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Terrain,
+                            SkiLiftIcon(
                                 contentDescription = "Lift",
                                 tint = if (isDark) MalamuteColors.LiftSlateNight else MalamuteColors.LiftSlate,
                                 modifier = Modifier.size(20.dp)
@@ -693,11 +692,4 @@ private fun SearchDestinationRow(
             }
         }
     }
-}
-
-private fun poiIconFor(category: String): ImageVector = when (category.lowercase()) {
-    "parking" -> Icons.Default.LocalParking
-    "restaurant", "cafe", "bar", "lodge" -> Icons.Default.Restaurant
-    "information" -> Icons.Default.Info
-    else -> Icons.Default.Place
 }

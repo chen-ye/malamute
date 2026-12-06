@@ -99,6 +99,50 @@ data class GraphNode(
     val kind: NodeKind
 )
 
+val SYNTHETIC_ENTITY_PREFIXES: List<String> = listOf(
+    "snap:",
+    "walk:",
+    "footway:",
+    "plaza:",
+    "poi_walk:"
+)
+
+val GENERIC_CONNECTOR_NAMES: Set<String> = setOf(
+    "Connector",
+    "Lift Plaza",
+    "Plaza",
+    "Footway",
+    "Mid-Station"
+)
+
+private val UNNAMED_RUN_ENTITY_REGEX = Regex("""^Run \d+$""")
+private val UNNAMED_LIFT_ENTITY_REGEX = Regex("""^Lift \d+$""")
+
+fun isSyntheticEntityId(logicalEntityId: String?): Boolean {
+    val lid = logicalEntityId?.trim() ?: return false
+    return SYNTHETIC_ENTITY_PREFIXES.any { lid.startsWith(it) }
+}
+
+fun isUnnamedSkiEntity(name: String?): Boolean {
+    val trimmed = name?.trim() ?: return true
+    if (trimmed.isEmpty()) return true
+    if (UNNAMED_RUN_ENTITY_REGEX.matches(trimmed)) return true
+    if (UNNAMED_LIFT_ENTITY_REGEX.matches(trimmed)) return true
+    return trimmed in GENERIC_CONNECTOR_NAMES
+}
+
+fun isNamedSkierRun(logicalEntityId: String?, edgeKind: EdgeKind, name: String?): Boolean =
+    edgeKind == EdgeKind.RUN &&
+        !isSyntheticEntityId(logicalEntityId) &&
+        !isUnnamedSkiEntity(name)
+
+fun isNamedLift(logicalEntityId: String?, edgeKind: EdgeKind, name: String?): Boolean {
+    val lid = logicalEntityId?.trim() ?: return false
+    return (edgeKind == EdgeKind.LIFT_RIDE || edgeKind == EdgeKind.LIFT_BOARD) &&
+        lid.startsWith("lift:") &&
+        !isUnnamedSkiEntity(name)
+}
+
 data class GraphEdge(
     val edgeId: Long,
     val fromNode: Long,
@@ -117,18 +161,15 @@ data class GraphEdge(
     val isCatwalk: Boolean,
     val isSurfaceLift: Boolean,
     val allowDownload: Boolean,
-    val coords: List<GeoPoint>
+    val coords: List<GeoPoint>,
+    val isMogul: Boolean = false,
+    val isGladed: Boolean = false
 ) {
     val isPoiWalk: Boolean
         get() = logicalEntityId.startsWith("poi_walk:")
 
     val isSyntheticConnector: Boolean
-        get() = edgeKind == EdgeKind.WALK_CONNECTOR ||
-            logicalEntityId.startsWith("snap:") ||
-            logicalEntityId.startsWith("walk:") ||
-            logicalEntityId.startsWith("footway:") ||
-            logicalEntityId.startsWith("plaza:") ||
-            logicalEntityId.startsWith("poi_walk:")
+        get() = edgeKind == EdgeKind.WALK_CONNECTOR || isSyntheticEntityId(logicalEntityId)
 
     val isFlatOrCatwalk: Boolean
         get() = isCatwalk
@@ -165,7 +206,9 @@ data class BowlPolygon(
     val logicalEntityId: String,
     val name: String,
     val difficulty: RawDifficulty,
-    val polygons: List<PolygonWithHoles>
+    val polygons: List<PolygonWithHoles>,
+    val isMogul: Boolean = false,
+    val isGladed: Boolean = false
 ) {
     fun contains(lat: Double, lon: Double): Boolean =
         polygons.any { it.contains(lat, lon) }

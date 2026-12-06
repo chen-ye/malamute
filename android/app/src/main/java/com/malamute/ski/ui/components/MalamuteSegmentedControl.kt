@@ -36,9 +36,10 @@ data class SegmentedOption<T>(
 )
 
 /**
- * Shared Material 3 segmented control adhering to Malamute's Neon Settings spec:
- * `12.dp` outer track, `9.dp` active thumb, minimum `48.dp` touch envelope, tabular numbers,
- * and clean Light/Dark contrast tokens.
+ * Shared Material 3 Expressive segmented control:
+ * - Standard (`compact = false`): `52.dp` minHeight, `16.dp` outer / `12.dp` thumb (`44.dp` thumb inside `4.dp` vertical inset)
+ * - Compact (`compact = true`): `48.dp` minHeight, `12.dp` outer / `8.dp` thumb (`40.dp` thumb inside `4.dp` vertical inset)
+ * - Full-opacity `1.dp` track outline (`SlateOutline`/`NightOutline`), tabular numbers, and clean Light/Dark contrast tokens.
  */
 @Composable
 fun <T> MalamuteSegmentedControl(
@@ -47,34 +48,37 @@ fun <T> MalamuteSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    isDark: Boolean = isSystemInDarkTheme(),
     role: Role = Role.RadioButton
 ) {
-    val isDark = isSystemInDarkTheme()
-    val trackShape = RoundedCornerShape(12.dp)
-    val thumbShape = RoundedCornerShape(9.dp)
+    val trackShape = if (compact) RoundedCornerShape(12.dp) else MaterialTheme.shapes.medium
+    val thumbShape = if (compact) MaterialTheme.shapes.small else RoundedCornerShape(12.dp)
 
+    val trackBg = if (isDark) MalamuteColors.NightSubbar else MalamuteColors.PorcelainSubbar
+    val trackBorder = if (isDark) MalamuteColors.NightOutline else MalamuteColors.SlateOutline
     val selectedThumbColor = if (isDark) MalamuteColors.PillBgNight else MalamuteColors.PorcelainSurface
     val selectedThumbBorder = if (isDark) MalamuteColors.NightOutline else MalamuteColors.SlateOutline
     val selectedTextColor = if (isDark) MalamuteColors.NightInk else MalamuteColors.SlateInk
-    val unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val unselectedTextColor = if (isDark) MalamuteColors.NightInkSecondary else MalamuteColors.SlateInkSecondary
 
-    val visualMinHeight = if (compact) 44.dp else 48.dp
-    val trackVerticalPad = if (compact) 1.dp else 3.dp
-    val thumbWrapperVerticalPad = if (compact) 2.dp else 0.dp
+    val cellMinHeight = if (compact) 48.dp else 52.dp
+    val thumbMinHeight = if (compact) 40.dp else 44.dp
     val labelFontSize = if (compact) 12.sp else 13.sp
     val labelLineHeight = if (compact) 15.sp else 16.sp
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = cellMinHeight),
         shape = trackShape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+        color = trackBg,
+        border = BorderStroke(1.dp, trackBorder)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Max)
-                .padding(horizontal = 3.dp, vertical = trackVerticalPad)
+                .padding(horizontal = 4.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -84,20 +88,20 @@ fun <T> MalamuteSegmentedControl(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .defaultMinSize(minHeight = 48.dp)
+                        .defaultMinSize(minHeight = cellMinHeight)
                         .clip(thumbShape)
                         .selectable(
                             selected = isSelected,
                             onClick = { onSelect(option.value) },
                             role = role
                         )
-                        .padding(vertical = thumbWrapperVerticalPad),
+                        .padding(vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
-                            .defaultMinSize(minHeight = visualMinHeight),
+                            .defaultMinSize(minHeight = thumbMinHeight),
                         shape = thumbShape,
                         color = if (isSelected) selectedThumbColor else Color.Transparent,
                         border = if (isSelected) BorderStroke(1.dp, selectedThumbBorder) else null

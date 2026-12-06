@@ -4,9 +4,10 @@
 Supports three complementary workflows without mutating any repository or .skipack files:
   1. Route Trace (`--from` / `--to`):
      Runs the compiled Kotlin `SkiRouter` + `RouteStepBuilder` directly on JVM bytecode when
-     `android/app/build/tmp/kotlin-classes/debug` is available (or falls back to an exact
-     pure-Python A* mirror with `--engine python`), printing raw traversed edges, built UI/voice
-     steps, maneuver angles, and automatic hub/sliver anomaly flags.
+     `android/app/build/tmp/kotlin-classes/debug` is available (or falls back to a simplified
+     pure-Python A* approximation with `--engine python` that omits 2-mode clip/unclip,
+     hub-plaza lookahead, and RouteStepBuilder coalescing), printing raw traversed edges,
+     built UI/voice steps, maneuver angles, and automatic hub/sliver anomaly flags.
   2. Hub Neighborhood Dump (`--hub` / `--radius`):
      Dumps all POIs, lift station gadgets (`GROUND_STATION` / `CABIN_STATION`), runs, `poi_walk:*`,
      `footway:*`, `snap:*`, and `walk:*` spokes within `--radius` meters of a named POI, lift,
@@ -181,13 +182,21 @@ class LoadedPack:
             self.out_edges: dict[int, list[dict[str, Any]]] = defaultdict(list)
             self.in_edges: dict[int, list[dict[str, Any]]] = defaultdict(list)
             self.edges_by_entity: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            edge_cols = {
+                str(row[1]).lower() for row in conn.execute("PRAGMA table_info(edges)")
+            }
+            has_mogul = "is_mogul" in edge_cols
+            has_gladed = "is_gladed" in edge_cols
+            edge_sql = (
+                "SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name, "
+                "piste_ref, difficulty, base_duration_s, length_m, ele_delta_m, "
+                "avg_grade, is_catwalk, is_surface_lift, allow_download, geom_wkb"
+                + (", is_mogul" if has_mogul else "")
+                + (", is_gladed" if has_gladed else "")
+                + " FROM edges"
+            )
             max_spd = 12.0
-            for r in conn.execute(
-                """SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
-                          piste_ref, difficulty, base_duration_s, length_m, ele_delta_m,
-                          avg_grade, is_catwalk, is_surface_lift, allow_download, geom_wkb
-                   FROM edges"""
-            ):
+            for r in conn.execute(edge_sql):
                 eid = int(r[0])
                 u = int(r[1])
                 v = int(r[2])
@@ -201,6 +210,11 @@ class LoadedPack:
                 length = float(r[9])
                 if dur > 0.0 and length > 0.0:
                     max_spd = max(max_spd, length / dur)
+                col_idx = 16
+                is_mogul = bool(r[col_idx]) if has_mogul else False
+                if has_mogul:
+                    col_idx += 1
+                is_gladed = bool(r[col_idx]) if has_gladed else False
                 rec = {
                     "edge_id": eid,
                     "from_node": u,
@@ -217,6 +231,8 @@ class LoadedPack:
                     "is_catwalk": bool(r[12]),
                     "is_surface_lift": bool(r[13]),
                     "allow_download": bool(r[14]),
+                    "is_mogul": is_mogul,
+                    "is_gladed": is_gladed,
                     "coords": coords,
                 }
                 self.edges[eid] = rec
@@ -579,7 +595,7 @@ def cmd_hub_inspect(pack: LoadedPack, hub_spec: str, radius_m: float, as_json: b
                 {
                     f"{ee['edge_kind']}:{ee['name']}"
                     for ee in pack.out_edges.get(tnid, []) + pack.in_edges.get(tnid, [])
-                    if not ee["logical_entity_id"].startswith(("walk:", "snap:", "poi_walk:"))
+                    if not ee["logical_entity_id"].startswith(("walk:", "snap:", "plaza:", "poi_walk:"))
                 }
             )
             targets_desc.append(f"node:{tnid}({tn['kind']}, ele={tn['ele_m']:.1f}m, touches={non_synth[:3]})")
@@ -599,7 +615,7 @@ def cmd_hub_inspect(pack: LoadedPack, hub_spec: str, radius_m: float, as_json: b
     print(f"\nRuns / Lifts / Footways / POI-Walks within {radius_m:.0f}m:")
     by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in near_edges:
-        if not e["logical_entity_id"].startswith(("walk:", "snap:")):
+        if not e["logical_entity_id"].startswith(("walk:", "snap:", "plaza:")):
             by_ent[e["logical_entity_id"]].append(e)
     for lid, es in sorted(by_ent.items(), key=lambda kv: (kv[1][0]["edge_kind"], kv[0])):
         es_sorted = sorted(es, key=lambda x: x["edge_id"])
@@ -617,12 +633,15 @@ def cmd_hub_inspect(pack: LoadedPack, hub_spec: str, radius_m: float, as_json: b
 def audit_single_pack(pack: LoadedPack) -> dict[str, Any]:
     node_entities: dict[int, set[str]] = defaultdict(set)
     for e in pack.edges.values():
-        if e["edge_kind"] in ("RUN", "BOWL_EDGE"):
+        if e["edge_kind"] in ("RUN", "BOWL_EDGE") and not e["logical_entity_id"].startswith(
+            ("snap:", "walk:", "footway:", "plaza:", "poi_walk:")
+        ):
             node_entities[e["from_node"]].add(e["logical_entity_id"])
             node_entities[e["to_node"]].add(e["logical_entity_id"])
 
     walk_star = [e for e in pack.edges.values() if e["logical_entity_id"].startswith("walk:")]
     snap_star = [e for e in pack.edges.values() if e["logical_entity_id"].startswith("snap:")]
+    plaza_star = [e for e in pack.edges.values() if e["logical_entity_id"].startswith("plaza:")]
     footways = [e for e in pack.edges.values() if e["logical_entity_id"].startswith("footway:")]
     walk_up_gt_3m = [e for e in walk_star if e["ele_delta_m"] > 3.0]
     snap_same_ent = [
@@ -631,7 +650,9 @@ def audit_single_pack(pack: LoadedPack) -> dict[str, Any]:
     snap_steep = [
         e
         for e in snap_star
-        if e["length_m"] >= 10.0 and abs(e["ele_delta_m"]) / e["length_m"] > 0.15
+        if e["edge_kind"] == "WALK_CONNECTOR"
+        and e["length_m"] >= 10.0
+        and abs(e["ele_delta_m"]) / e["length_m"] > 0.15
     ]
 
     g_stations = [nid for nid, n in pack.nodes.items() if n["kind"] == "GROUND_STATION"]
@@ -657,9 +678,10 @@ def audit_single_pack(pack: LoadedPack) -> dict[str, Any]:
         "edges": len(pack.edges),
         "walk_star_edges": len(walk_star),
         "snap_star_edges": len(snap_star),
+        "plaza_star_edges": len(plaza_star),
         "footway_edges": len(footways),
         "synthetic_edge_pct": round(
-            100.0 * (len(walk_star) + len(snap_star)) / max(1, len(pack.edges)), 1
+            100.0 * (len(walk_star) + len(snap_star) + len(plaza_star)) / max(1, len(pack.edges)), 1
         ),
         "walk_uphill_gt_3m": len(walk_up_gt_3m),
         "snap_same_entity": len(snap_same_ent),
@@ -701,6 +723,7 @@ def cmd_audit(pack_paths: list[Path], as_json: bool) -> int:
             "edges",
             "walk_star_edges",
             "snap_star_edges",
+            "plaza_star_edges",
             "walk_uphill_gt_3m",
             "snap_same_entity",
             "snap_steep_gt_15pct",
@@ -710,7 +733,7 @@ def cmd_audit(pack_paths: list[Path], as_json: bool) -> int:
             tot[k] += r[k]
     if len(rows) > 1:
         print("-" * len(hdr))
-        synth_pct = 100.0 * (tot["walk_star_edges"] + tot["snap_star_edges"]) / max(1, tot["edges"])
+        synth_pct = 100.0 * (tot["walk_star_edges"] + tot["snap_star_edges"] + tot["plaza_star_edges"]) / max(1, tot["edges"])
         print(
             f"{'TOTAL':<18} {tot['nodes']:>6} {tot['edges']:>6} {tot['walk_star_edges']:>6} "
             f"{tot['snap_star_edges']:>6} {synth_pct:>5.1f}% {tot['walk_uphill_gt_3m']:>9} "
@@ -796,13 +819,24 @@ public class MalamuteDiagBridge {
         boolean avoidCat = Boolean.parseBoolean(args[13]);
         boolean avoidSurf = Boolean.parseBoolean(args[14]);
         QueueWaitPreset waitPreset = QueueWaitPreset.valueOf(args[15]);
+        boolean avoidMoguls = Boolean.parseBoolean(args[16]);
+        boolean avoidGlades = Boolean.parseBoolean(args[17]);
         Set<String> avoided = new HashSet<>();
-        if (args.length > 16 && !args[16].isEmpty()) {
-            avoided.addAll(Arrays.asList(args[16].split(",")));
+        if (args.length > 18 && !args[18].isEmpty()) {
+            avoided.addAll(Arrays.asList(args[18].split(",")));
         }
 
         SkiGraph g = SkiGraphStore.INSTANCE.load(packDir, SkiGraphStore.INSTANCE.defaultDriver());
-        RiderProfile profile = new RiderProfile(riderType, maxDiff, avoidCat, avoidSurf, waitPreset, UnitSystem.METRIC);
+        RiderProfile profile = new RiderProfile(
+            riderType,
+            maxDiff,
+            avoidCat,
+            avoidSurf,
+            waitPreset,
+            UnitSystem.METRIC,
+            avoidMoguls,
+            avoidGlades
+        );
         GraphOverlay overlay = new GraphOverlay(avoided, Collections.emptySet(), Collections.emptySet(), Collections.emptyMap());
 
         RouteOrigin origin = parseOrigin(g, oKind, oVal, oLat, oLon);
@@ -936,6 +970,8 @@ def _run_kotlin_router(
             str(bool(args.avoid_catwalks)).lower(),
             str(bool(args.avoid_surface_lifts)).lower(),
             args.queue_wait.upper(),
+            str(bool(args.avoid_moguls)).lower(),
+            str(bool(args.avoid_glades)).lower(),
             ",".join(args.avoid or []),
         ]
         run = subprocess.run(cmd, capture_output=True, text=True)
@@ -953,19 +989,15 @@ def _python_edge_eta_and_cost(
     wait_s = float(QUEUE_WAIT_SECONDS[args.queue_wait]) if edge["edge_kind"] == "LIFT_BOARD" else 0.0
     eta_s = edge["base_duration_s"] + wait_s
     mult = 1.0
-    is_flat = edge["is_catwalk"] or (
-        edge["edge_kind"] == "RUN" and edge["length_m"] > 20.0 and edge["avg_grade"] > -0.05
-    )
+    is_flat = bool(edge["is_catwalk"])
     if edge["edge_kind"] in ("RUN", "BOWL_EDGE"):
         if is_flat:
-            if trade_off == "FEWEST_LIFTS" and args.rider == "snowboarder":
+            if trade_off == "FEWEST_LIFTS" and args.avoid_catwalks:
                 mult = max(mult, 4.5)
             elif trade_off == "FEWEST_LIFTS":
                 mult = max(mult, 3.0)
             elif args.avoid_catwalks:
                 mult = max(mult, 2.5)
-            elif args.rider == "snowboarder":
-                mult = max(mult, 1.4)
         if trade_off == "EASIER":
             d = edge["difficulty"]
             diff_mult = {
@@ -977,14 +1009,16 @@ def _python_edge_eta_and_cost(
                 "double_black": 10.0,
             }.get(d, 1.0)
             mult *= diff_mult
+        if args.avoid_moguls and edge.get("is_mogul"):
+            mult *= 4.0
+        if args.avoid_glades and edge.get("is_gladed"):
+            mult *= 4.0
 
     if edge["is_surface_lift"]:
         if trade_off == "FEWEST_LIFTS":
             mult *= 6.0
         elif args.avoid_surface_lifts:
             mult *= 5.0
-        elif args.rider == "snowboarder":
-            mult *= 2.0
 
     if edge["edge_kind"] == "LIFT_BOARD" and trade_off == "FEWEST_LIFTS":
         mult *= 3.0
@@ -1001,7 +1035,7 @@ def _run_python_router(
     dest: dict[str, Any],
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    """Pure-Python A* mirror of SkiRouter.kt for environments without compiled Kotlin classes."""
+    """Simplified pure-Python A* fallback approximation (omits 2-mode clip/unclip and RouteStepBuilder coalescing)."""
     if "node_id" not in origin:
         o_nid = min(
             (nid for nid, n in pack.nodes.items() if n["kind"] != "POI"),
@@ -1079,7 +1113,7 @@ def _run_python_router(
         sig_list: list[str] = []
         for eid in eids:
             lid = pack.edges[eid]["logical_entity_id"]
-            if lid.startswith(("snap:", "walk:")):
+            if lid.startswith(("snap:", "walk:", "plaza:")):
                 continue
             if not sig_list or sig_list[-1] != lid:
                 sig_list.append(lid)
@@ -1184,6 +1218,7 @@ def detect_route_anomalies(pack: LoadedPack, route: dict[str, Any]) -> list[str]
             )
         if (
             e
+            and e["edge_kind"] == "WALK_CONNECTOR"
             and e["logical_entity_id"].startswith("snap:")
             and e["length_m"] >= 10.0
             and abs(e["ele_delta_m"]) / e["length_m"] > 0.15
@@ -1362,8 +1397,20 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["green", "blue", "red", "black", "double_black"],
         default="double_black",
     )
-    p.add_argument("--avoid-catwalks", action="store_true")
-    p.add_argument("--avoid-surface-lifts", action="store_true")
+    p.add_argument(
+        "--avoid-catwalks",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Avoid flat traverses/catwalks (defaults to true for --rider snowboarder, false for skier).",
+    )
+    p.add_argument(
+        "--avoid-surface-lifts",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Avoid T-bars & surface lifts (defaults to true for --rider snowboarder, false for skier).",
+    )
+    p.add_argument("--avoid-moguls", action="store_true", help="Apply 4.0x soft penalty to mapped mogul runs.")
+    p.add_argument("--avoid-glades", action="store_true", help="Apply 4.0x soft penalty to mapped gladed runs.")
     p.add_argument("--queue-wait", choices=["quiet", "normal", "busy"], default="normal")
     p.add_argument("--avoid", action="append", default=[], help="Logical entity ID to block (repeatable).")
     p.add_argument("--json", action="store_true", help="Emit structured JSON output.")
@@ -1373,6 +1420,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.avoid_catwalks is None:
+        args.avoid_catwalks = args.rider == "snowboarder"
+    if args.avoid_surface_lifts is None:
+        args.avoid_surface_lifts = args.rider == "snowboarder"
 
     if args.all_packs:
         packs = sorted(DEFAULT_BUILD_DIR.glob("*.skipack"))

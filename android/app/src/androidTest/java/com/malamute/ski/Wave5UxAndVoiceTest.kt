@@ -479,8 +479,7 @@ class Wave5UxAndVoiceTest {
                                 downloadQueueState = PackDownloadQueueState(),
                                 importError = null,
                                 onSettingsChange = { settingsState = it },
-                                onUnitSystemChange = {},
-                                onOpenRiderProfile = {},
+                                onRiderProfileChange = {},
                                 onSelectPack = {},
                                 onDownloadRemotePack = {},
                                 onSyncCatalogClick = {},
@@ -560,7 +559,7 @@ class Wave5UxAndVoiceTest {
                 }
             }
 
-            // Section 1-3 visible above fold
+            // Section 1-2 + top of Section 3 (Rider & Routing) visible above fold
             waitForAccessibilityBounds("Settings")
             waitForAccessibilityBounds("Notifications & Watch")
             val watchToggleRect = waitForAccessibilityBounds("Watch Turn Alerts")
@@ -571,10 +570,8 @@ class Wave5UxAndVoiceTest {
             waitForAccessibilityBounds("On-Mountain Controls")
             waitForAccessibilityBounds("Lock-Screen Navigation")
             waitForAccessibilityBounds("Bluetooth Media Button")
-            waitForAccessibilityBounds("Rider & Units")
-            waitForAccessibilityBounds("Rider Profile")
-            waitForAccessibilityBounds("Metric (m, km)")
-            waitForAccessibilityBounds("Imperial (ft, mi)")
+            waitForAccessibilityBounds("Rider & Routing")
+            waitForAccessibilityBounds("Rider Preset")
             assertNoDisallowedSettingsStrings()
 
             // Watch sample switcher & Show Difficulty Symbols toggle + Watch setup tips disclosure + collapse on OFF
@@ -602,11 +599,29 @@ class Wave5UxAndVoiceTest {
             waitForAccessibilityBounds("Show Difficulty Symbols")
             assertTrue(settingsState.watchTurnAlertsEnabled)
 
-            // 7. Scroll to Section 4 (Maps & Resort Packs) and verify pack buttons + Out-of-Resort World Map + Wave 13B toggles
-            repeat(5) {
+            // 7. Scroll through Section 3 (Rider & Routing) & Section 4 (Maps & Resort Packs)
+            repeat(12) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
-                if ("Maps & Resort Packs" in texts && "Out-of-Resort World Map" in texts) return@repeat
-                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.30f)
+                if ("Max Difficulty" in texts && "Metric (m, km)" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f, dm.heightPixels * 0.50f)
+            }
+            waitForAccessibilityBounds("Max Difficulty")
+            waitForAccessibilityBounds("Avoid Flats / Catwalks")
+            waitForAccessibilityBounds("Avoid T-Bars & Surface Lifts")
+            waitForAccessibilityBounds("Avoid Mapped Moguls")
+            waitForAccessibilityBounds("Avoid Glades")
+            waitForAccessibilityBounds("Default Lift Wait")
+            waitForAccessibilityBounds("Metric (m, km)")
+            waitForAccessibilityBounds("Imperial (ft, mi)")
+
+            repeat(14) {
+                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+                if ("Maps & Resort Packs" in texts &&
+                    "Stream roads, lakes, towns & relief outside resort packs" in texts
+                ) {
+                    return@repeat
+                }
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f, dm.heightPixels * 0.50f)
             }
             assertNoDisallowedSettingsStrings()
             waitForAccessibilityBounds("Maps & Resort Packs")
@@ -620,10 +635,14 @@ class Wave5UxAndVoiceTest {
             tapRect(worldToggleRect)
             assertTrue(settingsState.worldBasemapEnabled)
 
-            repeat(3) {
+            repeat(6) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
-                if ("Show Trail Color on Route" in texts && "Dim Off-Route Trails" in texts) return@repeat
-                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.35f)
+                if ("Show Trail Color on Route" in texts &&
+                    "Soften unrelated runs and lifts while previewing or navigating" in texts
+                ) {
+                    return@repeat
+                }
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f, dm.heightPixels * 0.50f)
             }
             val showColorToggleRect = waitForAccessibilityBounds("Show Trail Color on Route")
             waitForAccessibilityBounds("Show difficulty colors along your route; turn off for a solid route line")
@@ -667,9 +686,14 @@ class Wave5UxAndVoiceTest {
 
             tapRect(stepPreviewPillRect)
             assertEquals(RoutePreviewMode.STEP_PREVIEW, settingsState.routePreviewMode)
+            waitUntilAccessibilityGone(timeoutMs = 3_000L) { it == "Default Speed" }
 
             // Replay .gpx Track & Custom Pack Feed URL remain reachable inside Desk Testing & Custom Feed regardless of mode
-            val deskTestingRect = waitForAccessibilityBounds("Desk Testing & Custom Feed")
+            var deskTestingRect = waitForStableAccessibilityBounds("Desk Testing & Custom Feed", settleMs = 300L)
+            if (deskTestingRect.bottom > dm.heightPixels - (72f * dm.density).toInt()) {
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.72f, dm.heightPixels * 0.48f)
+                deskTestingRect = waitForStableAccessibilityBounds("Desk Testing & Custom Feed", settleMs = 250L)
+            }
             tapRect(deskTestingRect)
             repeat(4) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
@@ -739,8 +763,7 @@ class Wave5UxAndVoiceTest {
                         downloadQueueState = PackDownloadQueueState(),
                         importError = null,
                         onSettingsChange = {},
-                        onUnitSystemChange = {},
-                        onOpenRiderProfile = {},
+                        onRiderProfileChange = {},
                         onSelectPack = { selected += it.resortId },
                         onDownloadRemotePack = {},
                         onSyncCatalogClick = {},
@@ -755,10 +778,10 @@ class Wave5UxAndVoiceTest {
             val inst = InstrumentationRegistry.getInstrumentation()
             inst.waitForIdleSync()
             val dm = targetCtx.resources.displayMetrics
-            repeat(6) {
+            repeat(20) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
                 if ("Mammoth Mountain" in texts && "Show all 4 packs" in texts) return@repeat
-                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.72f, dm.heightPixels * 0.42f)
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f, dm.heightPixels * 0.50f)
             }
 
             waitForAccessibilityBounds("Mammoth Mountain")
@@ -1017,7 +1040,6 @@ class Wave5UxAndVoiceTest {
                             isNight = false,
                             onSelectRoute = {},
                             onQueueWaitChange = {},
-                            onRiderProfileClick = {},
                             onAvoidEntity = { _, _ -> },
                             onStartNavigation = {},
                             onBack = {},
@@ -1029,22 +1051,52 @@ class Wave5UxAndVoiceTest {
 
             val inst = InstrumentationRegistry.getInstrumentation()
             inst.waitForIdleSync()
-            waitForAccessibilityBounds("Fastest")
-            waitForAccessibilityBounds("Best overall")
+            val bestNode = waitForAccessibilityNode("Best overall")
+            var bestInteractive: AccessibilityNodeInfo? = bestNode
+            while (bestInteractive != null && !bestInteractive.isClickable && !bestInteractive.isCheckable) {
+                bestInteractive = bestInteractive.parent
+            }
+            assertTrue(
+                "1-card 'Best overall' unified RouteTradeOffCard must be non-clickable/non-checkable status Surface",
+                bestInteractive == null
+            )
+            waitForAccessibilityBounds("0 lifts · 800 m · -150 m vert")
+            val allAgreedTexts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+            assertFalse("Three-way deduplicated card must render 'Best overall' instead of 'Fastest': $allAgreedTexts", "Fastest" in allAgreedTexts)
+            assertFalse("Must not render legacy 'Also ...' sublines: $allAgreedTexts", allAgreedTexts.any { it.startsWith("Also ") })
 
             inst.runOnMainSync {
                 routesState = listOf(fastOnly, easierAndFewest)
             }
             inst.waitForIdleSync()
-            waitForAccessibilityBounds("Fastest")
-            waitForAccessibilityBounds("Easier")
-            waitForAccessibilityBounds("Also fewest lifts")
+            var fastRadio: AccessibilityNodeInfo? = waitForAccessibilityNode("Fastest")
+            while (fastRadio != null && !fastRadio.isCheckable) {
+                fastRadio = fastRadio.parent
+            }
+            assertTrue(
+                "Selected 2-card RouteTradeOffCard must expose checkable RadioButton semantics",
+                fastRadio?.isCheckable == true && !fastRadio.isClickable
+            )
+            var easierRadio: AccessibilityNodeInfo? = waitForAccessibilityNode("Easier\u00A0• Fewest\u00A0Lifts")
+            while (easierRadio != null && !easierRadio.isCheckable) {
+                easierRadio = easierRadio.parent
+            }
+            assertTrue(
+                "Unselected 2-card RouteTradeOffCard must be checkable + clickable",
+                easierRadio?.isCheckable == true && easierRadio.isClickable
+            )
+            waitForAccessibilityBounds("0 lifts · 800 m")
+            waitForAccessibilityBounds("-150 m vert")
+            val skierTwoCardTexts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+            assertFalse("Must not render legacy 'Also ...' sublines: $skierTwoCardTexts", skierTwoCardTexts.any { it.startsWith("Also ") })
 
             inst.runOnMainSync {
                 riderState = riderState.copy(riderType = RiderType.SNOWBOARDER)
             }
             inst.waitForIdleSync()
-            waitForAccessibilityBounds("Also no flats")
+            waitForAccessibilityBounds("Easier\u00A0• No\u00A0Flats")
+            val boardTwoCardTexts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+            assertFalse("Must not render legacy 'Also ...' sublines: $boardTwoCardTexts", boardTwoCardTexts.any { it.startsWith("Also ") })
         }
     }
 
@@ -1124,13 +1176,13 @@ class Wave5UxAndVoiceTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val down = SystemClock.uptimeMillis()
         inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, startY, 0))
-        val steps = 4
+        val steps = 8
         for (i in 1..steps) {
             val frac = i.toFloat() / steps.toFloat()
             val y = startY + (endY - startY) * frac
-            inst.sendPointerSync(MotionEvent.obtain(down, down + i * 35L, MotionEvent.ACTION_MOVE, x, y, 0))
+            inst.sendPointerSync(MotionEvent.obtain(down, down + i * 30L, MotionEvent.ACTION_MOVE, x, y, 0))
         }
-        inst.sendPointerSync(MotionEvent.obtain(down, down + (steps + 1) * 35L, MotionEvent.ACTION_UP, x, endY, 0))
+        inst.sendPointerSync(MotionEvent.obtain(down, down + (steps + 1) * 30L, MotionEvent.ACTION_UP, x, endY, 0))
         inst.waitForIdleSync()
         Thread.sleep(200L)
     }

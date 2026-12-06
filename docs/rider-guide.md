@@ -4,7 +4,7 @@ On-mountain guide for configuring resort packs, choosing map views and orientati
 
 ---
 
-## 1. Resort Packs & Rider Profile
+## 1. Resort Packs & Rider Routing
 
 ### Installing & Switching Resort Packs
 
@@ -17,18 +17,20 @@ Open **Settings** from the gear button on the right side of the Explore status r
 - **Switching packs:** Tap any installed pack row to make it **Active** and re-center the Explore map on that resort.
 - **Removing packs:** Tap the delete icon on any installed pack row in **Offline Resort Packs** or **Settings → Maps & Resort Packs** and confirm **Remove** in the dialog to delete its offline maps and routing data (removing the active pack automatically switches to another installed pack if one is available).
 
-### Configuring Your Rider Profile
+### Configuring Rider & Routing
 
-Tap your profile chip below the Explore search bar (or tap **Rider Profile** inside **Settings → Rider & Units**):
+Open **Settings** from the gear button in the top-right of Explore and scroll to **Rider & Routing** (tapping **Back** or **Done** returns directly to the map):
 
 | Setting | Options | Effect on Routing & Display |
 |---|---|---|
-| **Discipline** | `Skier` \| `Snowboarder` | Switches the third trade-off card between **Fewest Lifts** and **No Flats**, and shapes catwalk avoidance. |
-| **Max Difficulty** | `Green`, `Blue`, (`Red` on EU packs), `Black`, `2x Black` | Filters candidate routes so steep runs above your chosen tier are excluded when alternatives exist. |
-| **Avoid Catwalks** | On \| Off | Penalizes flat traverses and narrow run-outs during route planning. |
-| **Avoid Surface Lifts** | On \| Off | Skips T-bars, platters, and rope tows when chairlifts or gondolas can reach the destination. |
-| **Units** | `Metric (m, km)` \| `Imperial (ft, mi)` | Updates turn distances, route vertical drops, spoken audio units, and watch alert units (also available directly under **Settings → Rider & Units**). |
-| **Default Lift Queue Wait** | `Quiet 2m` \| `Normal 5m` \| `Busy 12m` | Sets your baseline chairlift/gondola boarding wait for route ETAs (can be adjusted per-route in Route Preview). |
+| **Rider Preset** | `Skier` \| `Snowboarder` | Sets defaults (`Skier` keeps flats & surface lifts on; `Snowboarder` turns on **Avoid Flats** and **Avoid T-Bars** and renames the third trade-off card **No Flats**) while preserving your mogul and glade toggles. Tap **Reset** whenever customised to return to preset defaults. |
+| **Max Difficulty** | `Green`, `Blue`, (`Red` on EU packs), `Black`, `2x Black` | Filters candidate routes so steep runs above your chosen tier are excluded when alternatives exist. Also adjustable directly in Route Preview. |
+| **Avoid Flats / Catwalks** | On \| Off | Penalizes flat traverses and narrow run-outs during route planning. |
+| **Avoid T-Bars & Surface Lifts** | On \| Off | Skips T-bars, platters, and rope tows when chairlifts or gondolas can reach the destination. |
+| **Avoid Mapped Moguls** | On \| Off | Applies a soft penalty so groomed lines are preferred over mapped mogul runs while still keeping them open when no other route exists. |
+| **Avoid Glades** | On \| Off | Applies a soft penalty so open runs are preferred over mapped tree runs and gladed terrain while keeping them open when needed. |
+| **Default Lift Wait** | `Quiet 2m` \| `Normal 5m` \| `Busy 12m` | Sets your baseline chairlift/gondola boarding wait for route ETAs (can be adjusted inline in Route Preview whenever a candidate route uses lifts). |
+| **Units** | `Metric (m, km)` \| `Imperial (ft, mi)` | Updates turn distances, elevations, route vertical drops, spoken audio units, and watch alert units. |
 
 ---
 
@@ -44,7 +46,7 @@ Map surfaces stay independent from Android's system dark mode so bright daylight
 | **Online Aerial View** | `AERIAL` | Streams Esri satellite imagery beneath offline ski trails; falls back to cached tiles + `#121922` bed with an offline indicator badge if disconnected | Visual ridge, chute, and tree-line orientation when connected. |
 | **Storm / Flat-Light** | `NIGHT` | 100% offline low-glare `#10151C` canvas (optional world roads/relief outside) | Overcast storm days, twilight, dusk, and night skiing. |
 
-*(Non-map screens—Search, Rider Profile, Offline Resort Packs sheet, Avoided This Session sheet, and Settings—automatically follow Android's system Light/Dark theme.)*
+*(Non-map screens—Search, Offline Resort Packs sheet, Avoided This Session sheet, and Settings—automatically follow Android's system Light/Dark theme.)*
 
 ### Out-of-Resort World Map & Active Route Clarity
 
@@ -69,7 +71,7 @@ Tap the top button on the right-edge map rail to change how the map rotates:
 ### Picking a Destination
 
 - **Quick Base shortcut:** Tap the bottom-right **`Base · <Lot/Lodge>`** capsule in Explore to immediately preview routes back to the resort base or parking area.
-- **Tap on the map:** Tap any trail, lift, or lodge directly on the 2D map to open its detail card (`SelectedFeatureCard`), then tap **Route here** (**Route anyway** if previously avoided or on hold) or **Avoid**. Press Android Back to dismiss.
+- **Tap on the map:** Tap any trail, lift, lodge, restaurant, peak, or parking icon/label directly on the 2D map to open its card. Trails and lifts offer **Avoid** and **Route here** (**Route anyway** if previously avoided or on hold); lodges and landmarks show their category and elevation (such as `Lodge · 2,628 m`) with a full-width **Route here** button. Press Android Back to dismiss.
 - **Search Overlay:** Tap `"Search lifts, runs, lodges, GPS..."` at the top of Explore to access:
   - **Back to Base / Car** quick card
   - **Pick Pin on Map** (`Tap any trail, lift, or spot on the map`)
@@ -78,15 +80,17 @@ Tap the top button on the right-edge map rail to change how the map rotates:
 
 ### Route Preview & Trade-Off Cards
 
-The **Route Preview** sheet frames all candidate paths over the upper map (drawing your selected route in magenta-haloed difficulty segments—or a solid magenta route line if **Show Trail Color on Route** is off—and unselected alternate routes as solid cased plum-slate lines so they never mimic dashed chairlifts) and offers:
+The **Route Preview** sheet displays a pure destination icon header (`←`, the destination's landmark/difficulty/lift/base icon, and destination name), frames all candidate paths over the upper map (drawing your selected route in magenta-haloed difficulty segments—or a solid magenta route line if **Show Trail Color on Route** is off—and unselected alternate routes as solid cased plum-slate lines so they never mimic dashed chairlifts), and offers:
 
-- **Queue Wait Pills (`Quiet 2m` | `Normal 5m` | `Busy 12m`):** Adjusting wait time recomputes total ETAs live—for example, a 0-lift traverse can become faster than a 1-lift route when lifts are **Busy 12m**.
+- **1-Row `MAX` Difficulty Bar & Inline Routing Rules (`Tune`):** Tap any difficulty tier to raise or lower your max difficulty cap on the spot, or tap the **Tune** button (marked with an active dot when any routing rule or Snowboarder preset is on) to expand the inline routing tray with **[Skier | Snowboarder]**, **Avoid Flats**, **Avoid T-Bars**, **Avoid Moguls**, **Avoid Glades**, and **Reset**.
 - **Up to 3 Deduplicated Route Cards:**
-  - **Fastest:** Lowest total time given your selected Queue Wait.
+  - **Fastest:** Lowest total time given your assumed lift wait.
   - **Easier:** Lowest maximum trail difficulty available to your destination.
   - **Fewest Lifts / No Flats:** Minimizes uphill lifts (and flat catwalks for snowboarders).
-  - When two or all three strategies follow the same physical sequence of named trails and lifts (ignoring short connectors or slivers), Malamute collapses duplicate options into a 1- or 2-card layout with an agreement label (such as **Best overall** or **Also easiest**) rather than repeating near-identical cards.
-  - Each card shows the max difficulty emblem, tabular ETA, lift count, distance, vertical drop, and a proportional color-coded leg ribbon (slate for lifts, difficulty colors for downhill runs).
+  - When two or all three strategies follow the same physical sequence of named trails and lifts (ignoring short connectors or slivers), Malamute collapses duplicate options into a 1- or 2-card layout with a combined card title (such as **Fastest • No Flats**, **Easier • Fewest Lifts**, or **Best overall** when all three match) rather than repeating near-identical cards.
+  - Each card shows the max difficulty emblem, tabular ETA, lift count, distance, vertical drop, and a proportional leg ribbon using **hollow outlined capsules** for lifts, solid color bars (with centered dashes on double-black) for runs, and thin bars for walking connectors.
+  - When no route fits your current settings, the empty card offers a one-tap recovery button (**Raise cap to 2x Black**, **Manage avoids**, or **Adjust routing rules**).
+- **Assumed Lift Wait Footnote (`Assumed lift wait: Normal (5m)`):** Appears quietly beneath the route cards only when at least one candidate route rides a lift (hiding completely on zero-lift downhill routes). Tap it to expand **Quiet 2m**, **Normal 5m**, and **Busy 12m** presets and recalculate lift-dependent ETAs live—for example, a 0-lift traverse can become faster than a 1-lift route when lifts are **Busy 12m**.
 - **Expandable `Route steps`:** Tap `Route steps` to inspect coalesced turn steps and diverging forks, tap **Avoid** on any individual segment, or tap the trailing **Preview** / **Sim** pill (or any individual step) to launch into walkthrough or simulation mode.
 
 ---

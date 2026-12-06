@@ -8,6 +8,8 @@ import com.malamute.ski.graph.GraphOverlay
 import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
+import com.malamute.ski.graph.isSyntheticEntityId
+import com.malamute.ski.graph.isUnnamedSkiEntity
 import com.malamute.ski.pack.GradingSystem
 import java.util.UUID
 import kotlin.math.abs
@@ -42,30 +44,10 @@ object RouteStepBuilder {
     private const val LIFT_APRON_FOLD_MAX_M = 35.0
     private const val HUB_SLIVER_MAX_M = 35.0
 
-    private val UNNAMED_RUN_REGEX = Regex("^Run \\d+$")
-    private val UNNAMED_LIFT_REGEX = Regex("^Lift \\d+$")
-    private val GENERIC_CONNECTOR_NAMES = setOf(
-        "Connector",
-        "Lift Plaza",
-        "Plaza",
-        "Footway",
-        "Mid-Station"
-    )
-
     private fun isSyntheticSegmentEntity(logicalEntityId: String): Boolean =
-        logicalEntityId.startsWith("snap:") ||
-            logicalEntityId.startsWith("walk:") ||
-            logicalEntityId.startsWith("footway:") ||
-            logicalEntityId.startsWith("plaza:") ||
-            logicalEntityId.startsWith("poi_walk:")
+        isSyntheticEntityId(logicalEntityId)
 
-    fun isUnnamedEntity(name: String): Boolean {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return true
-        if (UNNAMED_RUN_REGEX.matches(trimmed)) return true
-        if (UNNAMED_LIFT_REGEX.matches(trimmed)) return true
-        return trimmed in GENERIC_CONNECTOR_NAMES
-    }
+    fun isUnnamedEntity(name: String): Boolean = isUnnamedSkiEntity(name)
 
     fun formatEntityDisplayName(
         name: String,
@@ -318,6 +300,11 @@ object RouteStepBuilder {
                         prev.distanceMeters += seg.lengthM
                         prev.durationSeconds += seg.etaDurationS
                         prev.eleDeltaMeters += seg.eleDeltaM
+                        if ((seg.edgeKind == EdgeKind.RUN || seg.edgeKind == EdgeKind.BOWL_EDGE) &&
+                            seg.difficulty.severityRank > prev.difficulty.severityRank
+                        ) {
+                            prev.difficulty = seg.difficulty
+                        }
                         if (!isUnnamedEntity(seg.name) &&
                             (isUnnamedEntity(prev.name) || seg.logicalEntityId.startsWith("poi_walk:"))
                         ) {
@@ -379,11 +366,15 @@ object RouteStepBuilder {
                 val signedTurn = GeoMath.signedAngleDiffDegrees(bBefore, bAfter)
                 val modifier = classifyModifier(signedTurn)
                 val curEntity = cur.segments.lastOrNull {
-                    it.edgeKind != EdgeKind.WALK_CONNECTOR
-                }?.logicalEntityId ?: cur.segments.lastOrNull()?.logicalEntityId.orEmpty()
+                    it.edgeKind != EdgeKind.WALK_CONNECTOR && !isSyntheticSegmentEntity(it.logicalEntityId)
+                }?.logicalEntityId
+                    ?: cur.segments.lastOrNull { it.edgeKind != EdgeKind.WALK_CONNECTOR }?.logicalEntityId
+                    ?: cur.segments.lastOrNull()?.logicalEntityId.orEmpty()
                 val nxtEntity = nxt.segments.firstOrNull {
-                    it.edgeKind != EdgeKind.WALK_CONNECTOR
-                }?.logicalEntityId ?: nxt.segments.firstOrNull()?.logicalEntityId.orEmpty()
+                    it.edgeKind != EdgeKind.WALK_CONNECTOR && !isSyntheticSegmentEntity(it.logicalEntityId)
+                }?.logicalEntityId
+                    ?: nxt.segments.firstOrNull { it.edgeKind != EdgeKind.WALK_CONNECTOR }?.logicalEntityId
+                    ?: nxt.segments.firstOrNull()?.logicalEntityId.orEmpty()
                 val isSameRunContinuation = cur.kind == nxt.kind &&
                     (cur.kind == StepKind.RUN || cur.kind == StepKind.BOWL) &&
                     (curEntity == nxtEntity ||
@@ -529,10 +520,19 @@ object RouteStepBuilder {
             .sumOf { max(0.0, -it.eleDeltaMeters) }
 
         val skiSteps = enrichedSteps.filter { it.kind == StepKind.RUN || it.kind == StepKind.BOWL }
-        val rawMaxDiff = skiSteps.maxByOrNull { it.difficulty.severityRank }?.difficulty ?: RawDifficulty.GREEN
-        val maxTier = skiSteps
-            .map { it.difficulty.toRiderTier(graph.manifest.grading_system) }
-            .maxByOrNull { it.rank } ?: DifficultyTier.GREEN
+        val skiSegments = segments.filter { it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE }
+        val rawMaxDiff = skiSegments.maxByOrNull { it.difficulty.severityRank }?.difficulty
+            ?: skiSteps.maxByOrNull { it.difficulty.severityRank }?.difficulty
+            ?: RawDifficulty.GREEN
+        val maxTier = if (skiSegments.isNotEmpty()) {
+            skiSegments
+                .map { it.difficulty.toRiderTier(graph.manifest.grading_system) }
+                .maxByOrNull { it.rank } ?: DifficultyTier.GREEN
+        } else {
+            skiSteps
+                .map { it.difficulty.toRiderTier(graph.manifest.grading_system) }
+                .maxByOrNull { it.rank } ?: DifficultyTier.GREEN
+        }
 
         val signature = buildCanonicalSignature(graph, segments)
         val semanticSignature = buildSemanticSignature(graph, segments, signature)
@@ -599,8 +599,8 @@ object RouteStepBuilder {
         val hasCompetingWithin35Deg: Boolean
     )
 
-    private fun isShortSyntheticWalkStep(step: PendingStep): Boolean =
-        step.kind == StepKind.WALK &&
+    private fun isShortSyntheticConnectorStep(step: PendingStep): Boolean =
+        (step.kind == StepKind.WALK || step.kind == StepKind.RUN) &&
             step.distanceMeters < 40.0 &&
             step.segments.all {
                 it.logicalEntityId.startsWith("snap:") ||
@@ -613,6 +613,15 @@ object RouteStepBuilder {
         target.distanceMeters += extra.distanceMeters
         target.durationSeconds += extra.durationSeconds
         target.eleDeltaMeters += extra.eleDeltaMeters
+        if (target.kind == StepKind.RUN || target.kind == StepKind.BOWL) {
+            val maxAddedDiff = extra.segments
+                .filter { it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE }
+                .maxByOrNull { it.difficulty.severityRank }
+                ?.difficulty
+            if (maxAddedDiff != null && maxAddedDiff.severityRank > target.difficulty.severityRank) {
+                target.difficulty = maxAddedDiff
+            }
+        }
         if (target.kind != StepKind.LIFT && isUnnamedEntity(target.name) && !isUnnamedEntity(extra.name)) {
             target.name = extra.name
         }
@@ -623,6 +632,15 @@ object RouteStepBuilder {
         target.distanceMeters += prefix.distanceMeters
         target.durationSeconds += prefix.durationSeconds
         target.eleDeltaMeters += prefix.eleDeltaMeters
+        if (target.kind == StepKind.RUN || target.kind == StepKind.BOWL) {
+            val maxAddedDiff = prefix.segments
+                .filter { it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE }
+                .maxByOrNull { it.difficulty.severityRank }
+                ?.difficulty
+            if (maxAddedDiff != null && maxAddedDiff.severityRank > target.difficulty.severityRank) {
+                target.difficulty = maxAddedDiff
+            }
+        }
     }
 
     private fun normalizePendingSteps(
@@ -636,7 +654,7 @@ object RouteStepBuilder {
         var pIdx = 0
         while (pIdx < pendingSteps.size) {
             val cur = pendingSteps[pIdx]
-            if (isShortSyntheticWalkStep(cur)) {
+            if (isShortSyntheticConnectorStep(cur)) {
                 val prev = normalized.lastOrNull()
                 val next = pendingSteps.getOrNull(pIdx + 1)
                 when {
@@ -646,9 +664,15 @@ object RouteStepBuilder {
                         val afterBridge = pendingSteps.getOrNull(pIdx)
                         if (afterBridge != null && afterBridge.kind == prev.kind) {
                             val prevReal = prev.segments.lastOrNull {
+                                (it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE) &&
+                                    !isSyntheticSegmentEntity(it.logicalEntityId)
+                            } ?: prev.segments.lastOrNull {
                                 it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE
                             }
                             val nextReal = afterBridge.segments.firstOrNull {
+                                (it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE) &&
+                                    !isSyntheticSegmentEntity(it.logicalEntityId)
+                            } ?: afterBridge.segments.firstOrNull {
                                 it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE
                             }
                             if (prevReal != null && nextReal != null) {
@@ -678,7 +702,7 @@ object RouteStepBuilder {
                         }
                     }
 
-                    prev != null && prev.kind == StepKind.LIFT && cur.distanceMeters < LIFT_APRON_FOLD_MAX_M -> {
+                    prev != null && prev.kind == StepKind.LIFT && cur.kind == StepKind.WALK && cur.distanceMeters < LIFT_APRON_FOLD_MAX_M -> {
                         appendPendingSegments(prev, cur)
                         pIdx++
                     }
@@ -707,13 +731,19 @@ object RouteStepBuilder {
                 val prev = normalized.lastOrNull()
                 if (prev != null && prev.kind == cur.kind && (cur.kind == StepKind.RUN || cur.kind == StepKind.BOWL)) {
                     val prevReal = prev.segments.lastOrNull {
+                        (it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE) &&
+                            !isSyntheticSegmentEntity(it.logicalEntityId)
+                    } ?: prev.segments.lastOrNull {
                         it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE
                     }
                     val curReal = cur.segments.firstOrNull {
+                        (it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE) &&
+                            !isSyntheticSegmentEntity(it.logicalEntityId)
+                    } ?: cur.segments.firstOrNull {
                         it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE
                     }
                     if (prevReal != null && curReal != null) {
-                        val bridged = prev.segments.lastOrNull() != prevReal
+                        val bridged = prev.segments.lastOrNull() != prevReal || cur.segments.firstOrNull() != curReal
                         val check = evaluateCoalesce(
                             graph = graph,
                             prev = prevReal,
@@ -869,7 +899,10 @@ object RouteStepBuilder {
         overlay: GraphOverlay
     ): DivergingSummary {
         val lastSeg = cur.segments.lastOrNull() ?: return DivergingSummary(emptyList(), false)
-        val firstNxtSeg = nxt.segments.firstOrNull { it.edgeKind != EdgeKind.WALK_CONNECTOR }
+        val firstNxtSeg = nxt.segments.firstOrNull {
+            it.edgeKind != EdgeKind.WALK_CONNECTOR && !isSyntheticSegmentEntity(it.logicalEntityId)
+        }
+            ?: nxt.segments.firstOrNull { it.edgeKind != EdgeKind.WALK_CONNECTOR }
             ?: nxt.segments.firstOrNull()
             ?: return DivergingSummary(emptyList(), false)
         val absTurn = abs(signedTurn)
@@ -1143,7 +1176,12 @@ object RouteStepBuilder {
             val prev = merged.lastOrNull()
             val prevIsWalk = prev?.difficulty == RawDifficulty.WALK
             val prevTier = if (prev == null || prev.isLift || prevIsWalk) null else prev.difficulty.toRiderTier(gradingSystem)
-            if (prev != null && prev.isLift == isLift && prevIsWalk == isWalk && (isLift || isWalk || prevTier == curTier)) {
+            if (prev != null &&
+                prev.isLift == isLift &&
+                prevIsWalk == isWalk &&
+                ((isLift && prev.logicalEntityId == step.primaryEntityId) ||
+                    (!isLift && (isWalk || prevTier == curTier)))
+            ) {
                 merged[merged.lastIndex] = prev.copy(fraction = (prev.fraction + frac).coerceAtLeast(0.08f))
             } else {
                 merged += RouteLegRibbon(

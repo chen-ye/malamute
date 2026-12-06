@@ -73,10 +73,62 @@ object SkiRouter {
         if (routes.isEmpty()) {
             return RouteSearchResult(
                 routes = emptyList(),
-                failureReason = "No open route within ${profile.maxDifficulty.displayLabel} difficulty cap"
+                failureReason = diagnoseEmptyRouteReason(graph, origin, destination, split, profile, overlay)
             )
         }
         return RouteSearchResult(routes = routes)
+    }
+
+    private fun diagnoseEmptyRouteReason(
+        graph: SkiGraph,
+        origin: RouteOrigin,
+        destination: RouteDestination,
+        split: SplitGraphQuery,
+        profile: RiderProfile,
+        overlay: GraphOverlay
+    ): String {
+        val uncappedProfile = profile.copy(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
+        if (profile.maxDifficulty != DifficultyTier.DOUBLE_BLACK &&
+            solveSingleStrategy(graph, split, RouteTradeOff.FASTEST, uncappedProfile, overlay) != null
+        ) {
+            val effectiveCap = if (profile.maxDifficulty == DifficultyTier.RED &&
+                graph.manifest.grading_system == GradingSystem.NA
+            ) {
+                DifficultyTier.BLUE
+            } else {
+                profile.maxDifficulty
+            }
+            return "No open route within ${effectiveCap.displayLabel} difficulty cap"
+        }
+
+        if (overlay.avoidedEntityIds.isNotEmpty()) {
+            val noAvoidsOverlay = overlay.withoutAllAvoided()
+            val noAvoidsSplit = VirtualEdgeSplitter.prepareSplitQuery(graph, origin, destination, noAvoidsOverlay)
+            if (noAvoidsSplit.failureReason == null) {
+                if (solveSingleStrategy(graph, noAvoidsSplit, RouteTradeOff.FASTEST, profile, noAvoidsOverlay) != null ||
+                    (profile.maxDifficulty != DifficultyTier.DOUBLE_BLACK &&
+                        solveSingleStrategy(graph, noAvoidsSplit, RouteTradeOff.FASTEST, uncappedProfile, noAvoidsOverlay) != null)
+                ) {
+                    return "No open route with current avoided runs"
+                }
+            }
+        }
+
+        if (overlay.liveClosedEntityIds.isNotEmpty()) {
+            val clearOverlay = GraphOverlay()
+            val clearSplit = VirtualEdgeSplitter.prepareSplitQuery(graph, origin, destination, clearOverlay)
+            if (clearSplit.failureReason == null) {
+                if (solveSingleStrategy(graph, clearSplit, RouteTradeOff.FASTEST, profile, clearOverlay) != null ||
+                    (profile.maxDifficulty != DifficultyTier.DOUBLE_BLACK &&
+                        solveSingleStrategy(graph, clearSplit, RouteTradeOff.FASTEST, uncappedProfile, clearOverlay) != null)
+                ) {
+                    return "No open route due to resort closures"
+                }
+            }
+        }
+
+        val label = split.destLabel.ifBlank { "destination" }
+        return "No connected route available to $label"
     }
 
     /**
@@ -120,10 +172,9 @@ object SkiRouter {
                 mult = max(
                     mult,
                     when {
-                        tradeOff == RouteTradeOff.FEWEST_LIFTS && profile.riderType == RiderType.SNOWBOARDER -> 4.5
+                        tradeOff == RouteTradeOff.FEWEST_LIFTS && profile.avoidCatwalks -> 4.5
                         tradeOff == RouteTradeOff.FEWEST_LIFTS -> 3.0
                         profile.avoidCatwalks -> 2.5
-                        profile.riderType == RiderType.SNOWBOARDER -> 1.4
                         else -> 1.0
                     }
                 )
@@ -140,13 +191,18 @@ object SkiRouter {
                 }
                 mult *= diffMult
             }
+            if (profile.avoidMoguls && edge.isMogul) {
+                mult *= 4.0
+            }
+            if (profile.avoidGlades && edge.isGladed) {
+                mult *= 4.0
+            }
         }
 
         if (edge.isSurfaceLift) {
             val surfMult = when {
                 tradeOff == RouteTradeOff.FEWEST_LIFTS -> 6.0
                 profile.avoidSurfaceLifts -> 5.0
-                profile.riderType == RiderType.SNOWBOARDER -> 2.0
                 else -> 1.0
             }
             mult *= surfMult

@@ -248,24 +248,19 @@ class SkiGraph(
         val liftEdgesByEntity = HashMap<String, MutableList<GraphEdge>>()
         val runEdgesByEntity = HashMap<String, MutableList<GraphEdge>>()
         for (e in edges) {
-            when (e.edgeKind) {
-                EdgeKind.LIFT_RIDE, EdgeKind.LIFT_BOARD -> {
-                    if (e.logicalEntityId.startsWith("lift:")) {
-                        liftEdgesByEntity.getOrPut(e.logicalEntityId) { ArrayList() }.add(e)
-                    }
+            when {
+                isNamedLift(e.logicalEntityId, e.edgeKind, e.name) -> {
+                    liftEdgesByEntity.getOrPut(e.logicalEntityId) { ArrayList() }.add(e)
                 }
-                EdgeKind.RUN -> {
-                    if (!e.name.startsWith("Run ") && e.name.isNotBlank()) {
-                        runEdgesByEntity.getOrPut(e.logicalEntityId) { ArrayList() }.add(e)
-                    }
+                isNamedSkierRun(e.logicalEntityId, e.edgeKind, e.name) -> {
+                    runEdgesByEntity.getOrPut(e.logicalEntityId) { ArrayList() }.add(e)
                 }
-                else -> Unit
             }
         }
 
         for ((lid, list) in liftEdgesByEntity) {
             val ride = list.firstOrNull { it.edgeKind == EdgeKind.LIFT_RIDE } ?: list.first()
-            if (ride.name.startsWith("Lift ") || ride.name.isBlank()) continue
+            if (isUnnamedSkiEntity(ride.name)) continue
             val boardGround = list
                 .filter { it.edgeKind == EdgeKind.LIFT_BOARD }
                 .mapNotNull { nodeById(it.fromNode) }
@@ -309,7 +304,7 @@ class SkiGraph(
         }
 
         for (bowl in bowls) {
-            if (bowl.name.startsWith("Run ") || bowl.name.isBlank()) continue
+            if (isSyntheticEntityId(bowl.logicalEntityId) || isUnnamedSkiEntity(bowl.name)) continue
             val portalAnchor = edgesByLogicalEntityId[bowl.logicalEntityId]
                 ?.map { edges[it] }
                 ?.mapNotNull { e -> nodeById(e.fromNode) }
