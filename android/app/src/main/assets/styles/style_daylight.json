@@ -184,7 +184,7 @@
       "source-layer": "trees",
       "minzoom": 12.0,
       "paint": {
-        "line-color": "#A4BEAF",
+        "line-color": "#C6DBC9",
         "line-width": [
           "interpolate",
           [
@@ -198,19 +198,7 @@
           15,
           1.1
         ],
-        "line-opacity": [
-          "interpolate",
-          [
-            "linear"
-          ],
-          [
-            "zoom"
-          ],
-          12,
-          0.48,
-          14,
-          0.78
-        ]
+        "line-opacity": 0.18
       }
     },
     {

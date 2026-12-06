@@ -27,7 +27,8 @@ data class MalamuteSettings(
     val manifestUrl: String = DEFAULT_MANIFEST_URL,
     val mapLightingMode: MapLightingMode = MapLightingMode.DAYLIGHT,
     val routePreviewMode: RoutePreviewMode = RoutePreviewMode.STEP_PREVIEW,
-    val defaultSimSpeed: Double = 1.0
+    val defaultSimSpeed: Double = 1.0,
+    val worldBasemapEnabled: Boolean = true
 ) {
     companion object {
         const val DEFAULT_MANIFEST_URL =
@@ -68,7 +69,8 @@ class MalamutePreferencesStore(context: Context) {
             manifestUrl = manifestUrl,
             mapLightingMode = mapLightingMode,
             routePreviewMode = routePreviewMode,
-            defaultSimSpeed = defaultSimSpeed
+            defaultSimSpeed = defaultSimSpeed,
+            worldBasemapEnabled = prefs.getBoolean(KEY_WORLD_BASEMAP_ENABLED, true)
         )
     }
 
@@ -84,6 +86,7 @@ class MalamutePreferencesStore(context: Context) {
             .putString(KEY_MAP_LIGHTING_MODE, settings.mapLightingMode.name)
             .putString(KEY_ROUTE_PREVIEW_MODE, settings.routePreviewMode.name)
             .putFloat(KEY_DEFAULT_SIM_SPEED, normalizedSpeed.toFloat())
+            .putBoolean(KEY_WORLD_BASEMAP_ENABLED, settings.worldBasemapEnabled)
             .apply()
     }
 
@@ -132,6 +135,7 @@ class MalamutePreferencesStore(context: Context) {
         private const val KEY_MAP_LIGHTING_MODE = "map_lighting_mode"
         private const val KEY_ROUTE_PREVIEW_MODE = "route_preview_mode"
         private const val KEY_DEFAULT_SIM_SPEED = "default_sim_speed"
+        private const val KEY_WORLD_BASEMAP_ENABLED = "world_basemap_enabled"
 
         private const val KEY_RIDER_TYPE = "rider_type"
         private const val KEY_MAX_DIFFICULTY = "max_difficulty"

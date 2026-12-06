@@ -707,16 +707,37 @@ fun MalamuteApp(
                     chooseDefaultExploreAnchor(loaded)
                 }
         }
+        val intentCenterLat = pendingDebugIntent?.getStringExtra("center_lat")?.toDoubleOrNull()
+        val intentCenterLon = pendingDebugIntent?.getStringExtra("center_lon")?.toDoubleOrNull()
+        val intentZoom = pendingDebugIntent?.getStringExtra("map_zoom")?.toDoubleOrNull()
+        val intentNorthUp = pendingDebugIntent?.getBooleanExtra("north_up", false) == true
+        val intentLighting = pendingDebugIntent?.getStringExtra("lighting_mode")?.let { raw ->
+            MapLightingMode.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+        }
+        val intentOpenSettings = pendingDebugIntent?.getBooleanExtra("open_settings", false) == true
+
         userOriginPoint = defaultAnchor
-        mapCenter = LatLng(loaded.manifest.centerLat, loaded.manifest.centerLon)
-        mapZoom = 13.0
-        val defaultOrientation = if (loaded.hasVerticalRelief) {
+        mapCenter = if (intentCenterLat != null && intentCenterLon != null) {
+            LatLng(intentCenterLat, intentCenterLon)
+        } else {
+            LatLng(loaded.manifest.centerLat, loaded.manifest.centerLon)
+        }
+        mapZoom = intentZoom ?: 13.0
+        val defaultOrientation = if (intentNorthUp) {
+            MapCameraMode.FOLLOW_NORTH_UP
+        } else if (loaded.hasVerticalRelief) {
             MapCameraMode.FOLLOW_BASE_DOWN
         } else {
             MapCameraMode.FOLLOW_NORTH_UP
         }
         exploreOrientationMode = defaultOrientation
         cameraMode = defaultOrientation
+        if (intentLighting != null) {
+            lightingMode = intentLighting
+        }
+        if (intentOpenSettings) {
+            showSettingsScreen = true
+        }
 
         // Support optional debug/automation route launch via intent extras in debuggable builds only (consumed once)
         if (pendingDebugIntent != null) {
@@ -1345,6 +1366,24 @@ fun MalamuteApp(
             null
         }
     }
+    val stepPreviewPuckBearing = remember(navSessionMode, stepPreviewRoute) {
+        val firstStep = stepPreviewRoute?.steps?.firstOrNull()
+        if (navSessionMode == NavSessionMode.STEP_PREVIEW && firstStep != null) {
+            val p0 = firstStep.geometry.firstOrNull()
+            val p1 = if (p0 != null) {
+                firstStep.geometry.firstOrNull { GeoMath.haversineMeters(p0.lat, p0.lon, it.lat, it.lon) > 1.0 }
+            } else {
+                null
+            }
+            if (p0 != null && p1 != null) {
+                GeoMath.bearingDegrees(p0.lat, p0.lon, p1.lat, p1.lon)
+            } else {
+                firstStep.maneuver.bearingBeforeDeg
+            }
+        } else {
+            null
+        }
+    }
     val effectiveCenter = when {
         navSessionMode == NavSessionMode.STEP_PREVIEW && stepPreviewAnchorAndBearing != null ->
             LatLng(stepPreviewAnchorAndBearing.first.lat, stepPreviewAnchorAndBearing.first.lon)
@@ -1474,9 +1513,14 @@ fun MalamuteApp(
                 bottomOverlayPaddingPx = activeBottomOverlayPx,
                 isNavigating = isActiveLiveOrSim,
                 isUphillLift = if (isActiveLiveOrSim) navUiState.isChairliftQuietMode else false,
-                userBearingDeg = if (isActiveLiveOrSim) navUiState.userBearingDeg else null,
+                userBearingDeg = when {
+                    isActiveLiveOrSim -> navUiState.userBearingDeg
+                    navSessionMode == NavSessionMode.STEP_PREVIEW -> stepPreviewPuckBearing
+                    else -> null
+                },
                 centerTriggerNonce = centerTriggerNonce,
                 isNetworkValidated = isNetworkValidated,
+                worldBasemapEnabled = appSettings.worldBasemapEnabled,
                 onAerialTileErrorChanged = { hasError -> hasAerialTileError = hasError },
                 gesturesLocked = isLockScreenMode,
                 onLockedGestureAttempt = {

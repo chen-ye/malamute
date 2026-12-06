@@ -11,10 +11,13 @@ import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.graph.SkiGraphStore
 import com.malamute.ski.graph.SkiPoi
+import com.malamute.ski.map.MALAMUTE_TILE_USER_AGENT
 import com.malamute.ski.map.MapCameraMode
 import com.malamute.ski.map.MapLightingMode
+import com.malamute.ski.map.buildMapLibreOkHttpClient
 import com.malamute.ski.map.computeEffectiveCameraPadding
 import com.malamute.ski.map.emptyPackStyleJson
+import com.malamute.ski.map.resolveEffectiveMinZoom
 import com.malamute.ski.pack.GradingSystem
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.pack.PackManifest
@@ -549,23 +552,26 @@ class BaseDownAndPolishUnitTest {
         val defaults = store.load()
         assertEquals(RoutePreviewMode.STEP_PREVIEW, defaults.routePreviewMode)
         assertEquals(1.0, defaults.defaultSimSpeed, 1e-6)
+        assertTrue(defaults.worldBasemapEnabled)
         assertEquals(
             "https://github.com/chen-ye/malamute/releases/latest/download/manifest.json",
             defaults.manifestUrl
         )
 
-        // Persist HIGH_FIDELITY_SIM + 3.0x speed
+        // Persist HIGH_FIDELITY_SIM + 3.0x speed + worldBasemapEnabled = false
         store.save(
             defaults.copy(
                 routePreviewMode = RoutePreviewMode.HIGH_FIDELITY_SIM,
-                defaultSimSpeed = 3.0
+                defaultSimSpeed = 3.0,
+                worldBasemapEnabled = false
             )
         )
         val reloaded3x = store.load()
         assertEquals(RoutePreviewMode.HIGH_FIDELITY_SIM, reloaded3x.routePreviewMode)
         assertEquals(3.0, reloaded3x.defaultSimSpeed, 1e-6)
+        assertFalse(reloaded3x.worldBasemapEnabled)
 
-        // Persist 5.0x speed and verify preset normalization (1.0 / 3.0 / 5.0)
+        // Persist 5.0x speed + worldBasemapEnabled = true and verify preset normalization (1.0 / 3.0 / 5.0)
         assertEquals(1.0, MalamuteSettings.normalizeSimSpeed(0.2), 1e-6)
         assertEquals(1.0, MalamuteSettings.normalizeSimSpeed(1.9), 1e-6)
         assertEquals(3.0, MalamuteSettings.normalizeSimSpeed(2.6), 1e-6)
@@ -573,9 +579,10 @@ class BaseDownAndPolishUnitTest {
         assertEquals(5.0, MalamuteSettings.normalizeSimSpeed(4.1), 1e-6)
         assertEquals(5.0, MalamuteSettings.normalizeSimSpeed(10.0), 1e-6)
 
-        store.save(reloaded3x.copy(defaultSimSpeed = 4.6))
+        store.save(reloaded3x.copy(defaultSimSpeed = 4.6, worldBasemapEnabled = true))
         val reloaded5x = store.load()
         assertEquals(5.0, reloaded5x.defaultSimSpeed, 1e-6)
+        assertTrue(reloaded5x.worldBasemapEnabled)
 
         // Corrupted/legacy unnormalized stored values normalize safely on load()
         rawPrefs.edit()
@@ -585,6 +592,53 @@ class BaseDownAndPolishUnitTest {
         val recovered = store.load()
         assertEquals(RoutePreviewMode.STEP_PREVIEW, recovered.routePreviewMode)
         assertEquals(3.0, recovered.defaultSimSpeed, 1e-6)
+        assertTrue(recovered.worldBasemapEnabled)
+    }
+
+    @Test
+    fun mapLibreOkHttpClientAttachesTilePolicyUserAgentHeader() {
+        val client = buildMapLibreOkHttpClient()
+        assertTrue(client.interceptors.isNotEmpty())
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val receivedHeaders = mutableListOf<String>()
+        val serverThread = Thread {
+            server.use { ss ->
+                ss.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        receivedHeaders += line
+                    }
+                    sock.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    sock.getOutputStream().flush()
+                }
+            }
+        }
+        serverThread.start()
+        val req = okhttp3.Request.Builder()
+            .url("http://127.0.0.1:${server.localPort}/tiles/10/173/396.pbf")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        serverThread.join(3000L)
+        val uaLine = receivedHeaders.firstOrNull { it.startsWith("User-Agent:", ignoreCase = true) }
+        assertNotNull("Expected User-Agent header in HTTP request: $receivedHeaders", uaLine)
+        assertEquals(MALAMUTE_TILE_USER_AGENT, uaLine!!.substringAfter(":").trim())
+    }
+
+    @Test
+    fun resolveEffectiveMinZoomUnlocksZoom5OnlyWhenWorldBasemapActiveOutsideRoutePreview() {
+        assertEquals(5.0, resolveEffectiveMinZoom(8.5, worldBasemapEnabled = true, MapLightingMode.DAYLIGHT, isRoutePreview = false), 1e-6)
+        assertEquals(5.0, resolveEffectiveMinZoom(8.5, worldBasemapEnabled = true, MapLightingMode.FLAT_LIGHT, isRoutePreview = false), 1e-6)
+        assertEquals(8.5, resolveEffectiveMinZoom(8.5, worldBasemapEnabled = true, MapLightingMode.AERIAL, isRoutePreview = false), 1e-6)
+        assertEquals(8.5, resolveEffectiveMinZoom(8.5, worldBasemapEnabled = false, MapLightingMode.DAYLIGHT, isRoutePreview = false), 1e-6)
+        assertEquals(10.05, resolveEffectiveMinZoom(10.05, worldBasemapEnabled = false, MapLightingMode.DAYLIGHT, isRoutePreview = false), 1e-6)
+
+        // RoutePreview strictly preserves >= 8.5 / >= 10.05 clamping even when world basemap is enabled
+        assertEquals(8.5, resolveEffectiveMinZoom(8.5, worldBasemapEnabled = true, MapLightingMode.DAYLIGHT, isRoutePreview = true), 1e-6)
+        assertEquals(10.05, resolveEffectiveMinZoom(10.05, worldBasemapEnabled = true, MapLightingMode.DAYLIGHT, isRoutePreview = true), 1e-6)
     }
 
     @Test
@@ -601,6 +655,7 @@ class BaseDownAndPolishUnitTest {
             assertFalse(raw.contains("__PACK_DIR__"))
             val doc = Json.parseToJsonElement(raw).jsonObject
             assertEquals(8, doc["version"]!!.jsonPrimitive.content.toInt())
+            assertEquals("asset://glyphs/{fontstack}/{range}.pbf", doc["glyphs"]!!.jsonPrimitive.content)
             assertEquals(0, doc["sources"]!!.jsonObject.size)
             val layers = doc["layers"]!!.jsonArray
             assertEquals(1, layers.size)

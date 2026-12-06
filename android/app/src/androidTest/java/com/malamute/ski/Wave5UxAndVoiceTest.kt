@@ -569,6 +569,23 @@ class Wave5UxAndVoiceTest {
                 "SettingsAndWatchScreen must contain zero '36sp' developer jargon: $settingsTexts",
                 settingsTexts.any { it.contains("36sp", ignoreCase = true) }
             )
+
+            // 7. Scroll to Card #5 and verify Out-of-Resort World Map switch + OpenFreeMap attribution
+            repeat(5) {
+                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+                if ("Out-of-Resort World Map" in texts && "Map & Imagery Attribution" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.25f)
+            }
+            val worldToggleRect = waitForAccessibilityBounds("Out-of-Resort World Map")
+            waitForAccessibilityBounds("Stream roads, lakes, towns & relief outside resort packs")
+            waitForAccessibilityNodeMatching {
+                it.contains("Basemap: OpenFreeMap © OpenMapTiles · OSM · Terrain Tiles by Mapzen")
+            }
+            assertTrue(settingsState.worldBasemapEnabled)
+            tapRect(worldToggleRect)
+            assertFalse(settingsState.worldBasemapEnabled)
+            tapRect(worldToggleRect)
+            assertTrue(settingsState.worldBasemapEnabled)
         }
     }
 

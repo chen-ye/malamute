@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,8 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.HillshadeLayer
 import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
@@ -68,13 +71,16 @@ import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterDemSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
+import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.android.tile.TileOperation
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
 import java.io.File
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -132,6 +138,60 @@ private const val LAYER_AERIAL = "aerial-imagery"
 private const val ESRI_WORLD_IMAGERY_TILE_URL =
     "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 
+internal const val MALAMUTE_TILE_USER_AGENT =
+    "Malamute/0.1.0 (Android; https://github.com/chen-ye/malamute)"
+
+internal const val SRC_WORLD_VECTOR = "world-basemap-vector"
+internal const val SRC_WORLD_DEM = "world-basemap-dem"
+internal const val SRC_WORLD_RESORT_MASK = "world-hillshade-resort-mask-source"
+
+internal const val OPENFREEMAP_VECTOR_TILE_URL =
+    "https://tiles.openfreemap.org/planet/latest/{z}/{x}/{y}.pbf"
+internal const val AWS_TERRARIUM_DEM_TILE_URL =
+    "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+
+internal const val LAYER_WORLD_HILLSHADE = "world-hillshade"
+internal const val LAYER_WORLD_RESORT_MASK = "world-hillshade-resort-mask"
+internal const val LAYER_WORLD_LANDCOVER = "world-landcover"
+internal const val LAYER_WORLD_PARK = "world-park"
+internal const val LAYER_WORLD_LANDUSE = "world-landuse"
+internal const val LAYER_WORLD_WATER = "world-water"
+internal const val LAYER_WORLD_WATERWAY = "world-waterway"
+internal const val LAYER_WORLD_BOUNDARY = "world-boundary"
+internal const val LAYER_WORLD_ROADS_CASING = "world-roads-casing"
+internal const val LAYER_WORLD_ROADS = "world-roads"
+internal const val LAYER_WORLD_WATER_LABELS = "world-water-labels"
+internal const val LAYER_WORLD_ROAD_LABELS = "world-road-labels"
+internal const val LAYER_WORLD_PEAK_LABELS = "world-peak-labels"
+internal const val LAYER_WORLD_PLACE_LABELS = "world-place-labels"
+
+internal val WORLD_UNDERLAY_LAYER_IDS = listOf(
+    LAYER_WORLD_HILLSHADE,
+    LAYER_WORLD_RESORT_MASK,
+    LAYER_WORLD_LANDCOVER,
+    LAYER_WORLD_PARK,
+    LAYER_WORLD_LANDUSE,
+    LAYER_WORLD_WATER,
+    LAYER_WORLD_WATERWAY,
+    LAYER_WORLD_BOUNDARY,
+    LAYER_WORLD_ROADS_CASING,
+    LAYER_WORLD_ROADS
+)
+
+internal val WORLD_SYMBOL_LAYER_IDS = listOf(
+    LAYER_WORLD_WATER_LABELS,
+    LAYER_WORLD_ROAD_LABELS,
+    LAYER_WORLD_PEAK_LABELS,
+    LAYER_WORLD_PLACE_LABELS
+)
+
+internal val WORLD_ALL_LAYER_IDS = WORLD_UNDERLAY_LAYER_IDS + WORLD_SYMBOL_LAYER_IDS
+internal val WORLD_ALL_SOURCE_IDS = listOf(
+    SRC_WORLD_RESORT_MASK,
+    SRC_WORLD_DEM,
+    SRC_WORLD_VECTOR
+)
+
 private const val SRC_CLOSED_EDGES = "closed-edges-source"
 private const val SRC_AVOIDED_EDGES = "avoided-edges-source"
 private const val SRC_ALT_ROUTES = "alt-routes-source"
@@ -178,14 +238,21 @@ private const val IMG_DEST_PIN = "dest-pin"
 private const val IMG_ORIGIN_PUCK = "origin-puck"
 private const val IMG_ORIGIN_PUCK_DIR = "origin-puck-dir"
 
-private val mapLibreOkHttpClient: OkHttpClient by lazy {
+internal fun buildMapLibreOkHttpClient(): OkHttpClient =
     OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("User-Agent", MALAMUTE_TILE_USER_AGENT)
+                .build()
+            chain.proceed(request)
+        }
         .build()
-}
+
+private val mapLibreOkHttpClient: OkHttpClient by lazy { buildMapLibreOkHttpClient() }
 
 private val mapLibreHttpConfigured = AtomicBoolean(false)
 
@@ -193,6 +260,17 @@ private fun ensureMapLibreOkHttpClient() {
     if (mapLibreHttpConfigured.compareAndSet(false, true)) {
         HttpRequestUtil.setOkHttpClient(mapLibreOkHttpClient)
     }
+}
+
+internal fun resolveEffectiveMinZoom(
+    packMinZoomFloor: Double,
+    worldBasemapEnabled: Boolean,
+    lightingMode: MapLightingMode,
+    isRoutePreview: Boolean
+): Double = when {
+    isRoutePreview -> packMinZoomFloor
+    worldBasemapEnabled && lightingMode != MapLightingMode.AERIAL -> 5.0
+    else -> packMinZoomFloor
 }
 
 internal fun computeEffectiveCameraPadding(
@@ -275,6 +353,7 @@ fun SkiMapView(
     userBearingDeg: Double? = null,
     centerTriggerNonce: Int = 0,
     isNetworkValidated: Boolean = true,
+    worldBasemapEnabled: Boolean = true,
     onAerialTileErrorChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -292,6 +371,8 @@ fun SkiMapView(
     val latestUserBearingDeg by rememberUpdatedState(userBearingDeg)
     val latestIsNight by rememberUpdatedState(isNight)
     val latestLightingMode by rememberUpdatedState(lightingMode)
+    val latestWorldBasemapEnabled by rememberUpdatedState(worldBasemapEnabled)
+    val latestIsRoutePreview by rememberUpdatedState(previewBounds != null)
     val latestOnCameraModeChange by rememberUpdatedState(onCameraModeChange)
     val latestOnFeatureTap by rememberUpdatedState(onMapFeatureTap)
     val latestGesturesLocked by rememberUpdatedState(gesturesLocked)
@@ -312,11 +393,13 @@ fun SkiMapView(
     var loadedStyleLightingMode by remember { mutableStateOf<MapLightingMode?>(null) }
     var styleGeneration by remember { mutableIntStateOf(0) }
     var appliedNightMode by remember { mutableStateOf<Boolean?>(null) }
+    var packMinZoomFloor by remember { mutableDoubleStateOf(8.5) }
     var mapViewSize by remember { mutableStateOf(0 to 0) }
     var hasAppliedInitialCamera by remember { mutableStateOf(false) }
     val destroyed = remember { AtomicBoolean(false) }
     val lastReportedAerialTileError = remember { AtomicReference(false) }
     var hasAerialTileErrorState by remember { mutableStateOf(false) }
+    var hasWorldBasemapTileErrorState by remember { mutableStateOf(false) }
 
     val effectiveViewH = if (mapViewSize.second > 0) mapViewSize.second else fallbackDisplayHeightPx
     val effectivePadding = remember(
@@ -379,7 +462,14 @@ fun SkiMapView(
             )
             minPitchPreference(0.0)
             maxPitchPreference(0.0)
-            minZoomPreference(8.5)
+            minZoomPreference(
+                resolveEffectiveMinZoom(
+                    packMinZoomFloor = 8.5,
+                    worldBasemapEnabled = worldBasemapEnabled,
+                    lightingMode = lightingMode,
+                    isRoutePreview = previewBounds != null
+                )
+            )
             tiltGesturesEnabled(false)
             compassEnabled(false)
             logoEnabled(false)
@@ -410,6 +500,19 @@ fun SkiMapView(
         }
     }
 
+    fun reportWorldBasemapTileError(hasError: Boolean) {
+        val emit = {
+            if (!destroyed.get()) {
+                hasWorldBasemapTileErrorState = hasError
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            emit()
+        } else {
+            mapView.post(emit)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, mapView) {
         val tileActionListener = MapView.OnTileActionListener { op, _, _, _, _, _, sourceId ->
             if (latestLightingMode == MapLightingMode.AERIAL && sourceId == SRC_AERIAL) {
@@ -422,6 +525,21 @@ fun SkiMapView(
                         }
                     }
                     TileOperation.LoadFromCache -> reportAerialTileError(false)
+                    else -> Unit
+                }
+            } else if (latestWorldBasemapEnabled &&
+                latestLightingMode != MapLightingMode.AERIAL &&
+                (sourceId == SRC_WORLD_VECTOR || sourceId == SRC_WORLD_DEM)
+            ) {
+                when (op) {
+                    TileOperation.Error -> reportWorldBasemapTileError(true)
+                    TileOperation.LoadFromNetwork -> {
+                        reportWorldBasemapTileError(false)
+                        mapView.post {
+                            if (!destroyed.get()) mapLibreMap?.triggerRepaint()
+                        }
+                    }
+                    TileOperation.LoadFromCache -> reportWorldBasemapTileError(false)
                     else -> Unit
                 }
             }
@@ -499,7 +617,7 @@ fun SkiMapView(
 
         val nightAtLoad = latestIsNight
         val lightingAtLoad = latestLightingMode
-        val (baseBuilder, packMinZoomFloor) = when {
+        val (baseBuilder, detectedMinZoomFloor) = when {
             styleUri.trimStart().startsWith("{") -> {
                 Style.Builder().fromJson(styleUri) to 8.5
             }
@@ -523,7 +641,15 @@ fun SkiMapView(
         }
         if (destroyed.get()) return@LaunchedEffect
 
-        map.setMinZoomPreference(packMinZoomFloor)
+        packMinZoomFloor = detectedMinZoomFloor
+        map.setMinZoomPreference(
+            resolveEffectiveMinZoom(
+                packMinZoomFloor = detectedMinZoomFloor,
+                worldBasemapEnabled = latestWorldBasemapEnabled,
+                lightingMode = lightingAtLoad,
+                isRoutePreview = latestIsRoutePreview
+            )
+        )
         pendingStyleUri = styleUri
         val myToken = styleLoadTokenRef.incrementAndGet()
         val builder = registerAllStyleSprites(baseBuilder, context, density, nightAtLoad)
@@ -552,6 +678,17 @@ fun SkiMapView(
             )
             styleGeneration++
         }
+    }
+
+    val effectiveMinZoom = resolveEffectiveMinZoom(
+        packMinZoomFloor = packMinZoomFloor,
+        worldBasemapEnabled = worldBasemapEnabled,
+        lightingMode = lightingMode,
+        isRoutePreview = previewBounds != null
+    )
+    LaunchedEffect(mapLibreMap, effectiveMinZoom) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        map.setMinZoomPreference(effectiveMinZoom)
     }
 
     LaunchedEffect(mapLibreMap, hillshadeVisible, lightingMode, styleGeneration) {
@@ -642,6 +779,144 @@ fun SkiMapView(
         }
     }
 
+    var prevWorldNetworkValidated by remember { mutableStateOf(isNetworkValidated) }
+    var lastWorldStyleGen by remember { mutableIntStateOf(-1) }
+    var lastWorldNightMode by remember { mutableStateOf<Boolean?>(null) }
+    var lastWorldMaskKey by remember { mutableStateOf<Pair<Boolean, List<Double>?>?>(null) }
+    var lastWorldMinZoomFloor by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(
+        mapLibreMap,
+        styleGeneration,
+        lightingMode,
+        worldBasemapEnabled,
+        isNight,
+        hillshadeVisible,
+        isNetworkValidated,
+        graph,
+        packMinZoomFloor
+    ) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (styleGeneration == 0) return@LaunchedEffect
+
+        map.getStyle { style ->
+            if (destroyed.get() || !style.isFullyLoaded) return@getStyle
+            val networkRecovered = !prevWorldNetworkValidated && isNetworkValidated
+            if (lightingMode == MapLightingMode.AERIAL || !worldBasemapEnabled) {
+                val removed = removeWorldBasemapLayersAndSources(style)
+                if (removed) {
+                    map.triggerRepaint()
+                }
+                lastWorldStyleGen = -1
+                lastWorldNightMode = null
+                lastWorldMaskKey = null
+                lastWorldMinZoomFloor = null
+                reportWorldBasemapTileError(false)
+                prevWorldNetworkValidated = isNetworkValidated
+                return@getStyle
+            }
+
+            if (loadedStyleLightingMode == MapLightingMode.AERIAL) {
+                prevWorldNetworkValidated = isNetworkValidated
+                return@getStyle
+            }
+
+            val hasOfflineDem = style.getSource("terrain-dem") != null
+            val currentMaskKey = hasOfflineDem to graph?.manifest?.bbox
+            val currentMaskMinZoom = packMinZoomFloor.toFloat().coerceAtLeast(8f)
+            val missingWorld = WORLD_ALL_SOURCE_IDS.any { style.getSource(it) == null } ||
+                WORLD_ALL_LAYER_IDS.any { style.getLayer(it) == null }
+            val styleReloaded = lastWorldStyleGen != styleGeneration
+
+            if (networkRecovered || missingWorld || styleReloaded) {
+                installOrRefreshWorldBasemap(
+                    style = style,
+                    map = map,
+                    isNight = isNight,
+                    hillshadeVisible = hillshadeVisible,
+                    graph = graph,
+                    packMinZoomFloor = packMinZoomFloor
+                )
+                lastWorldStyleGen = styleGeneration
+                lastWorldNightMode = isNight
+                lastWorldMaskKey = currentMaskKey
+                lastWorldMinZoomFloor = currentMaskMinZoom
+            } else {
+                var needsRepaint = false
+                if (lastWorldNightMode != isNight) {
+                    applyWorldBasemapThemeColors(style, isNight, hillshadeVisible)
+                    lastWorldNightMode = isNight
+                    needsRepaint = true
+                }
+                if (lastWorldMaskKey != currentMaskKey) {
+                    style.getSourceAs<GeoJsonSource>(SRC_WORLD_RESORT_MASK)
+                        ?.setGeoJson(buildResortMaskFeatureCollection(style, graph))
+                    lastWorldMaskKey = currentMaskKey
+                    needsRepaint = true
+                }
+                if (lastWorldMinZoomFloor != currentMaskMinZoom) {
+                    style.getLayerAs<FillLayer>(LAYER_WORLD_RESORT_MASK)?.minZoom = currentMaskMinZoom
+                    lastWorldMinZoomFloor = currentMaskMinZoom
+                    needsRepaint = true
+                }
+                if (needsRepaint) {
+                    map.triggerRepaint()
+                }
+            }
+            prevWorldNetworkValidated = isNetworkValidated
+        }
+    }
+
+    LaunchedEffect(
+        mapLibreMap,
+        hasWorldBasemapTileErrorState,
+        isNetworkValidated,
+        lightingMode,
+        worldBasemapEnabled,
+        styleGeneration,
+        graph,
+        packMinZoomFloor
+    ) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (lightingMode == MapLightingMode.AERIAL ||
+            !worldBasemapEnabled ||
+            !hasWorldBasemapTileErrorState ||
+            !isNetworkValidated ||
+            styleGeneration == 0 ||
+            loadedStyleLightingMode == MapLightingMode.AERIAL
+        ) {
+            return@LaunchedEffect
+        }
+        val retryDelaysMs = longArrayOf(1800L, 3600L)
+        for (waitMs in retryDelaysMs) {
+            delay(waitMs)
+            if (destroyed.get() ||
+                !hasWorldBasemapTileErrorState ||
+                !isNetworkValidated ||
+                latestLightingMode == MapLightingMode.AERIAL ||
+                !latestWorldBasemapEnabled
+            ) {
+                break
+            }
+            map.getStyle { style ->
+                if (!destroyed.get() &&
+                    style.isFullyLoaded &&
+                    latestLightingMode != MapLightingMode.AERIAL &&
+                    latestWorldBasemapEnabled
+                ) {
+                    installOrRefreshWorldBasemap(
+                        style = style,
+                        map = map,
+                        isNight = latestIsNight,
+                        hillshadeVisible = latestHillshadeVisible,
+                        graph = latestGraph,
+                        packMinZoomFloor = packMinZoomFloor
+                    )
+                }
+            }
+        }
+    }
+
     LaunchedEffect(
         mapLibreMap,
         styleGeneration,
@@ -706,6 +981,7 @@ fun SkiMapView(
         val bottomPad = max(previewBottomPaddingPx + (24f * density).roundToInt(), (64f * density).roundToInt())
             .coerceAtMost(maxBottom)
         val bearing = normalizeDegrees(previewBearing)
+        map.setMinZoomPreference(packMinZoomFloor)
         val fitted = map.getCameraForLatLngBounds(
             safeBounds,
             intArrayOf(leftPad, topPad, rightPad, bottomPad),
@@ -714,6 +990,7 @@ fun SkiMapView(
         )
         if (fitted != null) {
             val flat = CameraPosition.Builder(fitted)
+                .zoom(max(fitted.zoom, packMinZoomFloor))
                 .tilt(0.0)
                 .padding(
                     leftPad.toDouble(),
@@ -855,7 +1132,7 @@ internal fun emptyPackStyleJson(lightingMode: MapLightingMode): String {
         MapLightingMode.AERIAL -> "#121922"
         MapLightingMode.FLAT_LIGHT -> "#10151C"
     }
-    return """{"version":8,"name":"Malamute Empty","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"$bg"}}]}"""
+    return """{"version":8,"name":"Malamute Empty","glyphs":"asset://glyphs/{fontstack}/{range}.pbf","sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"$bg"}}]}"""
 }
 
 private fun containsStylePlaceholders(styleJson: String): Boolean =
@@ -924,6 +1201,624 @@ private fun installOrRefreshAerialLayer(
     map.triggerRepaint()
 }
 
+private fun removeWorldBasemapLayersAndSources(style: Style): Boolean {
+    var removed = false
+    for (layerId in WORLD_ALL_LAYER_IDS.asReversed()) {
+        if (style.getLayer(layerId) != null) {
+            style.removeLayer(layerId)
+            removed = true
+        }
+    }
+    for (sourceId in WORLD_ALL_SOURCE_IDS) {
+        if (style.getSource(sourceId) != null) {
+            style.removeSource(sourceId)
+            removed = true
+        }
+    }
+    return removed
+}
+
+private fun buildResortMaskFeatureCollection(style: Style, graph: SkiGraph?): FeatureCollection {
+    val hasOfflineDem = style.getSource("terrain-dem") != null
+    val bbox = graph?.manifest?.bbox
+    if (!hasOfflineDem || bbox == null || bbox.size < 4) {
+        return FeatureCollection.fromFeatures(emptyArray())
+    }
+    val minLon = bbox[0]
+    val minLat = bbox[1]
+    val maxLon = bbox[2]
+    val maxLat = bbox[3]
+    if (!minLon.isFinite() || !minLat.isFinite() || !maxLon.isFinite() || !maxLat.isFinite() ||
+        maxLon <= minLon || maxLat <= minLat
+    ) {
+        return FeatureCollection.fromFeatures(emptyArray())
+    }
+    val ring = listOf(
+        Point.fromLngLat(minLon, minLat),
+        Point.fromLngLat(maxLon, minLat),
+        Point.fromLngLat(maxLon, maxLat),
+        Point.fromLngLat(minLon, maxLat),
+        Point.fromLngLat(minLon, minLat)
+    )
+    return FeatureCollection.fromFeature(Feature.fromGeometry(Polygon.fromLngLats(listOf(ring))))
+}
+
+private fun installOrRefreshWorldBasemap(
+    style: Style,
+    map: MapLibreMap,
+    isNight: Boolean,
+    hillshadeVisible: Boolean,
+    graph: SkiGraph?,
+    packMinZoomFloor: Double = 8.5
+) {
+    removeWorldBasemapLayersAndSources(style)
+
+    val vectorTileSet = TileSet("2.2.0", OPENFREEMAP_VECTOR_TILE_URL).apply {
+        minZoom = 0f
+        maxZoom = 14f
+    }
+    style.addSource(VectorSource(SRC_WORLD_VECTOR, vectorTileSet))
+
+    val demTileSet = TileSet("2.2.0", AWS_TERRARIUM_DEM_TILE_URL).apply {
+        minZoom = 0f
+        maxZoom = 15f
+        encoding = "terrarium"
+    }
+    style.addSource(RasterDemSource(SRC_WORLD_DEM, demTileSet, 256))
+    style.addSource(GeoJsonSource(SRC_WORLD_RESORT_MASK, buildResortMaskFeatureCollection(style, graph)))
+
+    var prevUnderlayId: String? = null
+    fun addUnderlay(layer: Layer) {
+        val prev = prevUnderlayId
+        when {
+            prev != null && style.getLayer(prev) != null -> style.addLayerAbove(layer, prev)
+            style.getLayer("background") != null -> style.addLayerAbove(layer, "background")
+            style.getLayer("glacier-fill") != null -> style.addLayerBelow(layer, "glacier-fill")
+            else -> style.addLayerAt(layer, 0)
+        }
+        prevUnderlayId = layer.id
+    }
+
+    val lineGeomFilter = Expression.any(
+        Expression.eq(Expression.geometryType(), "LineString"),
+        Expression.eq(Expression.geometryType(), "MultiLineString")
+    )
+    val polyGeomFilter = Expression.any(
+        Expression.eq(Expression.geometryType(), "Polygon"),
+        Expression.eq(Expression.geometryType(), "MultiPolygon")
+    )
+    val vehicularAllClasses = listOf(
+        "motorway",
+        "trunk",
+        "primary",
+        "secondary",
+        "tertiary",
+        "minor",
+        "service",
+        "rail"
+    )
+    val vehicularRoadLabelClasses = listOf(
+        "motorway",
+        "trunk",
+        "primary",
+        "secondary",
+        "tertiary",
+        "minor",
+        "service"
+    )
+    val roadsFilter = Expression.all(
+        lineGeomFilter,
+        Expression.any(*vehicularAllClasses.map { Expression.eq(Expression.get("class"), it) }.toTypedArray())
+    )
+    val roadLabelsFilter = Expression.all(
+        lineGeomFilter,
+        Expression.any(*vehicularRoadLabelClasses.map { Expression.eq(Expression.get("class"), it) }.toTypedArray()),
+        Expression.any(
+            Expression.has("name:latin"),
+            Expression.has("name:en"),
+            Expression.has("name"),
+            Expression.has("ref")
+        )
+    )
+
+    // 1. Global AWS Terrarium hillshade
+    addUnderlay(
+        HillshadeLayer(LAYER_WORLD_HILLSHADE, SRC_WORLD_DEM).withProperties(
+            PropertyFactory.hillshadeHighlightColor(arrayOf(if (isNight) "#2C3E52" else "#FFFFFF")),
+            PropertyFactory.hillshadeShadowColor(arrayOf(if (isNight) "#06090E" else "#B4C4D4")),
+            PropertyFactory.hillshadeAccentColor(if (isNight) "#0A1018" else "#7E94AA"),
+            PropertyFactory.hillshadeExaggeration(if (isNight) 0.65f else 0.58f),
+            PropertyFactory.hillshadeIlluminationDirection(arrayOf(315f)),
+            PropertyFactory.visibility(if (hillshadeVisible) Property.VISIBLE else Property.NONE)
+        )
+    )
+
+    // 2. Resort DEM mask (erases global hillshade inside active pack bbox so .skipack terrain-hillshade never double-darkens)
+    addUnderlay(
+        FillLayer(LAYER_WORLD_RESORT_MASK, SRC_WORLD_RESORT_MASK).withProperties(
+            PropertyFactory.fillColor(if (isNight) "#10151C" else "#F2F5F7"),
+            PropertyFactory.fillOpacity(1.0f),
+            PropertyFactory.fillAntialias(false)
+        ).apply {
+            minZoom = packMinZoomFloor.toFloat().coerceAtLeast(8f)
+        }
+    )
+
+    // 3. World forest / grass landcover + park polygons (translucent so global hillshade relief shows through)
+    addUnderlay(
+        FillLayer(LAYER_WORLD_LANDCOVER, SRC_WORLD_VECTOR)
+            .withSourceLayer("landcover")
+            .withFilter(
+                Expression.any(
+                    Expression.eq(Expression.get("class"), "wood"),
+                    Expression.eq(Expression.get("class"), "forest"),
+                    Expression.eq(Expression.get("class"), "grass")
+                )
+            )
+            .withProperties(
+                PropertyFactory.fillColor(if (isNight) "#152922" else "#DCE8DE"),
+                PropertyFactory.fillOpacity(if (isNight) 0.74f else 0.72f),
+                PropertyFactory.fillAntialias(false)
+            )
+    )
+    addUnderlay(
+        FillLayer(LAYER_WORLD_PARK, SRC_WORLD_VECTOR)
+            .withSourceLayer("park")
+            .withFilter(polyGeomFilter)
+            .withProperties(
+                PropertyFactory.fillColor(if (isNight) "#152922" else "#DCE8DE"),
+                PropertyFactory.fillOpacity(if (isNight) 0.24f else 0.22f),
+                PropertyFactory.fillAntialias(false)
+            )
+    )
+
+    // 4. World urban / village landuse
+    addUnderlay(
+        FillLayer(LAYER_WORLD_LANDUSE, SRC_WORLD_VECTOR)
+            .withSourceLayer("landuse")
+            .withFilter(
+                Expression.any(
+                    Expression.eq(Expression.get("class"), "residential"),
+                    Expression.eq(Expression.get("class"), "suburb"),
+                    Expression.eq(Expression.get("class"), "commercial")
+                )
+            )
+            .withProperties(
+                PropertyFactory.fillColor(if (isNight) "#151C26" else "#E9EEF2"),
+                PropertyFactory.fillOpacity(if (isNight) 0.78f else 0.72f),
+                PropertyFactory.fillAntialias(false)
+            )
+    )
+
+    // 5. World lakes & rivers
+    addUnderlay(
+        FillLayer(LAYER_WORLD_WATER, SRC_WORLD_VECTOR)
+            .withSourceLayer("water")
+            .withFilter(Expression.neq(Expression.get("brunnel"), "tunnel"))
+            .withProperties(
+                PropertyFactory.fillColor(if (isNight) "#13293D" else "#CDE4F5"),
+                PropertyFactory.fillOpacity(0.95f),
+                PropertyFactory.fillAntialias(true)
+            )
+    )
+    addUnderlay(
+        LineLayer(LAYER_WORLD_WATERWAY, SRC_WORLD_VECTOR)
+            .withSourceLayer("waterway")
+            .withFilter(Expression.neq(Expression.get("brunnel"), "tunnel"))
+            .withProperties(
+                PropertyFactory.lineColor(if (isNight) "#1D3B56" else "#B5D6EE"),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                PropertyFactory.lineWidth(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(8, 0.7f),
+                        Expression.stop(12, 1.5f),
+                        Expression.stop(14, 2.4f)
+                    )
+                ),
+                PropertyFactory.lineOpacity(0.88f)
+            )
+    )
+
+    // 6. Administrative boundaries (admin_level <= 4)
+    addUnderlay(
+        LineLayer(LAYER_WORLD_BOUNDARY, SRC_WORLD_VECTOR)
+            .withSourceLayer("boundary")
+            .withFilter(
+                Expression.all(
+                    Expression.all(
+                        Expression.has("admin_level"),
+                        Expression.lte(Expression.get("admin_level"), 4)
+                    ),
+                    Expression.neq(Expression.get("maritime"), 1)
+                )
+            )
+            .withProperties(
+                PropertyFactory.lineColor(if (isNight) "#364659" else "#9EB0C2"),
+                PropertyFactory.lineWidth(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(5, 0.8f),
+                        Expression.stop(10, 1.3f)
+                    )
+                ),
+                PropertyFactory.lineDasharray(arrayOf(4.0f, 3.0f)),
+                PropertyFactory.lineOpacity(0.65f)
+            )
+    )
+
+    // 7. Vehicular roads & rail ONLY (never aerialway, piste, or path)
+    addUnderlay(
+        LineLayer(LAYER_WORLD_ROADS_CASING, SRC_WORLD_VECTOR)
+            .withSourceLayer("transportation")
+            .withFilter(roadsFilter)
+            .withProperties(
+                PropertyFactory.lineColor(if (isNight) "#0B1017" else "#B8C4D0"),
+                PropertyFactory.lineOpacity(if (isNight) 0.88f else 0.85f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                PropertyFactory.lineWidth(worldRoadCasingWidthExpression())
+            ).apply { minZoom = 5f }
+    )
+    addUnderlay(
+        LineLayer(LAYER_WORLD_ROADS, SRC_WORLD_VECTOR)
+            .withSourceLayer("transportation")
+            .withFilter(roadsFilter)
+            .withProperties(
+                PropertyFactory.lineColor(worldRoadColorExpression(isNight)),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                PropertyFactory.lineWidth(worldRoadCoreWidthExpression())
+            ).apply { minZoom = 5f }
+    )
+
+    // 8. Context labels placed STRICTLY BELOW .skipack labels (and with symbolSortKey=10f so resort labels win collision)
+    val firstLabelOrBadgeId: String? = listOf(
+        "bowls-labels",
+        "runs-badges",
+        "runs-labels",
+        "lifts-labels",
+        "pois-secondary-labels",
+        "pois-labels",
+        "peaks-labels",
+        LAYER_CLOSED_BADGE,
+        LAYER_AVOIDED_BADGE,
+        LAYER_ORIGIN_PUCK_DIR,
+        LAYER_ROUTE_PINS
+    ).firstOrNull { style.getLayer(it) != null }
+
+    var prevSymbolId: String? = null
+    fun addWorldSymbol(layer: Layer) {
+        val prev = prevSymbolId
+        when {
+            prev != null && style.getLayer(prev) != null -> style.addLayerAbove(layer, prev)
+            firstLabelOrBadgeId != null && style.getLayer(firstLabelOrBadgeId) != null ->
+                style.addLayerBelow(layer, firstLabelOrBadgeId)
+            else -> style.addLayer(layer)
+        }
+        prevSymbolId = layer.id
+    }
+
+    val latinOrEnName = Expression.coalesce(
+        Expression.get("name:latin"),
+        Expression.get("name:en"),
+        Expression.get("name")
+    )
+    val roadNameOrRef = Expression.coalesce(
+        Expression.get("name:latin"),
+        Expression.get("name:en"),
+        Expression.get("name"),
+        Expression.get("ref")
+    )
+    val hasDisplayName = Expression.any(
+        Expression.has("name:latin"),
+        Expression.has("name:en"),
+        Expression.has("name")
+    )
+
+    addWorldSymbol(
+        SymbolLayer(LAYER_WORLD_WATER_LABELS, SRC_WORLD_VECTOR)
+            .withSourceLayer("water_name")
+            .withFilter(hasDisplayName)
+            .withProperties(
+                PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_POINT),
+                PropertyFactory.symbolSortKey(10f),
+                PropertyFactory.textField(latinOrEnName),
+                PropertyFactory.textFont(arrayOf("Roboto Regular")),
+                PropertyFactory.textSize(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(9, 10.5f),
+                        Expression.stop(13, 12.5f)
+                    )
+                ),
+                PropertyFactory.textMaxWidth(9f),
+                PropertyFactory.textPadding(8f),
+                PropertyFactory.textAllowOverlap(false),
+                PropertyFactory.textIgnorePlacement(false),
+                PropertyFactory.textColor(if (isNight) "#7EB2DD" else "#3B74A6"),
+                PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#F2F5F7"),
+                PropertyFactory.textHaloWidth(1.8f)
+            ).apply { minZoom = 9f }
+    )
+
+    addWorldSymbol(
+        SymbolLayer(LAYER_WORLD_ROAD_LABELS, SRC_WORLD_VECTOR)
+            .withSourceLayer("transportation_name")
+            .withFilter(roadLabelsFilter)
+            .withProperties(
+                PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_LINE),
+                PropertyFactory.symbolSpacing(320f),
+                PropertyFactory.symbolSortKey(10f),
+                PropertyFactory.textField(roadNameOrRef),
+                PropertyFactory.textFont(arrayOf("Roboto Regular")),
+                PropertyFactory.textSize(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(10, 9.5f),
+                        Expression.stop(14, 11.5f)
+                    )
+                ),
+                PropertyFactory.textMaxAngle(28f),
+                PropertyFactory.textPadding(10f),
+                PropertyFactory.textAllowOverlap(false),
+                PropertyFactory.textIgnorePlacement(false),
+                PropertyFactory.textColor(if (isNight) "#8D9DB0" else "#4A5868"),
+                PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#FFFFFF"),
+                PropertyFactory.textHaloWidth(1.8f)
+            ).apply { minZoom = 10f }
+    )
+
+    addWorldSymbol(
+        SymbolLayer(LAYER_WORLD_PEAK_LABELS, SRC_WORLD_VECTOR)
+            .withSourceLayer("mountain_peak")
+            .withFilter(hasDisplayName)
+            .withProperties(
+                PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_POINT),
+                PropertyFactory.symbolSortKey(10f),
+                PropertyFactory.textField(latinOrEnName),
+                PropertyFactory.textFont(arrayOf("Roboto Medium")),
+                PropertyFactory.textSize(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(9, 10.0f),
+                        Expression.stop(13, 11.5f)
+                    )
+                ),
+                PropertyFactory.textMaxWidth(9f),
+                PropertyFactory.textPadding(8f),
+                PropertyFactory.textAllowOverlap(false),
+                PropertyFactory.textIgnorePlacement(false),
+                PropertyFactory.textColor(if (isNight) "#A5B4C7" else "#475569"),
+                PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#F2F5F7"),
+                PropertyFactory.textHaloWidth(1.8f)
+            ).apply { minZoom = 9f }
+    )
+
+    addWorldSymbol(
+        SymbolLayer(LAYER_WORLD_PLACE_LABELS, SRC_WORLD_VECTOR)
+            .withSourceLayer("place")
+            .withFilter(
+                Expression.all(
+                    Expression.any(
+                        Expression.eq(Expression.get("class"), "city"),
+                        Expression.eq(Expression.get("class"), "town"),
+                        Expression.eq(Expression.get("class"), "village")
+                    ),
+                    hasDisplayName
+                )
+            )
+            .withProperties(
+                PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_POINT),
+                PropertyFactory.symbolSortKey(10f),
+                PropertyFactory.textField(latinOrEnName),
+                PropertyFactory.textFont(arrayOf("Roboto Medium")),
+                PropertyFactory.textSize(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(
+                            6,
+                            Expression.match(
+                                Expression.get("class"),
+                                Expression.literal(10.5f),
+                                Expression.stop("city", 13.0f),
+                                Expression.stop("town", 11.5f)
+                            )
+                        ),
+                        Expression.stop(
+                            12,
+                            Expression.match(
+                                Expression.get("class"),
+                                Expression.literal(12.0f),
+                                Expression.stop("city", 16.0f),
+                                Expression.stop("town", 14.0f)
+                            )
+                        )
+                    )
+                ),
+                PropertyFactory.textMaxWidth(9f),
+                PropertyFactory.textPadding(8f),
+                PropertyFactory.textAllowOverlap(false),
+                PropertyFactory.textIgnorePlacement(false),
+                PropertyFactory.textColor(if (isNight) "#E2E8F0" else "#1E293B"),
+                PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#FFFFFF"),
+                PropertyFactory.textHaloWidth(2.0f)
+            ).apply { minZoom = 5f }
+    )
+
+    map.triggerRepaint()
+}
+
+private fun applyWorldBasemapThemeColors(style: Style, isNight: Boolean, hillshadeVisible: Boolean) {
+    style.getLayerAs<HillshadeLayer>(LAYER_WORLD_HILLSHADE)?.setProperties(
+        PropertyFactory.hillshadeHighlightColor(arrayOf(if (isNight) "#2C3E52" else "#FFFFFF")),
+        PropertyFactory.hillshadeShadowColor(arrayOf(if (isNight) "#06090E" else "#B4C4D4")),
+        PropertyFactory.hillshadeAccentColor(if (isNight) "#0A1018" else "#7E94AA"),
+        PropertyFactory.hillshadeExaggeration(if (isNight) 0.65f else 0.58f),
+        PropertyFactory.visibility(if (hillshadeVisible) Property.VISIBLE else Property.NONE)
+    )
+    style.getLayerAs<FillLayer>(LAYER_WORLD_RESORT_MASK)?.setProperties(
+        PropertyFactory.fillColor(if (isNight) "#10151C" else "#F2F5F7")
+    )
+    style.getLayerAs<FillLayer>(LAYER_WORLD_LANDCOVER)?.setProperties(
+        PropertyFactory.fillColor(if (isNight) "#152922" else "#DCE8DE"),
+        PropertyFactory.fillOpacity(if (isNight) 0.74f else 0.72f)
+    )
+    style.getLayerAs<FillLayer>(LAYER_WORLD_PARK)?.setProperties(
+        PropertyFactory.fillColor(if (isNight) "#152922" else "#DCE8DE"),
+        PropertyFactory.fillOpacity(if (isNight) 0.24f else 0.22f)
+    )
+    style.getLayerAs<FillLayer>(LAYER_WORLD_LANDUSE)?.setProperties(
+        PropertyFactory.fillColor(if (isNight) "#151C26" else "#E9EEF2"),
+        PropertyFactory.fillOpacity(if (isNight) 0.78f else 0.72f)
+    )
+    style.getLayerAs<FillLayer>(LAYER_WORLD_WATER)?.setProperties(
+        PropertyFactory.fillColor(if (isNight) "#13293D" else "#CDE4F5")
+    )
+    style.getLayerAs<LineLayer>(LAYER_WORLD_WATERWAY)?.setProperties(
+        PropertyFactory.lineColor(if (isNight) "#1D3B56" else "#B5D6EE")
+    )
+    style.getLayerAs<LineLayer>(LAYER_WORLD_BOUNDARY)?.setProperties(
+        PropertyFactory.lineColor(if (isNight) "#364659" else "#9EB0C2")
+    )
+    style.getLayerAs<LineLayer>(LAYER_WORLD_ROADS_CASING)?.setProperties(
+        PropertyFactory.lineColor(if (isNight) "#0B1017" else "#B8C4D0"),
+        PropertyFactory.lineOpacity(if (isNight) 0.88f else 0.85f)
+    )
+    style.getLayerAs<LineLayer>(LAYER_WORLD_ROADS)?.setProperties(
+        PropertyFactory.lineColor(worldRoadColorExpression(isNight))
+    )
+    style.getLayerAs<SymbolLayer>(LAYER_WORLD_WATER_LABELS)?.setProperties(
+        PropertyFactory.textColor(if (isNight) "#7EB2DD" else "#3B74A6"),
+        PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#F2F5F7")
+    )
+    style.getLayerAs<SymbolLayer>(LAYER_WORLD_ROAD_LABELS)?.setProperties(
+        PropertyFactory.textColor(if (isNight) "#8D9DB0" else "#4A5868"),
+        PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#FFFFFF")
+    )
+    style.getLayerAs<SymbolLayer>(LAYER_WORLD_PEAK_LABELS)?.setProperties(
+        PropertyFactory.textColor(if (isNight) "#A5B4C7" else "#475569"),
+        PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#F2F5F7")
+    )
+    style.getLayerAs<SymbolLayer>(LAYER_WORLD_PLACE_LABELS)?.setProperties(
+        PropertyFactory.textColor(if (isNight) "#E2E8F0" else "#1E293B"),
+        PropertyFactory.textHaloColor(if (isNight) "#10151C" else "#FFFFFF")
+    )
+}
+
+private fun worldRoadColorExpression(isNight: Boolean): Expression =
+    Expression.match(
+        Expression.get("class"),
+        Expression.color(AndroidColor.parseColor(if (isNight) "#283240" else "#FFFFFF")),
+        Expression.stop("motorway", Expression.color(AndroidColor.parseColor(if (isNight) "#5A4A35" else "#F2C572"))),
+        Expression.stop("trunk", Expression.color(AndroidColor.parseColor(if (isNight) "#5A4A35" else "#F2C572"))),
+        Expression.stop("primary", Expression.color(AndroidColor.parseColor(if (isNight) "#4B4236" else "#F7E3A4"))),
+        Expression.stop("secondary", Expression.color(AndroidColor.parseColor(if (isNight) "#343E4D" else "#FFFFFF"))),
+        Expression.stop("tertiary", Expression.color(AndroidColor.parseColor(if (isNight) "#343E4D" else "#FFFFFF"))),
+        Expression.stop("minor", Expression.color(AndroidColor.parseColor(if (isNight) "#283240" else "#FFFFFF"))),
+        Expression.stop("service", Expression.color(AndroidColor.parseColor(if (isNight) "#283240" else "#FFFFFF"))),
+        Expression.stop("rail", Expression.color(AndroidColor.parseColor(if (isNight) "#4A586B" else "#8C9AA8")))
+    )
+
+private fun worldRoadCasingWidthExpression(): Expression =
+    Expression.interpolate(
+        Expression.linear(),
+        Expression.zoom(),
+        Expression.stop(
+            5,
+            Expression.match(
+                Expression.get("class"),
+                Expression.literal(0.0f),
+                Expression.stop("motorway", 2.2f),
+                Expression.stop("trunk", 2.0f),
+                Expression.stop("primary", 1.5f)
+            )
+        ),
+        Expression.stop(
+            10,
+            Expression.match(
+                Expression.get("class"),
+                Expression.literal(1.6f),
+                Expression.stop("motorway", 4.4f),
+                Expression.stop("trunk", 4.0f),
+                Expression.stop("primary", 3.4f),
+                Expression.stop("secondary", 2.8f),
+                Expression.stop("tertiary", 2.2f),
+                Expression.stop("minor", 1.6f),
+                Expression.stop("service", 1.2f),
+                Expression.stop("rail", 1.8f)
+            )
+        ),
+        Expression.stop(
+            14,
+            Expression.match(
+                Expression.get("class"),
+                Expression.literal(2.4f),
+                Expression.stop("motorway", 8.2f),
+                Expression.stop("trunk", 7.6f),
+                Expression.stop("primary", 6.8f),
+                Expression.stop("secondary", 5.6f),
+                Expression.stop("tertiary", 4.6f),
+                Expression.stop("minor", 3.4f),
+                Expression.stop("service", 2.4f),
+                Expression.stop("rail", 2.4f)
+            )
+        )
+    )
+
+private fun worldRoadCoreWidthExpression(): Expression =
+    Expression.interpolate(
+        Expression.linear(),
+        Expression.zoom(),
+        Expression.stop(
+            5,
+            Expression.match(
+                Expression.get("class"),
+                Expression.literal(0.0f),
+                Expression.stop("motorway", 1.3f),
+                Expression.stop("trunk", 1.2f),
+                Expression.stop("primary", 0.8f)
+            )
+        ),
+        Expression.stop(
+            10,
+            Expression.match(
+                Expression.get("class"),
+                Expression.literal(0.9f),
+                Expression.stop("motorway", 2.8f),
+                Expression.stop("trunk", 2.5f),
+                Expression.stop("primary", 2.1f),
+                Expression.stop("secondary", 1.7f),
+                Expression.stop("tertiary", 1.3f),
+                Expression.stop("minor", 0.9f),
+                Expression.stop("service", 0.6f),
+                Expression.stop("rail", 1.0f)
+            )
+        ),
+        Expression.stop(
+            14,
+            Expression.match(
+                Expression.get("class"),
+                Expression.literal(1.4f),
+                Expression.stop("motorway", 5.8f),
+                Expression.stop("trunk", 5.4f),
+                Expression.stop("primary", 4.8f),
+                Expression.stop("secondary", 3.8f),
+                Expression.stop("tertiary", 2.9f),
+                Expression.stop("minor", 2.1f),
+                Expression.stop("service", 1.4f),
+                Expression.stop("rail", 1.2f)
+            )
+        )
+    )
+
 private fun applyMapGestureSettings(map: MapLibreMap, gesturesLocked: Boolean) {
     map.uiSettings.apply {
         isScrollGesturesEnabled = !gesturesLocked
@@ -936,10 +1831,9 @@ private fun applyMapGestureSettings(map: MapLibreMap, gesturesLocked: Boolean) {
 }
 
 private fun applyHillshadeVisibility(style: Style, visible: Boolean) {
-    val layer = style.getLayer("hillshade") ?: style.getLayer("terrain-hillshade") ?: return
-    layer.setProperties(
-        PropertyFactory.visibility(if (visible) Property.VISIBLE else Property.NONE)
-    )
+    val vis = PropertyFactory.visibility(if (visible) Property.VISIBLE else Property.NONE)
+    (style.getLayer("hillshade") ?: style.getLayer("terrain-hillshade"))?.setProperties(vis)
+    style.getLayer(LAYER_WORLD_HILLSHADE)?.setProperties(vis)
 }
 
 private fun normalizeDegrees(deg: Double): Double =
@@ -1025,7 +1919,8 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
         "lifts-gondola",
         "runs-double-black-dash",
         "runs-stroke",
-        "contours"
+        "contours",
+        LAYER_WORLD_ROADS
     ).firstOrNull {
         style.getLayer(it) != null
     }
@@ -1036,7 +1931,8 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
         "lifts-labels",
         "pois-secondary-labels",
         "pois-labels",
-        "peaks-labels"
+        "peaks-labels",
+        LAYER_WORLD_WATER_LABELS
     ).firstOrNull {
         style.getLayer(it) != null
     }
@@ -1062,7 +1958,8 @@ private fun ensureOverlayLayers(style: Style, context: Context, isNight: Boolean
         "pois-secondary-labels",
         "lifts-labels",
         "runs-labels",
-        "bowls-labels"
+        "bowls-labels",
+        LAYER_WORLD_PLACE_LABELS
     ).firstOrNull { style.getLayer(it) != null }
 
     fun addAboveLabelLayer(layer: Layer) {

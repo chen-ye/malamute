@@ -404,13 +404,9 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "minzoom": 12.0,
                 **({"layout": dict(hidden_layout)} if hidden_layout else {}),
                 "paint": {
-                    "line-color": "#2D5245" if is_night else "#A4BEAF",
+                    "line-color": "#213D32" if is_night else "#C6DBC9",
                     "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.6, 15, 1.1],
-                    "line-opacity": (
-                        ["interpolate", ["linear"], ["zoom"], 12, 0.52, 14, 0.82]
-                        if is_night
-                        else ["interpolate", ["linear"], ["zoom"], 12, 0.48, 14, 0.78]
-                    ),
+                    "line-opacity": 0.18,
                 },
             },
             {

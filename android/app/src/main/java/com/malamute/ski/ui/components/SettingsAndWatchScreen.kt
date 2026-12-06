@@ -454,7 +454,7 @@ fun SettingsAndWatchScreen(
                         )
                     }
 
-                    // 5. Map & Imagery Attribution
+                    // 5. Out-of-Resort World Map Toggle & Attribution
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -464,25 +464,38 @@ fun SettingsAndWatchScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "Map & Imagery Attribution",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface
+                            SettingsSwitchRow(
+                                title = "Out-of-Resort World Map",
+                                subtitle = "Stream roads, lakes, towns & relief outside resort packs",
+                                checked = settings.worldBasemapEnabled,
+                                onCheckedChange = { enabled ->
+                                    onSettingsChange(settings.copy(worldBasemapEnabled = enabled))
+                                }
                             )
-                            Text(
-                                text = "Online Aerial View tiles: Esri, Maxar, Earthstar Geographics, and the GIS User Community. Offline ski trails, lifts, and routing: OpenStreetMap contributors.",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Map & Imagery Attribution",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Basemap: OpenFreeMap © OpenMapTiles · OSM · Terrain Tiles by Mapzen. Online Aerial View tiles: Esri, Maxar, Earthstar Geographics, and the GIS User Community. Offline ski trails, lifts, and routing: OpenStreetMap contributors.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 

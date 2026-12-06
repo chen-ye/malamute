@@ -478,6 +478,8 @@ def test_pmtiles_basemap_merge_and_style_contract(tmp_path: Path) -> None:
     assert day_hs["hillshade-accent-color"] == "#7E94AA"
     assert day_hs["hillshade-exaggeration"] == 0.58
     assert _layer(day, "trees")["paint"]["fill-color"] == "#C6DBC9"
+    assert _layer(day, "trees-edge")["paint"]["line-color"] == "#C6DBC9"
+    assert _layer(day, "trees-edge")["paint"]["line-opacity"] == 0.18
     assert _layer(day, "bare-rock-fill")["paint"]["fill-color"] == "#D2D7DC"
     assert _layer(day, "bare-rock-edge")["paint"]["line-color"] == "#A3AEBA"
     assert _layer(day, "glacier-fill")["paint"]["fill-color"] == "#D6ECF9"
@@ -497,7 +499,8 @@ def test_pmtiles_basemap_merge_and_style_contract(tmp_path: Path) -> None:
     assert _layer(night, "lifts-labels")["paint"]["text-color"] == "#A8C4E0"
     assert _layer(night, "cliffs-line")["paint"]["line-color"] == "#A87B6C"
     assert _layer(night, "trees")["paint"]["fill-color"] == "#193129"
-    assert _layer(night, "trees-edge")["paint"]["line-color"] == "#2D5245"
+    assert _layer(night, "trees-edge")["paint"]["line-color"] == "#213D32"
+    assert _layer(night, "trees-edge")["paint"]["line-opacity"] == 0.18
     assert _layer(night, "bare-rock-fill")["paint"]["fill-color"] == "#263040"
     assert _layer(night, "glacier-fill")["paint"]["fill-color"] == "#18344B"
 

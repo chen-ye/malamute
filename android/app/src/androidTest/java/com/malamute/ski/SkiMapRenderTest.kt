@@ -16,10 +16,32 @@ import com.malamute.ski.graph.DifficultyTier
 import com.malamute.ski.graph.EdgeKind
 import com.malamute.ski.graph.GraphOverlay
 import com.malamute.ski.graph.SkiGraphStore
+import com.malamute.ski.map.LAYER_WORLD_BOUNDARY
+import com.malamute.ski.map.LAYER_WORLD_HILLSHADE
+import com.malamute.ski.map.LAYER_WORLD_LANDCOVER
+import com.malamute.ski.map.LAYER_WORLD_LANDUSE
+import com.malamute.ski.map.LAYER_WORLD_PARK
+import com.malamute.ski.map.LAYER_WORLD_PEAK_LABELS
+import com.malamute.ski.map.LAYER_WORLD_PLACE_LABELS
+import com.malamute.ski.map.LAYER_WORLD_RESORT_MASK
+import com.malamute.ski.map.LAYER_WORLD_ROADS
+import com.malamute.ski.map.LAYER_WORLD_ROADS_CASING
+import com.malamute.ski.map.LAYER_WORLD_ROAD_LABELS
+import com.malamute.ski.map.LAYER_WORLD_WATER
+import com.malamute.ski.map.LAYER_WORLD_WATERWAY
+import com.malamute.ski.map.LAYER_WORLD_WATER_LABELS
 import com.malamute.ski.map.MapCameraMode
 import com.malamute.ski.map.MapLightingMode
+import com.malamute.ski.map.SRC_WORLD_DEM
+import com.malamute.ski.map.SRC_WORLD_RESORT_MASK
+import com.malamute.ski.map.SRC_WORLD_VECTOR
 import com.malamute.ski.map.SkiMapView
+import com.malamute.ski.map.WORLD_ALL_LAYER_IDS
+import com.malamute.ski.map.WORLD_ALL_SOURCE_IDS
 import com.malamute.ski.map.emptyPackStyleJson
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.routing.RiderProfile
 import com.malamute.ski.routing.RouteDestination
@@ -704,6 +726,7 @@ class SkiMapRenderTest {
     @Test
     fun emptyPackColdStartDayAndAerialLoadWithoutMbtilesErrors() {
         var lightingMode by mutableStateOf(MapLightingMode.DAYLIGHT)
+        var worldBasemapEnabled by mutableStateOf(true)
         var styleUri by mutableStateOf(emptyPackStyleJson(MapLightingMode.DAYLIGHT))
         var mapViewRef: MapView? = null
         var mapRef: MapLibreMap? = null
@@ -720,6 +743,7 @@ class SkiMapRenderTest {
                         zoom = 13.0,
                         isNight = lightingMode == MapLightingMode.FLAT_LIGHT,
                         lightingMode = lightingMode,
+                        worldBasemapEnabled = worldBasemapEnabled,
                         onMapReady = { mv, map ->
                             mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
                             mapViewRef = mv
@@ -735,8 +759,23 @@ class SkiMapRenderTest {
             val mv = mapViewRef!!
             val map = mapRef!!
             waitForStyleLoaded(map)
+            waitForStyleCondition(map) { style ->
+                WORLD_ALL_SOURCE_IDS.all { style.getSource(it) != null } &&
+                    WORLD_ALL_LAYER_IDS.all { style.getLayer(it) != null }
+            }
             waitForMapRender(mv, map)
             assertNull("Clean empty-pack Daylight must not fail map load: ${failRef.get()}", failRef.get())
+
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val style = map.style!!
+                val layerIds = style.layers.map { it.id }
+                assertTrue(layerIds.indexOf(LAYER_WORLD_HILLSHADE) > layerIds.indexOf("background"))
+                assertTrue(layerIds.indexOf(LAYER_WORLD_ROADS) < layerIds.indexOf(LAYER_WORLD_WATER_LABELS))
+                val maskFeatures = style.getSourceAs<GeoJsonSource>(SRC_WORLD_RESORT_MASK)
+                    ?.querySourceFeatures(null).orEmpty()
+                assertTrue("Empty pack must NOT mask world-hillshade", maskFeatures.isEmpty())
+                assertEquals(5.0, map.minZoomLevel, 0.05)
+            }
 
             val prevStyle = getStyleInstance(map)
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -745,10 +784,170 @@ class SkiMapRenderTest {
             }
             waitForStyleLoaded(map, previousStyle = prevStyle)
             waitForStyleCondition(map) { style ->
-                style.getSource("aerial-source") != null && style.getLayer("aerial-imagery") != null
+                style.getSource("aerial-source") != null &&
+                    style.getLayer("aerial-imagery") != null &&
+                    WORLD_ALL_LAYER_IDS.none { style.getLayer(it) != null } &&
+                    WORLD_ALL_SOURCE_IDS.none { style.getSource(it) != null }
             }
             waitForMapRender(mv, map)
             assertNull("Clean empty-pack Aerial must not fail map load: ${failRef.get()}", failRef.get())
+        }
+    }
+
+    @Test
+    fun worldBasemapInjectionOrderMaskingAndRemovalOnRealMammothPack() {
+        val testCtx = InstrumentationRegistry.getInstrumentation().context
+        val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+        val packsRoot = File(targetCtx.filesDir, "packs")
+        if (packsRoot.exists()) packsRoot.deleteRecursively()
+
+        val extracted = testCtx.assets.open("mammoth.skipack").use { input ->
+            PackExtractor.extractSkipack(targetCtx, input, verifyContentHash = true)
+        }
+        val mammoth = SkiGraphStore.load(extracted.rootDir)
+
+        var lightingMode by mutableStateOf(MapLightingMode.DAYLIGHT)
+        var worldBasemapEnabled by mutableStateOf(true)
+        var styleUri by mutableStateOf(android.net.Uri.fromFile(extracted.daylightStyleFile).toString())
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+        val failRef = AtomicReference<String?>(null)
+
+        try {
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        SkiMapView(
+                            styleUri = styleUri,
+                            cameraMode = MapCameraMode.FOLLOW_NORTH_UP,
+                            center = LatLng(37.635, -118.95),
+                            zoom = 10.5,
+                            graph = mammoth,
+                            isNight = lightingMode == MapLightingMode.FLAT_LIGHT,
+                            lightingMode = lightingMode,
+                            worldBasemapEnabled = worldBasemapEnabled,
+                            onMapReady = { mv, map ->
+                                mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
+                                mapViewRef = mv
+                                mapRef = map
+                                mapReadyLatch.countDown()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+                val mv = mapViewRef!!
+                val map = mapRef!!
+                waitForStyleLoaded(map)
+                waitForStyleCondition(map) { style ->
+                    WORLD_ALL_SOURCE_IDS.all { style.getSource(it) != null } &&
+                        WORLD_ALL_LAYER_IDS.all { style.getLayer(it) != null }
+                }
+                waitForMapRender(mv, map)
+                assertNull("Mammoth world basemap must load cleanly: ${failRef.get()}", failRef.get())
+
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    val style = map.style!!
+                    val ids = style.layers.map { it.id }
+                    val expectedUnderlayOrder = listOf(
+                        "background",
+                        LAYER_WORLD_HILLSHADE,
+                        LAYER_WORLD_RESORT_MASK,
+                        LAYER_WORLD_LANDCOVER,
+                        LAYER_WORLD_PARK,
+                        LAYER_WORLD_LANDUSE,
+                        LAYER_WORLD_WATER,
+                        LAYER_WORLD_WATERWAY,
+                        LAYER_WORLD_BOUNDARY,
+                        LAYER_WORLD_ROADS_CASING,
+                        LAYER_WORLD_ROADS,
+                        "glacier-fill",
+                        "trees",
+                        "terrain-hillshade",
+                        "runs-stroke",
+                        "lifts"
+                    )
+                    val underlayIndices = expectedUnderlayOrder.map { lid ->
+                        val idx = ids.indexOf(lid)
+                        assertTrue("Missing layer '$lid' in $ids", idx >= 0)
+                        idx
+                    }
+                    assertEquals("World underlay layer order mismatch: $ids", underlayIndices.sorted(), underlayIndices)
+
+                    val expectedSymbolOrder = listOf(
+                        "active-route-core",
+                        LAYER_WORLD_WATER_LABELS,
+                        LAYER_WORLD_ROAD_LABELS,
+                        LAYER_WORLD_PEAK_LABELS,
+                        LAYER_WORLD_PLACE_LABELS,
+                        "bowls-labels",
+                        "runs-badges",
+                        "runs-labels",
+                        "lifts-labels",
+                        "pois-labels",
+                        "peaks-labels"
+                    )
+                    val symbolIndices = expectedSymbolOrder.map { lid ->
+                        val idx = ids.indexOf(lid)
+                        assertTrue("Missing symbol layer '$lid' in $ids", idx >= 0)
+                        idx
+                    }
+                    assertEquals("World symbol layer order mismatch: $ids", symbolIndices.sorted(), symbolIndices)
+
+                    val maskFeatures = style.getSourceAs<GeoJsonSource>(SRC_WORLD_RESORT_MASK)
+                        ?.querySourceFeatures(null).orEmpty()
+                    assertTrue("Active pack with terrain-dem must populate resort mask polygon", maskFeatures.isNotEmpty())
+                    val resortMaskLayer = style.getLayerAs<FillLayer>(LAYER_WORLD_RESORT_MASK)!!
+                    assertTrue(
+                        "Resort DEM mask minZoom (${resortMaskLayer.minZoom}) must be >= 8f",
+                        resortMaskLayer.minZoom >= 8f
+                    )
+                    val boundaryFilter = style.getLayerAs<LineLayer>(LAYER_WORLD_BOUNDARY)?.filter?.toString().orEmpty()
+                    assertTrue(
+                        "world-boundary must guard admin_level with has('admin_level'): $boundaryFilter",
+                        boundaryFilter.contains("has") && boundaryFilter.contains("admin_level")
+                    )
+
+                    val roadsFilter = style.getLayerAs<LineLayer>(LAYER_WORLD_ROADS)?.filter?.toString().orEmpty()
+                    assertTrue("world-roads must filter vehicular classes", roadsFilter.contains("motorway"))
+                    assertTrue("world-roads must filter trunk", roadsFilter.contains("trunk"))
+                    assertTrue("world-roads must not include aerialway", !roadsFilter.contains("aerialway"))
+                    assertTrue("world-roads must not include piste", !roadsFilter.contains("piste"))
+
+                    val roadLabelFilter = style.getLayerAs<SymbolLayer>(LAYER_WORLD_ROAD_LABELS)?.filter?.toString().orEmpty()
+                    assertTrue("world-road-labels must not include rail/aerialway/piste", !roadLabelFilter.contains("rail") && !roadLabelFilter.contains("aerialway") && !roadLabelFilter.contains("piste"))
+                    assertEquals(5.0, map.minZoomLevel, 0.05)
+                }
+
+                // Switch to Night mode -> world layers stay injected
+                val prevDay = getStyleInstance(map)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    lightingMode = MapLightingMode.FLAT_LIGHT
+                    styleUri = android.net.Uri.fromFile(extracted.flatlightStyleFile).toString()
+                }
+                waitForStyleLoaded(map, previousStyle = prevDay)
+                waitForStyleCondition(map) { style ->
+                    WORLD_ALL_SOURCE_IDS.all { style.getSource(it) != null } &&
+                        WORLD_ALL_LAYER_IDS.all { style.getLayer(it) != null }
+                }
+
+                // Toggle worldBasemapEnabled OFF -> removes all world-* layers & sources cleanly and restores minZoom=8.5
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    worldBasemapEnabled = false
+                }
+                waitForStyleCondition(map) { style ->
+                    WORLD_ALL_LAYER_IDS.none { style.getLayer(it) != null } &&
+                        WORLD_ALL_SOURCE_IDS.none { style.getSource(it) != null }
+                }
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    assertEquals(8.5, map.minZoomLevel, 0.05)
+                }
+            }
+        } finally {
+            packsRoot.deleteRecursively()
         }
     }
 
