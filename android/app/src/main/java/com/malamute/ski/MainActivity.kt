@@ -143,6 +143,9 @@ import com.malamute.ski.nav.normalizeBearing
 import com.malamute.ski.nav.withSynthesizedSpeedAccuracy
 import com.malamute.ski.pack.ExtractedPack
 import com.malamute.ski.pack.GradingSystem
+import com.malamute.ski.pack.PackCompletionKind
+import com.malamute.ski.pack.PackDownloadQueueController
+import com.malamute.ski.pack.PackDownloadQueueState
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.pack.PackRepository
 import com.malamute.ski.pack.RemotePackEntry
@@ -167,7 +170,6 @@ import com.malamute.ski.ui.components.MapLightingRailButton
 import com.malamute.ski.ui.components.MapOrientationRailButton
 import com.malamute.ski.ui.components.MapRecenterRailButton
 import com.malamute.ski.ui.components.NavigationScreen
-import com.malamute.ski.ui.components.PackDownloadState
 import com.malamute.ski.ui.components.PackManagerSheet
 import com.malamute.ski.ui.components.RiderProfileSheet
 import com.malamute.ski.ui.components.RoutePreviewSheet
@@ -178,8 +180,8 @@ import com.malamute.ski.ui.theme.MalamuteColors
 import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.geometry.LatLng
@@ -298,15 +300,54 @@ fun MalamuteApp(
     }
 
     var installedPacks by remember { mutableStateOf<List<ExtractedPack>>(emptyList()) }
+    val latestInstalledPacks by rememberUpdatedState(installedPacks)
     var activePack by remember { mutableStateOf<ExtractedPack?>(null) }
+    val latestActivePack by rememberUpdatedState(activePack)
+    var latestDownloadedPack by remember { mutableStateOf<ExtractedPack?>(null) }
     var skiGraph by remember { mutableStateOf<SkiGraph?>(null) }
     var aerialStyleUri by remember { mutableStateOf<String?>(null) }
     var packImportError by remember { mutableStateOf<String?>(null) }
     var remoteCatalog by remember { mutableStateOf<List<RemotePackEntry>>(emptyList()) }
     var isSyncingCatalog by remember { mutableStateOf(false) }
-    val downloadStateFlow = remember { MutableStateFlow(PackDownloadState()) }
-    val downloadState by downloadStateFlow.collectAsState()
+    val packDownloadQueue = remember(context, scope) {
+        PackDownloadQueueController(
+            scope = scope,
+            installer = { entry, onInstalling, onProgress ->
+                PackRepository.downloadAndInstall(
+                    context = context,
+                    manifestUrl = latestSettings.manifestUrl,
+                    entry = entry,
+                    onInstalling = onInstalling,
+                    onProgress = onProgress
+                )
+            },
+            isResortInstalled = { resortId ->
+                latestInstalledPacks.any { it.resortId == resortId }
+            },
+            onCompleted = { pack, _ ->
+                val wasActiveResort = latestActivePack?.resortId == pack.resortId
+                if (!wasActiveResort) {
+                    withContext(Dispatchers.IO) {
+                        PackExtractor.pruneSupersededPacks(context.filesDir, pack.resortId, pack.packHash)
+                    }
+                }
+                val refreshed = withContext(Dispatchers.IO) {
+                    PackExtractor.listInstalledPacks(context.filesDir)
+                }
+                installedPacks = refreshed
+                latestDownloadedPack = pack
+                if (wasActiveResort) {
+                    activePack = pack
+                }
+            },
+            onError = { entry, err ->
+                packImportError = err.message ?: "Failed to download ${entry.name}"
+            }
+        )
+    }
+    val downloadQueueState by packDownloadQueue.state.collectAsState()
     var consumedAutomationIntent by remember { mutableStateOf<Intent?>(null) }
+    var activeDetourJob by remember { mutableStateOf<Job?>(null) }
 
     var riderProfile by remember { mutableStateOf(prefsStore.loadRiderProfile()) }
     fun updateRiderProfile(updated: RiderProfile) {
@@ -390,7 +431,21 @@ fun MalamuteApp(
     val isSimulating by routeSimulator.isSimulating.collectAsState()
     val isSimulationPaused by routeSimulator.isPaused.collectAsState()
     val simulationSpeedMultiplier by routeSimulator.speedMultiplier.collectAsState()
+    val latestRawNavLocation by navLocationProvider.latestRawLocation.collectAsState()
     var gpxReplayError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(latestRawNavLocation, navSessionMode, isSimulating) {
+        val loc = latestRawNavLocation ?: return@LaunchedEffect
+        if (navSessionMode == NavSessionMode.LIVE &&
+            !isSimulating &&
+            !navLocationProvider.isUpstreamSuppressed.value &&
+            loc.provider != "malamute-anchor" &&
+            loc.provider != "gpx-replay" &&
+            loc.provider != "malamute-step-skip"
+        ) {
+            userOriginPoint = GeoPoint(loc.latitude, loc.longitude)
+        }
+    }
 
     val btMediaController = remember(context, navSession) {
         BtMediaButtonController(
@@ -604,6 +659,7 @@ fun MalamuteApp(
     }
 
     fun endActiveNavigation(returnToRoutePreview: Boolean = false) {
+        activeDetourJob?.cancel()
         routeSimulator.stop()
         navSession.stopNavigation()
         MalamuteNavService.stop(context)
@@ -616,10 +672,11 @@ fun MalamuteApp(
             activeTarget = null
             selectedRouteIndex = 0
         }
-        cameraMode = exploreOrientationMode
+        cameraMode = if (returnToRoutePreview) exploreOrientationMode else MapCameraMode.FREE_PAN
     }
 
     fun enterStepPreview(route: SkiRoute, startStepIndex: Int = 0) {
+        activeDetourJob?.cancel()
         val maxIdx = (route.steps.size - 1).coerceAtLeast(0)
         stepPreviewRoute = route
         stepPreviewIndex = startStepIndex.coerceIn(0, maxIdx)
@@ -630,10 +687,20 @@ fun MalamuteApp(
     }
 
     fun exitStepPreview() {
+        activeDetourJob?.cancel()
         stepPreviewRoute = null
         stepPreviewIndex = 0
         pendingAvoidUndo = null
         navSessionMode = null
+        cameraMode = exploreOrientationMode
+    }
+
+    fun openRoutePreview(target: ActiveRouteTarget) {
+        pickPinMode = false
+        selectedTapTarget = null
+        showSearch = false
+        activeTarget = target
+        selectedRouteIndex = 0
         cameraMode = exploreOrientationMode
     }
 
@@ -642,6 +709,7 @@ fun MalamuteApp(
         val currentActive = activePack
         val allowPruneAtStartup = currentActive == null
         val (packs, chosen) = withContext(Dispatchers.IO) {
+            PackExtractor.cleanupTrash(context.filesDir)
             val newlyImported = autoImportAvailableSkipacks(context, launchIntent, allowPruneAtStartup)
             val all = PackExtractor.listInstalledPacks(context.filesDir)
             val currentStillInstalled = currentActive?.let { cur ->
@@ -661,8 +729,26 @@ fun MalamuteApp(
 
     // Load SkiGraph and resolved aerial style whenever activePack changes
     LaunchedEffect(activePack) {
+        activeDetourJob?.cancel()
         val pack = activePack
         if (pack == null) {
+            routeSimulator.stop()
+            navSession.stopNavigation()
+            MalamuteNavService.stop(context)
+            btMediaController.setEnabled(false)
+            navSessionMode = null
+            stepPreviewRoute = null
+            stepPreviewIndex = 0
+            skiGraph = null
+            graphOverlay = GraphOverlay()
+            activeTarget = null
+            routeResult = RouteSearchResult(emptyList())
+            selectedRouteIndex = 0
+            selectedTapTarget = null
+            pickPinMode = false
+            pendingAvoidUndo = null
+            showAvoidedSheet = false
+            baseEtaSeconds = null
             val fixtureAerial = withContext(Dispatchers.IO) {
                 PackExtractor.resolveAerialStyleFile(context, null)
             }
@@ -920,6 +1006,8 @@ fun MalamuteApp(
             }
             imported.onSuccess { (pack, allPacks) ->
                 installedPacks = allPacks
+                latestDownloadedPack = pack
+                packDownloadQueue.clearCompletionBanner()
                 activePack = pack
                 showPackManager = false
             }.onFailure { err ->
@@ -1112,33 +1200,53 @@ fun MalamuteApp(
     }
 
     fun downloadRemotePack(entry: RemotePackEntry) {
-        if (downloadStateFlow.value.resortId != null) return
+        packImportError = null
+        packDownloadQueue.enqueue(entry)
+    }
+
+    fun removeInstalledPack(pack: ExtractedPack) {
+        packDownloadQueue.cancel(pack.resortId)
+        packDownloadQueue.onPackRemoved(pack.resortId)
+        packImportError = null
+        val wasActive = activePack?.resortId == pack.resortId
         scope.launch {
-            packImportError = null
-            downloadStateFlow.value = PackDownloadState(resortId = entry.resort_id, bytesRead = 0L, totalBytes = entry.size_bytes)
-            val res = runCatching {
-                PackRepository.downloadAndInstall(
-                    context = context,
-                    manifestUrl = appSettings.manifestUrl,
-                    entry = entry
-                ) { read, total ->
-                    downloadStateFlow.value = PackDownloadState(
-                        resortId = entry.resort_id,
-                        bytesRead = read,
-                        totalBytes = total
-                    )
+            val (remaining, trashedDir) = withContext(Dispatchers.IO) {
+                val trashed = if (wasActive) {
+                    PackExtractor.movePackToTrash(context.filesDir, pack.resortId)
+                } else {
+                    PackExtractor.deletePack(context.filesDir, pack.resortId)
+                    null
+                }
+                PackExtractor.listInstalledPacks(context.filesDir) to trashed
+            }
+            installedPacks = remaining
+            if (latestDownloadedPack?.resortId == pack.resortId) {
+                latestDownloadedPack = null
+            }
+            if (wasActive) {
+                val fallback = remaining.firstOrNull { it.resortId == "mammoth" }
+                    ?: remaining.firstOrNull()
+                activePack = fallback
+                if (trashedDir != null) {
+                    delay(1500L)
+                    withContext(Dispatchers.IO) {
+                        PackExtractor.cleanupTrash(context.filesDir)
+                    }
                 }
             }
-            downloadStateFlow.value = PackDownloadState()
-            res.onSuccess { pack ->
-                installedPacks = withContext(Dispatchers.IO) {
-                    PackExtractor.listInstalledPacks(context.filesDir)
+        }
+    }
+
+    fun activateMostRecentDownloadedPackIfNoneActive() {
+        if (activePack == null && installedPacks.isNotEmpty()) {
+            val preferred = latestDownloadedPack?.let { latest ->
+                installedPacks.firstOrNull {
+                    it.resortId == latest.resortId && it.packHash == latest.packHash
                 }
-                activePack = pack
-                showPackManager = false
-                showSettingsScreen = false
-            }.onFailure { err ->
-                packImportError = err.message ?: "Failed to download ${entry.name}"
+            } ?: installedPacks.maxByOrNull { it.manifestFile.lastModified() }
+                ?: installedPacks.firstOrNull()
+            if (preferred != null) {
+                activePack = preferred
             }
         }
     }
@@ -1533,6 +1641,7 @@ fun MalamuteApp(
                 topOverlayPaddingPx = activeTopOverlayPx,
                 bottomOverlayPaddingPx = activeBottomOverlayPx,
                 isNavigating = isActiveLiveOrSim,
+                isNavShellVisible = isNavShellVisible,
                 isUphillLift = if (isActiveLiveOrSim) navUiState.isChairliftQuietMode else false,
                 userBearingDeg = when {
                     isActiveLiveOrSim -> navUiState.userBearingDeg
@@ -1555,8 +1664,6 @@ fun MalamuteApp(
                         return@SkiMapView
                     }
                     if (pickPinMode) {
-                        pickPinMode = false
-                        selectedTapTarget = null
                         val destPoint = when (tap) {
                             is MapTapTarget.Edge -> GeoPoint(tap.lat, tap.lon)
                             is MapTapTarget.Bowl -> GeoPoint(tap.lat, tap.lon)
@@ -1581,12 +1688,13 @@ fun MalamuteApp(
                             is MapTapTarget.Bowl -> RouteDestination.SurfacePoint(tap.lat, tap.lon, tap.bowl.name)
                             is MapTapTarget.Pin -> RouteDestination.SurfacePoint(tap.lat, tap.lon, title)
                         }
-                        activeTarget = ActiveRouteTarget(
-                            title = title,
-                            destination = dest,
-                            pinPoint = destPoint
+                        openRoutePreview(
+                            ActiveRouteTarget(
+                                title = title,
+                                destination = dest,
+                                pinPoint = destPoint
+                            )
                         )
-                        selectedRouteIndex = 0
                     } else if (activeTarget == null) {
                         selectedTapTarget = tap
                     }
@@ -1948,12 +2056,13 @@ fun MalamuteApp(
                                         isNight = isNight,
                                         onClick = {
                                             if (baseDest != null) {
-                                                activeTarget = ActiveRouteTarget(
-                                                    title = baseDest.title,
-                                                    destination = baseDest.toRouteDestination(),
-                                                    pinPoint = GeoPoint(baseDest.lat, baseDest.lon)
+                                                openRoutePreview(
+                                                    ActiveRouteTarget(
+                                                        title = baseDest.title,
+                                                        destination = baseDest.toRouteDestination(),
+                                                        pinPoint = GeoPoint(baseDest.lat, baseDest.lon)
+                                                    )
                                                 )
-                                                selectedRouteIndex = 0
                                             } else {
                                                 Toast.makeText(context, "Load a .skipack to route back to base", Toast.LENGTH_SHORT).show()
                                             }
@@ -1995,9 +2104,7 @@ fun MalamuteApp(
                                             triggerAllowEntity(id)
                                         },
                                         onRoute = { dest ->
-                                            selectedTapTarget = null
-                                            activeTarget = dest
-                                            selectedRouteIndex = 0
+                                            openRoutePreview(dest)
                                         },
                                         onDismiss = { selectedTapTarget = null }
                                     )
@@ -2060,7 +2167,7 @@ fun MalamuteApp(
                         onBack = {
                             activeTarget = null
                             selectedRouteIndex = 0
-                            cameraMode = exploreOrientationMode
+                            cameraMode = MapCameraMode.FREE_PAN
                         },
                         onSheetHeightChanged = { previewSheetHeightPx = it },
                         onTopBarHeightChanged = { previewTopOverlayPx = it },
@@ -2108,44 +2215,61 @@ fun MalamuteApp(
                 }
             }
 
-            fun avoidActiveNavEntities(
-                idsToAvoid: List<String>,
-                primaryEntityId: String,
-                entityName: String,
-                entityDifficulty: RawDifficulty = RawDifficulty.BLUE,
-                isLift: Boolean = primaryEntityId.startsWith("lift:")
-            ) {
+            fun executeActiveNavDetour(candidates: List<DetourCandidate>) {
                 val g = skiGraph ?: return
                 val target = activeTarget ?: return
-                val displayEntityName = RouteStepBuilder.formatEntityDisplayName(
-                    name = entityName,
-                    difficulty = entityDifficulty,
-                    isLift = isLift,
-                    gradingSystem = g.manifest.grading_system
-                )
                 val prevOverlay = graphOverlay
                 val prevRoute = navUiState.activeSkiRoute
-                val cleanIds = idsToAvoid
-                    .filter {
-                        it.isNotBlank() &&
-                            !it.startsWith("snap:") &&
-                            !it.startsWith("walk:") &&
-                            !it.startsWith("plaza:")
+                val startMode = navSessionMode
+                if (startMode != NavSessionMode.LIVE && startMode != NavSessionMode.HIGH_FIDELITY_SIM) return
+
+                activeDetourJob?.cancel()
+                activeDetourJob = scope.launch {
+                    val winner = withContext(Dispatchers.Default) {
+                        for (cand in candidates) {
+                            val cleanIds = filterAvoidableEntityIds(cand.idsToAvoid, cand.primaryEntityId)
+                            var testOverlay = prevOverlay
+                            for (eid in cleanIds) {
+                                testOverlay = testOverlay.withAvoided(eid)
+                            }
+                            val rerouted = navSession.computeRouteForOverlayChange(
+                                graph = g,
+                                destination = target.destination,
+                                profile = riderProfile,
+                                overlay = testOverlay
+                            )
+                            if (rerouted != null) {
+                                return@withContext Triple(cand, testOverlay, rerouted)
+                            }
+                        }
+                        null
                     }
-                    .ifEmpty { listOf(primaryEntityId) }
-                var nextOverlay = prevOverlay
-                for (eid in cleanIds) {
-                    nextOverlay = nextOverlay.withAvoided(eid)
-                }
-                graphOverlay = nextOverlay
-                val rerouted = navSession.rerouteForOverlayChange(
-                    graph = g,
-                    destination = target.destination,
-                    profile = riderProfile,
-                    overlay = nextOverlay,
-                    closedTrailName = displayEntityName
-                )
-                val subtitle = if (rerouted != null) {
+
+                    if (navSessionMode != startMode || graphOverlay != prevOverlay) {
+                        return@launch
+                    }
+
+                    if (winner == null) {
+                        navHintMessage = "No alternate open route"
+                        return@launch
+                    }
+
+                    val (cand, nextOverlay, rerouted) = winner
+                    val displayEntityName = RouteStepBuilder.formatEntityDisplayName(
+                        name = cand.name,
+                        difficulty = cand.difficulty,
+                        isLift = cand.isLift,
+                        gradingSystem = g.manifest.grading_system
+                    )
+                    graphOverlay = nextOverlay
+                    navSession.applyOverlayReroute(
+                        graph = g,
+                        destination = target.destination,
+                        profile = riderProfile,
+                        overlay = nextOverlay,
+                        newRoute = rerouted,
+                        closedTrailName = displayEntityName
+                    )
                     val nextTrail = rerouted.steps.firstOrNull {
                         it.kind != StepKind.ARRIVE &&
                             !RouteStepBuilder.isUnnamedEntity(it.name) &&
@@ -2161,105 +2285,99 @@ fun MalamuteApp(
                         deltaMin < 0 -> " (${deltaMin}m)"
                         else -> ""
                     }
-                    "Rerouted via $nextTrail$deltaText"
-                } else {
-                    "No alternate open route"
+                    pendingAvoidUndo = PendingAvoidUndo(
+                        token = System.nanoTime(),
+                        entityId = cand.primaryEntityId,
+                        name = displayEntityName,
+                        previousOverlay = prevOverlay,
+                        previousFastDurationS = prevRoute?.totalDurationSeconds,
+                        statusSubtitle = "Rerouted via $nextTrail$deltaText",
+                        secondsRemaining = 5,
+                        previousSkiRoute = prevRoute
+                    )
                 }
-                pendingAvoidUndo = PendingAvoidUndo(
-                    token = System.nanoTime(),
-                    entityId = primaryEntityId,
-                    name = displayEntityName,
-                    previousOverlay = prevOverlay,
-                    previousFastDurationS = prevRoute?.totalDurationSeconds,
-                    statusSubtitle = subtitle,
-                    secondsRemaining = 5,
-                    previousSkiRoute = prevRoute
-                )
             }
 
-            fun avoidStepPreviewEntities(
-                idsToAvoid: List<String>,
-                primaryEntityId: String,
-                entityName: String,
-                entityDifficulty: RawDifficulty = RawDifficulty.BLUE,
-                isLift: Boolean = primaryEntityId.startsWith("lift:")
-            ) {
+            fun executeStepPreviewDetour(candidates: List<DetourCandidate>) {
                 val g = skiGraph ?: return
                 val target = activeTarget ?: return
                 val prevPreview = stepPreviewRoute ?: return
-                val displayEntityName = RouteStepBuilder.formatEntityDisplayName(
-                    name = entityName,
-                    difficulty = entityDifficulty,
-                    isLift = isLift,
-                    gradingSystem = g.manifest.grading_system
-                )
                 val prevOverlay = graphOverlay
-                val cleanIds = idsToAvoid
-                    .filter {
-                        it.isNotBlank() &&
-                            !it.startsWith("snap:") &&
-                            !it.startsWith("walk:") &&
-                            !it.startsWith("plaza:")
-                    }
-                    .ifEmpty { listOf(primaryEntityId) }
-                var nextOverlay = prevOverlay
-                for (eid in cleanIds) {
-                    nextOverlay = nextOverlay.withAvoided(eid)
-                }
-                graphOverlay = nextOverlay
-                val undoToken = System.nanoTime()
-                pendingAvoidUndo = PendingAvoidUndo(
-                    token = undoToken,
-                    entityId = primaryEntityId,
-                    name = displayEntityName,
-                    previousOverlay = prevOverlay,
-                    previousFastDurationS = prevPreview.totalDurationSeconds,
-                    statusSubtitle = "Recomputing bypass...",
-                    secondsRemaining = 5,
-                    previousPreviewRoute = prevPreview
-                )
                 val orig = userOriginPoint ?: GeoPoint(g.manifest.centerLat, g.manifest.centerLon)
-                scope.launch {
-                    val computed = withContext(Dispatchers.Default) {
-                        SkiRouter.route(
-                            g,
-                            RouteOrigin.SurfacePoint(orig.lat, orig.lon),
-                            target.destination,
-                            riderProfile,
-                            nextOverlay
-                        )
+
+                activeDetourJob?.cancel()
+                activeDetourJob = scope.launch {
+                    val winner = withContext(Dispatchers.Default) {
+                        for (cand in candidates) {
+                            val cleanIds = filterAvoidableEntityIds(cand.idsToAvoid, cand.primaryEntityId)
+                            var testOverlay = prevOverlay
+                            for (eid in cleanIds) {
+                                testOverlay = testOverlay.withAvoided(eid)
+                            }
+                            val computed = SkiRouter.route(
+                                g,
+                                RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                                target.destination,
+                                riderProfile,
+                                testOverlay
+                            )
+                            val bypass = computed.routes.firstOrNull { it.tradeOff == prevPreview.tradeOff }
+                                ?: computed.routes.firstOrNull()
+                            if (bypass != null) {
+                                return@withContext StepPreviewDetourResult(cand, testOverlay, computed, bypass)
+                            }
+                        }
+                        null
                     }
-                    if (navSessionMode != NavSessionMode.STEP_PREVIEW || graphOverlay != nextOverlay) {
+
+                    if (navSessionMode != NavSessionMode.STEP_PREVIEW ||
+                        stepPreviewRoute !== prevPreview ||
+                        graphOverlay != prevOverlay
+                    ) {
                         return@launch
                     }
+
+                    if (winner == null) {
+                        navHintMessage = "No alternate open route"
+                        return@launch
+                    }
+
+                    val (cand, nextOverlay, computed, bypass) = winner
+                    val displayEntityName = RouteStepBuilder.formatEntityDisplayName(
+                        name = cand.name,
+                        difficulty = cand.difficulty,
+                        isLift = cand.isLift,
+                        gradingSystem = g.manifest.grading_system
+                    )
+                    graphOverlay = nextOverlay
                     routeResult = computed
-                    val bypass = computed.routes.firstOrNull { it.tradeOff == prevPreview.tradeOff }
-                        ?: computed.routes.firstOrNull()
-                    val subtitle = if (bypass != null) {
-                        selectedRouteIndex = computed.routes.indexOf(bypass).coerceAtLeast(0)
-                        stepPreviewRoute = bypass
-                        stepPreviewIndex = stepPreviewIndex.coerceIn(0, (bypass.steps.size - 1).coerceAtLeast(0))
-                        if (cameraMode == MapCameraMode.FREE_PAN) {
-                            cameraMode = lastNavOrientationMode
-                        }
-                        val nextTrail = bypass.steps.firstOrNull {
-                            it.kind != StepKind.ARRIVE &&
-                                !RouteStepBuilder.isUnnamedEntity(it.name) &&
-                                it.name != displayEntityName
-                        }?.name ?: "alternate path"
-                        val deltaMin = ((bypass.totalDurationSeconds - prevPreview.totalDurationSeconds) / 60.0).toInt()
-                        val deltaText = when {
-                            deltaMin > 0 -> " (+${deltaMin}m)"
-                            deltaMin < 0 -> " (${deltaMin}m)"
-                            else -> ""
-                        }
-                        "Rerouted via $nextTrail$deltaText"
-                    } else {
-                        "No alternate open route"
+                    selectedRouteIndex = computed.routes.indexOf(bypass).coerceAtLeast(0)
+                    stepPreviewRoute = bypass
+                    stepPreviewIndex = stepPreviewIndex.coerceIn(0, (bypass.steps.size - 1).coerceAtLeast(0))
+                    if (cameraMode == MapCameraMode.FREE_PAN) {
+                        cameraMode = lastNavOrientationMode
                     }
-                    pendingAvoidUndo = pendingAvoidUndo?.let {
-                        if (it.token == undoToken) it.copy(statusSubtitle = subtitle) else it
+                    val nextTrail = bypass.steps.firstOrNull {
+                        it.kind != StepKind.ARRIVE &&
+                            !RouteStepBuilder.isUnnamedEntity(it.name) &&
+                            it.name != displayEntityName
+                    }?.name ?: "alternate path"
+                    val deltaMin = ((bypass.totalDurationSeconds - prevPreview.totalDurationSeconds) / 60.0).toInt()
+                    val deltaText = when {
+                        deltaMin > 0 -> " (+${deltaMin}m)"
+                        deltaMin < 0 -> " (${deltaMin}m)"
+                        else -> ""
                     }
+                    pendingAvoidUndo = PendingAvoidUndo(
+                        token = System.nanoTime(),
+                        entityId = cand.primaryEntityId,
+                        name = displayEntityName,
+                        previousOverlay = prevOverlay,
+                        previousFastDurationS = prevPreview.totalDurationSeconds,
+                        statusSubtitle = "Rerouted via $nextTrail$deltaText",
+                        secondsRemaining = 5,
+                        previousPreviewRoute = prevPreview
+                    )
                 }
             }
 
@@ -2313,50 +2431,56 @@ fun MalamuteApp(
                     onDetour = {
                         if (navSessionMode == NavSessionMode.STEP_PREVIEW) {
                             val route = stepPreviewRoute
-                            val curMeta = stepPreviewSnapshot.currentStepMeta
-                            val nextMeta = stepPreviewSnapshot.nextStepMeta
-                            val closable = if (curMeta?.kind == StepKind.LIFT) {
-                                nextMeta?.takeIf(::isClosableStep)
-                                    ?: curMeta.takeIf(::isClosableStep)
-                            } else {
-                                curMeta?.takeIf(::isClosableStep)
-                                    ?: nextMeta?.takeIf(::isClosableStep)
-                            } ?: route?.steps
-                                ?.drop(stepPreviewIndex)
-                                ?.firstNotNullOfOrNull { s ->
-                                    stepPreviewContext?.first?.metaForStepId(s.stepId)?.takeIf(::isClosableStep)
-                                }
-                            if (closable == null) {
-                                navHintMessage = "No avoidable trail or lift on current step"
+                            if (route == null || route.steps.isEmpty()) {
+                                navHintMessage = "No avoidable trail or lift ahead"
                                 return@NavigationScreen
                             }
-                            avoidStepPreviewEntities(
-                                idsToAvoid = closable.logicalEntityIds,
-                                primaryEntityId = closable.primaryEntityId,
-                                entityName = closable.name,
-                                entityDifficulty = closable.difficulty,
-                                isLift = closable.kind == StepKind.LIFT
+                            val safeIdx = stepPreviewIndex.coerceIn(0, route.steps.lastIndex)
+                            val curStep = route.steps[safeIdx]
+                            val plan = selectDetourCandidates(
+                                currentKind = curStep.kind,
+                                currentCandidate = curStep.toDetourCandidateOrNull(),
+                                downstreamCandidates = route.steps.drop(safeIdx + 1).mapNotNull { it.toDetourCandidateOrNull() }
                             )
+                            when (plan) {
+                                DetourCandidatePlan.Disabled -> Unit
+                                is DetourCandidatePlan.NoCandidate -> navHintMessage = plan.hintMessage
+                                is DetourCandidatePlan.Candidates -> executeStepPreviewDetour(plan.items)
+                            }
                         } else {
                             val curMeta = navUiState.currentStepMeta
-                            val closable = if (curMeta?.kind == StepKind.LIFT) {
-                                navUiState.nextStepMeta?.takeIf(::isClosableStep)
-                                    ?: curMeta.takeIf(::isClosableStep)
+                            val route = navUiState.activeSkiRoute
+                            val remMetas = navUiState.remainingFerrostarSteps.mapNotNull {
+                                navSession.routeAdapter.metaForStep(it)
+                            }
+                            val curIdx = if (route != null && curMeta != null) {
+                                route.steps.indexOfFirst { it.stepId == curMeta.stepId }
                             } else {
-                                curMeta?.takeIf(::isClosableStep)
-                                    ?: navUiState.nextStepMeta?.takeIf(::isClosableStep)
+                                -1
                             }
-                            if (closable == null) {
-                                navHintMessage = "No avoidable trail or lift on current step"
-                                return@NavigationScreen
+                            val currentCand = if (route != null && curIdx >= 0) {
+                                route.steps[curIdx].toDetourCandidateOrNull()
+                            } else {
+                                curMeta?.toDetourCandidateOrNull()
                             }
-                            avoidActiveNavEntities(
-                                idsToAvoid = closable.logicalEntityIds,
-                                primaryEntityId = closable.primaryEntityId,
-                                entityName = closable.name,
-                                entityDifficulty = closable.difficulty,
-                                isLift = closable.kind == StepKind.LIFT
+                            val downstreamCands = if (route != null && curIdx >= 0) {
+                                route.steps.drop(curIdx + 1).mapNotNull { it.toDetourCandidateOrNull() }
+                            } else {
+                                val metaCands = (listOfNotNull(navUiState.nextStepMeta) + remMetas.drop(1))
+                                    .distinctBy { it.stepId }
+                                    .mapNotNull { it.toDetourCandidateOrNull() }
+                                metaCands
+                            }
+                            val plan = selectDetourCandidates(
+                                currentKind = curMeta?.kind,
+                                currentCandidate = currentCand,
+                                downstreamCandidates = downstreamCands
                             )
+                            when (plan) {
+                                DetourCandidatePlan.Disabled -> Unit
+                                is DetourCandidatePlan.NoCandidate -> navHintMessage = plan.hintMessage
+                                is DetourCandidatePlan.Candidates -> executeActiveNavDetour(plan.items)
+                            }
                         }
                     },
                     onUndoClosure = {
@@ -2483,21 +2607,29 @@ fun MalamuteApp(
                     onAvoidEntity = { entityId, entityName ->
                         if (navSessionMode == NavSessionMode.STEP_PREVIEW) {
                             val matchedStep = stepPreviewRoute?.steps?.firstOrNull { it.primaryEntityId == entityId }
-                            avoidStepPreviewEntities(
-                                idsToAvoid = matchedStep?.logicalEntityIds ?: listOf(entityId),
-                                primaryEntityId = entityId,
-                                entityName = entityName,
-                                entityDifficulty = matchedStep?.difficulty ?: RawDifficulty.BLUE,
-                                isLift = matchedStep?.kind == StepKind.LIFT || entityId.startsWith("lift:")
+                            executeStepPreviewDetour(
+                                listOf(
+                                    DetourCandidate(
+                                        idsToAvoid = matchedStep?.logicalEntityIds ?: listOf(entityId),
+                                        primaryEntityId = entityId,
+                                        name = entityName,
+                                        difficulty = matchedStep?.difficulty ?: RawDifficulty.BLUE,
+                                        isLift = matchedStep?.kind == StepKind.LIFT || entityId.startsWith("lift:")
+                                    )
+                                )
                             )
                         } else {
                             val matchedStep = navUiState.activeSkiRoute?.steps?.firstOrNull { it.primaryEntityId == entityId }
-                            avoidActiveNavEntities(
-                                idsToAvoid = matchedStep?.logicalEntityIds ?: listOf(entityId),
-                                primaryEntityId = entityId,
-                                entityName = entityName,
-                                entityDifficulty = matchedStep?.difficulty ?: RawDifficulty.BLUE,
-                                isLift = matchedStep?.kind == StepKind.LIFT || entityId.startsWith("lift:")
+                            executeActiveNavDetour(
+                                listOf(
+                                    DetourCandidate(
+                                        idsToAvoid = matchedStep?.logicalEntityIds ?: listOf(entityId),
+                                        primaryEntityId = entityId,
+                                        name = entityName,
+                                        difficulty = matchedStep?.difficulty ?: RawDifficulty.BLUE,
+                                        isLift = matchedStep?.kind == StepKind.LIFT || entityId.startsWith("lift:")
+                                    )
+                                )
                             )
                         }
                     },
@@ -2560,14 +2692,13 @@ fun MalamuteApp(
                     gradingSystem = gradingSystem,
                     overlay = graphOverlay,
                     onSelectDestination = { dest ->
-                        showSearch = false
-                        selectedTapTarget = null
-                        activeTarget = ActiveRouteTarget(
-                            title = dest.title,
-                            destination = dest.toRouteDestination(),
-                            pinPoint = GeoPoint(dest.lat, dest.lon)
+                        openRoutePreview(
+                            ActiveRouteTarget(
+                                title = dest.title,
+                                destination = dest.toRouteDestination(),
+                                pinPoint = GeoPoint(dest.lat, dest.lon)
+                            )
                         )
-                        selectedRouteIndex = 0
                     },
                     onPickPinOnMap = {
                         showSearch = false
@@ -2593,7 +2724,7 @@ fun MalamuteApp(
                     activePack = activePack,
                     remoteCatalog = remoteCatalog,
                     isSyncingCatalog = isSyncingCatalog,
-                    downloadState = downloadState,
+                    downloadQueueState = downloadQueueState,
                     importError = packImportError,
                     onSettingsChange = { updated ->
                         appSettings = updated
@@ -2608,12 +2739,19 @@ fun MalamuteApp(
                     onOpenRiderProfile = { showProfileSheet = true },
                     onSelectPack = { pack ->
                         activePack = pack
+                        packDownloadQueue.clearCompletionBanner()
                         showSettingsScreen = false
                     },
+                    onRemovePack = { pack -> removeInstalledPack(pack) },
                     onDownloadRemotePack = { entry -> downloadRemotePack(entry) },
+                    onCancelDownload = { resortId -> packDownloadQueue.cancel(resortId) },
                     onSyncCatalogClick = { syncRemoteCatalog() },
                     onImportClick = { safImportLauncher.launch(arrayOf("*/*")) },
-                    onDismiss = { showSettingsScreen = false },
+                    onDismiss = {
+                        activateMostRecentDownloadedPackIfNoneActive()
+                        packDownloadQueue.clearCompletionBanner()
+                        showSettingsScreen = false
+                    },
                     gpxReplayError = gpxReplayError,
                     onReplayGpxClick = {
                         gpxReplayError = null
@@ -2640,12 +2778,16 @@ fun MalamuteApp(
                     remoteCatalog = remoteCatalog,
                     manifestUrl = appSettings.manifestUrl,
                     isSyncingCatalog = isSyncingCatalog,
-                    downloadState = downloadState,
+                    downloadQueueState = downloadQueueState,
                     onSelectPack = { pack ->
                         activePack = pack
+                        packDownloadQueue.clearCompletionBanner()
                         showPackManager = false
                     },
+                    onRemovePack = { pack -> removeInstalledPack(pack) },
                     onDownloadRemotePack = { entry -> downloadRemotePack(entry) },
+                    onCancelDownload = { resortId -> packDownloadQueue.cancel(resortId) },
+                    onDismissCompletionBanner = { packDownloadQueue.clearCompletionBanner() },
                     onSyncCatalogClick = { syncRemoteCatalog() },
                     onManifestUrlChange = { url ->
                         val updated = appSettings.copy(manifestUrl = url)
@@ -2653,8 +2795,16 @@ fun MalamuteApp(
                         prefsStore.save(updated)
                     },
                     onImportClick = { safImportLauncher.launch(arrayOf("*/*")) },
-                    onOpenSettingsClick = { showSettingsScreen = true },
-                    onDismiss = { showPackManager = false },
+                    onOpenSettingsClick = {
+                        packDownloadQueue.clearCompletionBanner()
+                        showPackManager = false
+                        showSettingsScreen = true
+                    },
+                    onDismiss = {
+                        activateMostRecentDownloadedPackIfNoneActive()
+                        packDownloadQueue.clearCompletionBanner()
+                        showPackManager = false
+                    },
                     importError = packImportError,
                     isLightStatusBar = !isDarkStatusBar
                 )
@@ -3211,14 +3361,103 @@ private fun buildAvoidedDisplayItems(
     }.sortedWith(compareBy<AvoidedEntityDisplayItem> { it.isLift }.thenBy { it.name.lowercase() })
 }
 
-private fun isClosableStep(meta: SkiStepMeta?): Boolean =
-    meta != null &&
-        meta.kind != StepKind.ARRIVE &&
-        meta.kind != StepKind.WALK &&
-        meta.primaryEntityId.isNotBlank() &&
-        !meta.primaryEntityId.startsWith("snap:") &&
-        !meta.primaryEntityId.startsWith("walk:") &&
-        !meta.primaryEntityId.startsWith("plaza:")
+private data class StepPreviewDetourResult(
+    val candidate: DetourCandidate,
+    val overlay: GraphOverlay,
+    val routeResult: RouteSearchResult,
+    val selectedRoute: SkiRoute
+)
+
+internal data class DetourCandidate(
+    val idsToAvoid: List<String>,
+    val primaryEntityId: String,
+    val name: String,
+    val difficulty: RawDifficulty,
+    val isLift: Boolean
+)
+
+internal sealed interface DetourCandidatePlan {
+    data object Disabled : DetourCandidatePlan
+    data class NoCandidate(val hintMessage: String) : DetourCandidatePlan
+    data class Candidates(val items: List<DetourCandidate>) : DetourCandidatePlan
+}
+
+internal fun filterAvoidableEntityIds(ids: List<String>, fallbackPrimaryId: String): List<String> =
+    ids.filter {
+        it.isNotBlank() &&
+            !it.startsWith("snap:") &&
+            !it.startsWith("walk:") &&
+            !it.startsWith("footway:") &&
+            !it.startsWith("plaza:") &&
+            !it.startsWith("poi_walk:")
+    }.ifEmpty { listOf(fallbackPrimaryId) }
+
+private fun isAvoidablePrimaryId(entityId: String): Boolean =
+    entityId.isNotBlank() &&
+        !entityId.startsWith("snap:") &&
+        !entityId.startsWith("walk:") &&
+        !entityId.startsWith("footway:") &&
+        !entityId.startsWith("plaza:") &&
+        !entityId.startsWith("poi_walk:")
+
+private fun com.malamute.ski.routing.SkiRouteStep.toDetourCandidateOrNull(): DetourCandidate? {
+    if (kind == StepKind.ARRIVE || kind == StepKind.WALK || !isAvoidablePrimaryId(primaryEntityId)) {
+        return null
+    }
+    return DetourCandidate(
+        idsToAvoid = logicalEntityIds,
+        primaryEntityId = primaryEntityId,
+        name = name,
+        difficulty = difficulty,
+        isLift = kind == StepKind.LIFT
+    )
+}
+
+private fun SkiStepMeta.toDetourCandidateOrNull(): DetourCandidate? {
+    if (kind == StepKind.ARRIVE || kind == StepKind.WALK || !isAvoidablePrimaryId(primaryEntityId)) {
+        return null
+    }
+    return DetourCandidate(
+        idsToAvoid = logicalEntityIds,
+        primaryEntityId = primaryEntityId,
+        name = name,
+        difficulty = difficulty,
+        isLift = kind == StepKind.LIFT
+    )
+}
+
+internal fun selectDetourCandidates(
+    currentKind: StepKind?,
+    currentCandidate: DetourCandidate?,
+    downstreamCandidates: List<DetourCandidate>
+): DetourCandidatePlan = when (currentKind) {
+    StepKind.ARRIVE -> DetourCandidatePlan.Disabled
+    StepKind.LIFT -> {
+        val deduped = downstreamCandidates.distinctBy { it.primaryEntityId }
+        if (deduped.isEmpty()) {
+            DetourCandidatePlan.NoCandidate("No avoidable trail ahead after lift")
+        } else {
+            DetourCandidatePlan.Candidates(deduped)
+        }
+    }
+    StepKind.RUN, StepKind.BOWL -> {
+        val deduped = (listOfNotNull(currentCandidate) + downstreamCandidates)
+            .distinctBy { it.primaryEntityId }
+        if (deduped.isEmpty()) {
+            DetourCandidatePlan.NoCandidate("No avoidable trail or lift ahead")
+        } else {
+            DetourCandidatePlan.Candidates(deduped)
+        }
+    }
+    StepKind.WALK, null -> {
+        val deduped = downstreamCandidates.distinctBy { it.primaryEntityId }
+        if (deduped.isEmpty()) {
+            DetourCandidatePlan.NoCandidate("No avoidable trail or lift ahead")
+        } else {
+            DetourCandidatePlan.Candidates(deduped)
+        }
+    }
+}
 
 private fun isDebuggableApp(context: Context): Boolean =
     (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -3230,14 +3469,21 @@ private fun autoImportAvailableSkipacks(
 ): List<ExtractedPack> {
     val imported = mutableListOf<ExtractedPack>()
 
-    fun importFileIfNeeded(file: File) {
+    fun importFileIfNeeded(file: File, allowSuppressed: Boolean = false) {
         if (!file.exists() || !file.isFile || !file.canRead()) return
         val peeked = PackExtractor.peekManifest(file)
-        if (peeked != null && PackExtractor.isPackInstalled(context.filesDir, peeked.resort_id, peeked.pack_hash)) {
-            if (pruneSuperseded) {
-                PackExtractor.pruneSupersededPacks(context.filesDir, peeked.resort_id, peeked.pack_hash)
+        if (peeked != null) {
+            if (PackExtractor.isPackInstalled(context.filesDir, peeked.resort_id, peeked.pack_hash)) {
+                if (pruneSuperseded) {
+                    PackExtractor.pruneSupersededPacks(context.filesDir, peeked.resort_id, peeked.pack_hash)
+                }
+                return
             }
-            return
+            if (!allowSuppressed &&
+                PackExtractor.isAutoImportSuppressed(context.filesDir, peeked.resort_id, peeked.pack_hash)
+            ) {
+                return
+            }
         }
         runCatching {
             file.inputStream().use { PackExtractor.extractSkipack(context, it, verifyContentHash = true) }
@@ -3251,11 +3497,16 @@ private fun autoImportAvailableSkipacks(
 
     fun importStreamIfNeeded(openStream: () -> InputStream?) {
         val peeked = runCatching { openStream()?.use { PackExtractor.peekManifest(it) } }.getOrNull()
-        if (peeked != null && PackExtractor.isPackInstalled(context.filesDir, peeked.resort_id, peeked.pack_hash)) {
-            if (pruneSuperseded) {
-                PackExtractor.pruneSupersededPacks(context.filesDir, peeked.resort_id, peeked.pack_hash)
+        if (peeked != null) {
+            if (PackExtractor.isPackInstalled(context.filesDir, peeked.resort_id, peeked.pack_hash)) {
+                if (pruneSuperseded) {
+                    PackExtractor.pruneSupersededPacks(context.filesDir, peeked.resort_id, peeked.pack_hash)
+                }
+                return
             }
-            return
+            if (PackExtractor.isAutoImportSuppressed(context.filesDir, peeked.resort_id, peeked.pack_hash)) {
+                return
+            }
         }
         runCatching {
             openStream()?.use { PackExtractor.extractSkipack(context, it, verifyContentHash = true) }
@@ -3279,7 +3530,7 @@ private fun autoImportAvailableSkipacks(
             ?.sortedBy { it.lastModified() }
             ?: continue
         for (f in files) {
-            importFileIfNeeded(f)
+            importFileIfNeeded(f, allowSuppressed = false)
         }
     }
 
@@ -3296,7 +3547,7 @@ private fun autoImportAvailableSkipacks(
     // Check explicit intent path in debuggable builds only
     if (isDebuggableApp(context)) {
         launchIntent?.getStringExtra("skipack_path")?.let { path ->
-            importFileIfNeeded(File(path))
+            importFileIfNeeded(File(path), allowSuppressed = true)
         }
     }
 

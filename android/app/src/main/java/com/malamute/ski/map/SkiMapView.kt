@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Looper
@@ -320,6 +321,16 @@ internal fun computeEffectiveCameraPadding(
     )
 }
 
+internal fun computeExploreVisualFocalPointPx(
+    viewW: Int,
+    viewH: Int,
+    pad: MapCameraPaddingPx
+): Pair<Float, Float> {
+    val cx = (pad.left + (viewW - pad.left - pad.right) * 0.5f).coerceIn(0f, viewW.toFloat())
+    val cy = (pad.top + (viewH - pad.top - pad.bottom) * 0.5f).coerceIn(0f, viewH.toFloat())
+    return cx to cy
+}
+
 internal data class RouteFocusKey(
     val styleGeneration: Int,
     val lightingMode: MapLightingMode,
@@ -471,6 +482,7 @@ fun SkiMapView(
     rightOverlayPaddingPx: Int = 0,
     previewTopPaddingPx: Int = 0,
     isNavigating: Boolean = false,
+    isNavShellVisible: Boolean = isNavigating,
     isUphillLift: Boolean = false,
     userBearingDeg: Double? = null,
     centerTriggerNonce: Int = 0,
@@ -527,6 +539,10 @@ fun SkiMapView(
     var packMinZoomFloor by remember { mutableDoubleStateOf(8.5) }
     var mapViewSize by remember { mutableStateOf(0 to 0) }
     var hasAppliedInitialCamera by remember { mutableStateOf(false) }
+    var previousPreviewBounds by remember { mutableStateOf<LatLngBounds?>(previewBounds) }
+    var previousNavShellVisible by remember { mutableStateOf(isNavShellVisible) }
+    var pendingExplorePaddingSettle by remember { mutableStateOf(false) }
+    var lastExploreSyncedPad by remember { mutableStateOf<MapCameraPaddingPx?>(null) }
     val destroyed = remember { AtomicBoolean(false) }
     val lastReportedAerialTileError = remember { AtomicReference(false) }
     var hasAerialTileErrorState by remember { mutableStateOf(false) }
@@ -713,6 +729,7 @@ fun SkiMapView(
                 if (!latestGesturesLocked &&
                     reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE
                 ) {
+                    pendingExplorePaddingSettle = false
                     latestOnCameraModeChange(MapCameraMode.FREE_PAN)
                 }
             }
@@ -1325,6 +1342,81 @@ fun SkiMapView(
         } else {
             map.moveCamera(update)
         }
+    }
+
+    fun syncExplorePaddingZeroJump(
+        map: MapLibreMap,
+        viewW: Int,
+        viewH: Int,
+        pad: MapCameraPaddingPx
+    ) {
+        val (cx, cy) = computeExploreVisualFocalPointPx(viewW, viewH, pad)
+        val focalTarget = runCatching {
+            map.projection.fromScreenLocation(PointF(cx, cy))
+        }.getOrNull() ?: map.cameraPosition.target ?: return
+        val current = map.cameraPosition
+        val resetPos = CameraPosition.Builder(current)
+            .target(focalTarget)
+            .tilt(0.0)
+            .padding(
+                pad.left.toDouble(),
+                pad.top.toDouble(),
+                pad.right.toDouble(),
+                pad.bottom.toDouble()
+            )
+            .build()
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(resetPos))
+    }
+
+    LaunchedEffect(mapLibreMap, previewBounds, isNavShellVisible, cameraMode, mapViewSize) {
+        val transitionedToExplore =
+            (previousPreviewBounds != null && previewBounds == null && !isNavShellVisible) ||
+                (previousNavShellVisible && !isNavShellVisible && previewBounds == null)
+        previousPreviewBounds = previewBounds
+        previousNavShellVisible = isNavShellVisible
+
+        if (previewBounds != null || isNavShellVisible || cameraMode != MapCameraMode.FREE_PAN) {
+            pendingExplorePaddingSettle = false
+            lastExploreSyncedPad = null
+            return@LaunchedEffect
+        }
+
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (!transitionedToExplore) return@LaunchedEffect
+
+        val viewW = if (mapViewSize.first > 0) mapViewSize.first else mapView.width
+        val viewH = if (mapViewSize.second > 0) mapViewSize.second else mapView.height
+        if (viewW <= 0 || viewH <= 0) {
+            pendingExplorePaddingSettle = true
+            return@LaunchedEffect
+        }
+        val pad = latestEffectivePadding
+        syncExplorePaddingZeroJump(map, viewW, viewH, pad)
+        lastExploreSyncedPad = pad
+        pendingExplorePaddingSettle = true
+    }
+
+    LaunchedEffect(
+        mapLibreMap,
+        effectivePadding,
+        pendingExplorePaddingSettle,
+        previewBounds,
+        isNavShellVisible,
+        cameraMode,
+        mapViewSize
+    ) {
+        if (!pendingExplorePaddingSettle) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (previewBounds != null || isNavShellVisible || cameraMode != MapCameraMode.FREE_PAN) {
+            pendingExplorePaddingSettle = false
+            return@LaunchedEffect
+        }
+        if (lastExploreSyncedPad == effectivePadding) return@LaunchedEffect
+        val viewW = if (mapViewSize.first > 0) mapViewSize.first else mapView.width
+        val viewH = if (mapViewSize.second > 0) mapViewSize.second else mapView.height
+        if (viewW <= 0 || viewH <= 0) return@LaunchedEffect
+        syncExplorePaddingZeroJump(map, viewW, viewH, effectivePadding)
+        lastExploreSyncedPad = effectivePadding
     }
 
     val lockGestureInterceptor = if (gesturesLocked) {

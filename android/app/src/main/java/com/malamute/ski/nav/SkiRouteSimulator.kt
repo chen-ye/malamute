@@ -484,7 +484,14 @@ class SkiRouteSimulationController(
             if (sliced.points.isNotEmpty()) {
                 currentTrack = sliced
                 lastEmittedPointIndex = 0
+                val pt0 = sliced.points[0]
+                lastSimulatedGeoPoint = GeoPoint(pt0.lat, pt0.lon)
+                lastSimulatedTimeMs = pt0.timeMs
                 replayJob?.cancel()
+                if (_isPaused.value) {
+                    val loc = GpxReplayLocationProvider(sliced.points).buildLocation(0, pt0)
+                    locationProvider.emitLocation(loc)
+                }
                 launchReplayLocked(sliced, startPointIndex = 0)
             }
         }

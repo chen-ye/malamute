@@ -3,6 +3,9 @@ package com.malamute.ski.pack
 import android.content.Context
 import com.malamute.ski.settings.MalamuteSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -125,6 +128,7 @@ object PackRepository {
         context: Context,
         manifestUrl: String,
         entry: RemotePackEntry,
+        onInstalling: () -> Unit = {},
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): ExtractedPack = withContext(Dispatchers.IO) {
         val expectedSha256 = entry.sha256?.trim().orEmpty()
@@ -148,7 +152,13 @@ object PackRepository {
         val tempArchive = File(packsRoot, ".tmp-dl-${entry.resort_id}-${System.nanoTime()}.skipack")
 
         try {
+            currentCoroutineContext().ensureActive()
             val conn = openConnectionWithRedirects(downloadUrl)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { conn.disconnect() }
+                }
+            }
             val actualSha256: String
             var bytesReadTotal = 0L
             try {
@@ -168,6 +178,7 @@ object PackRepository {
                 conn.inputStream.use { input ->
                     tempArchive.outputStream().use { out ->
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
                             bytesReadTotal += read
@@ -184,9 +195,11 @@ object PackRepository {
                 }
                 actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
             } finally {
+                cancelHandle?.dispose()
                 conn.disconnect()
             }
 
+            currentCoroutineContext().ensureActive()
             if (entry.size_bytes > 0L && bytesReadTotal != entry.size_bytes) {
                 throw IOException(
                     "Downloaded archive size mismatch for ${entry.resort_id}: expected ${entry.size_bytes} B, got $bytesReadTotal B"
@@ -198,6 +211,8 @@ object PackRepository {
                 )
             }
 
+            currentCoroutineContext().ensureActive()
+            onInstalling()
             tempArchive.inputStream().use { stream ->
                 PackExtractor.extractSkipack(
                     context = context,

@@ -57,10 +57,10 @@ import com.malamute.ski.routing.UnitSystem
 import com.malamute.ski.settings.MalamutePreferencesStore
 import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.settings.RoutePreviewMode
+import com.malamute.ski.pack.PackDownloadQueueState
 import com.malamute.ski.ui.components.AvoidedEntityDisplayItem
 import com.malamute.ski.ui.components.AvoidedItemsSheet
 import com.malamute.ski.ui.components.NavigationScreen
-import com.malamute.ski.ui.components.PackDownloadState
 import com.malamute.ski.ui.components.RoutePreviewSheet
 import com.malamute.ski.ui.components.RouteTimelineStepList
 import com.malamute.ski.ui.components.SearchOverlay
@@ -476,7 +476,7 @@ class Wave5UxAndVoiceTest {
                                 activePack = null,
                                 remoteCatalog = emptyList(),
                                 isSyncingCatalog = false,
-                                downloadState = PackDownloadState(),
+                                downloadQueueState = PackDownloadQueueState(),
                                 importError = null,
                                 onSettingsChange = { settingsState = it },
                                 onUnitSystemChange = {},
@@ -736,7 +736,7 @@ class Wave5UxAndVoiceTest {
                         activePack = packs[1], // Mammoth Mountain
                         remoteCatalog = remote,
                         isSyncingCatalog = false,
-                        downloadState = PackDownloadState(),
+                        downloadQueueState = PackDownloadQueueState(),
                         importError = null,
                         onSettingsChange = {},
                         onUnitSystemChange = {},

@@ -92,6 +92,7 @@ import com.malamute.ski.nav.FormattedWatchAlert
 import com.malamute.ski.nav.GarminAlertFormatter
 import com.malamute.ski.pack.ExtractedPack
 import com.malamute.ski.pack.GradingSystem
+import com.malamute.ski.pack.PackDownloadQueueState
 import com.malamute.ski.pack.RemotePackEntry
 import com.malamute.ski.routing.RiderProfile
 import com.malamute.ski.routing.UnitSystem
@@ -132,13 +133,15 @@ fun SettingsAndWatchScreen(
     activePack: ExtractedPack?,
     remoteCatalog: List<RemotePackEntry>,
     isSyncingCatalog: Boolean,
-    downloadState: PackDownloadState,
+    downloadQueueState: PackDownloadQueueState = PackDownloadQueueState(),
     importError: String?,
     onSettingsChange: (MalamuteSettings) -> Unit,
     onUnitSystemChange: (UnitSystem) -> Unit,
     onOpenRiderProfile: () -> Unit,
     onSelectPack: (ExtractedPack) -> Unit,
+    onRemovePack: ((ExtractedPack) -> Unit)? = null,
     onDownloadRemotePack: (RemotePackEntry) -> Unit,
+    onCancelDownload: (String) -> Unit = {},
     onSyncCatalogClick: () -> Unit,
     onImportClick: () -> Unit,
     onDismiss: () -> Unit,
@@ -320,10 +323,12 @@ fun SettingsAndWatchScreen(
                                 remoteCatalog = remoteCatalog,
                                 manifestUrl = settings.manifestUrl,
                                 isSyncingCatalog = isSyncingCatalog,
-                                downloadState = downloadState,
+                                downloadQueueState = downloadQueueState,
                                 importError = importError,
                                 onSelectPack = onSelectPack,
+                                onRemovePack = onRemovePack,
                                 onDownloadRemotePack = onDownloadRemotePack,
+                                onCancelDownload = onCancelDownload,
                                 onSyncCatalogClick = onSyncCatalogClick,
                                 onManifestUrlChange = { url ->
                                     onSettingsChange(settings.copy(manifestUrl = url))

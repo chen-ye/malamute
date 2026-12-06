@@ -1,11 +1,21 @@
 package com.malamute.ski.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +32,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.RadioButtonChecked
@@ -29,6 +41,8 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -71,31 +86,40 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.malamute.ski.pack.ActivePackTransfer
 import com.malamute.ski.pack.ExtractedPack
 import com.malamute.ski.pack.GradingSystem
+import com.malamute.ski.pack.PackCompletionBanner
+import com.malamute.ski.pack.PackCompletionKind
+import com.malamute.ski.pack.PackDownloadQueueState
 import com.malamute.ski.pack.PackStats
+import com.malamute.ski.pack.PackTransferPhase
 import com.malamute.ski.pack.RemotePackEntry
 import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.ui.theme.MalamuteColors
+import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-data class PackDownloadState(
-    val resortId: String? = null,
-    val bytesRead: Long = 0L,
-    val totalBytes: Long = 0L
-)
-
 private enum class PackActionKind {
+    OPEN,
     UPDATE,
     DOWNLOAD
 }
 
+private sealed interface PackRowTransferState {
+    data object None : PackRowTransferState
+    data object Queued : PackRowTransferState
+    data class Downloading(val bytesRead: Long, val totalBytes: Long) : PackRowTransferState
+    data object Installing : PackRowTransferState
+}
+
 /**
  * OS-themed Material 3 bottom sheet for managing installed offline `.skipack` resort bundles,
- * syncing GitHub Releases catalogs, and importing local archives via Android SAF.
+ * syncing GitHub Releases catalogs, queuing multi-pack downloads, removing packs, and importing
+ * local archives via Android SAF.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,9 +129,12 @@ fun PackManagerSheet(
     remoteCatalog: List<RemotePackEntry> = emptyList(),
     manifestUrl: String = MalamuteSettings.DEFAULT_MANIFEST_URL,
     isSyncingCatalog: Boolean = false,
-    downloadState: PackDownloadState = PackDownloadState(),
+    downloadQueueState: PackDownloadQueueState = PackDownloadQueueState(),
     onSelectPack: (ExtractedPack) -> Unit,
+    onRemovePack: ((ExtractedPack) -> Unit)? = null,
     onDownloadRemotePack: (RemotePackEntry) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onDismissCompletionBanner: () -> Unit = {},
     onSyncCatalogClick: () -> Unit = {},
     onManifestUrlChange: (String) -> Unit = {},
     onImportClick: () -> Unit,
@@ -119,6 +146,14 @@ fun PackManagerSheet(
     MalamuteTheme(followSystemTheme = true) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val systemDark = isSystemInDarkTheme()
+        val scrollState = rememberScrollState()
+        val reduceMotion = MalamuteMotion.rememberReduceMotion()
+        val isScrolled by remember { derivedStateOf { scrollState.value > 0 } }
+        val headerDividerAlpha by animateFloatAsState(
+            targetValue = if (isScrolled) 1f else 0f,
+            animationSpec = tween(MalamuteMotion.durationMs(160, reduceMotion)),
+            label = "packManagerHeaderHairline"
+        )
 
         ModalBottomSheet(
             onDismissRequest = onDismiss,
@@ -135,71 +170,181 @@ fun PackManagerSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .navigationBarsPadding()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Offline Resort Packs",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (onOpenSettingsClick != null) {
-                            IconButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenSettingsClick()
-                                },
-                                modifier = Modifier.size(48.dp)
+                // Pinned header outside verticalScroll with scroll-revealed 1dp hairline
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Offline Resort Packs",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (onOpenSettingsClick != null) {
+                                IconButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenSettingsClick()
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Settings",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Settings,
-                                    contentDescription = "Settings",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                Text(
+                                    text = "Done",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                         }
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        ) {
-                            Text(
-                                text = "Done",
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
                     }
+
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = headerDividerAlpha)
+                    )
                 }
 
-                PackManagerSection(
-                    installedPacks = installedPacks,
-                    activePack = activePack,
-                    remoteCatalog = remoteCatalog,
-                    manifestUrl = manifestUrl,
-                    isSyncingCatalog = isSyncingCatalog,
-                    downloadState = downloadState,
-                    importError = importError,
-                    onSelectPack = onSelectPack,
-                    onDownloadRemotePack = onDownloadRemotePack,
-                    onSyncCatalogClick = onSyncCatalogClick,
-                    onManifestUrlChange = onManifestUrlChange,
-                    onImportClick = onImportClick,
-                    embeddedInCard = false,
-                    maxVisiblePacks = null
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState)
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PackManagerSection(
+                        installedPacks = installedPacks,
+                        activePack = activePack,
+                        remoteCatalog = remoteCatalog,
+                        manifestUrl = manifestUrl,
+                        isSyncingCatalog = isSyncingCatalog,
+                        downloadQueueState = downloadQueueState,
+                        importError = importError,
+                        onSelectPack = onSelectPack,
+                        onRemovePack = onRemovePack,
+                        onDownloadRemotePack = onDownloadRemotePack,
+                        onCancelDownload = onCancelDownload,
+                        onSyncCatalogClick = onSyncCatalogClick,
+                        onManifestUrlChange = onManifestUrlChange,
+                        onImportClick = onImportClick,
+                        embeddedInCard = false,
+                        maxVisiblePacks = null
+                    )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                val banner = downloadQueueState.latestCompletionBanner
+                AnimatedVisibility(
+                    visible = banner != null,
+                    enter = if (reduceMotion) fadeIn() else expandVertically() + fadeIn(),
+                    exit = if (reduceMotion) fadeOut() else shrinkVertically() + fadeOut()
+                ) {
+                    if (banner != null) {
+                        PackCompletionDockedBar(
+                            banner = banner,
+                            isDark = systemDark,
+                            onOpenPack = { onSelectPack(banner.pack) },
+                            onDismiss = onDismissCompletionBanner
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PackCompletionDockedBar(
+    banner: PackCompletionBanner,
+    isDark: Boolean,
+    onOpenPack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val packName = banner.pack.manifest?.name ?: banner.pack.resortId
+    val containerColor = if (isDark) MalamuteColors.PillBgNight else MalamuteColors.PorcelainSubbar
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = containerColor
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "$packName ready",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    onClick = onOpenPack,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Open",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss ready notice",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -212,10 +357,12 @@ fun PackManagerSection(
     remoteCatalog: List<RemotePackEntry>,
     manifestUrl: String,
     isSyncingCatalog: Boolean,
-    downloadState: PackDownloadState,
+    downloadQueueState: PackDownloadQueueState = PackDownloadQueueState(),
     importError: String?,
     onSelectPack: (ExtractedPack) -> Unit,
+    onRemovePack: ((ExtractedPack) -> Unit)? = null,
     onDownloadRemotePack: (RemotePackEntry) -> Unit,
+    onCancelDownload: (String) -> Unit = {},
     onSyncCatalogClick: () -> Unit,
     onManifestUrlChange: (String) -> Unit,
     onImportClick: () -> Unit,
@@ -227,6 +374,20 @@ fun PackManagerSection(
     var editingFeedUrl by remember { mutableStateOf(false) }
     var draftUrl by remember(manifestUrl) { mutableStateOf(manifestUrl) }
     var showAllPacks by remember { mutableStateOf(false) }
+    var pendingDeletePack by remember { mutableStateOf<ExtractedPack?>(null) }
+
+    val dedupedInstalledPacks = remember(installedPacks, activePack) {
+        installedPacks
+            .groupBy { it.resortId }
+            .values
+            .map { group ->
+                if (activePack != null && activePack.resortId == group.first().resortId) {
+                    group.firstOrNull { it.packHash == activePack.packHash } ?: group.first()
+                } else {
+                    group.first()
+                }
+            }
+    }
 
     val remoteByResort = remember(remoteCatalog) {
         remoteCatalog.associateBy { it.resort_id }
@@ -234,17 +395,17 @@ fun PackManagerSection(
     val installedByResort = remember(installedPacks) {
         installedPacks.groupBy { it.resortId }
     }
-    val orderedInstalledPacks = remember(installedPacks, activePack) {
+    val orderedInstalledPacks = remember(dedupedInstalledPacks, activePack) {
         if (activePack == null) {
-            installedPacks
+            dedupedInstalledPacks
         } else {
-            installedPacks.sortedByDescending {
+            dedupedInstalledPacks.sortedByDescending {
                 it.resortId == activePack.resortId && it.packHash == activePack.packHash
             }
         }
     }
-    val remoteOnlyEntries = remember(remoteCatalog, installedPacks) {
-        val installedIds = installedPacks.map { it.resortId }.toSet()
+    val remoteOnlyEntries = remember(remoteCatalog, dedupedInstalledPacks) {
+        val installedIds = dedupedInstalledPacks.map { it.resortId }.toSet()
         remoteCatalog.filter { it.resort_id !in installedIds }
     }
 
@@ -264,6 +425,19 @@ fun PackManagerSection(
 
     val dividerStartPad = if (embeddedInCard) 36.dp else 50.dp
     val showGroupEyebrows = !embeddedInCard && visibleInstalled.isNotEmpty() && visibleRemote.isNotEmpty()
+
+    pendingDeletePack?.let { targetPack ->
+        RemovePackConfirmationDialog(
+            pack = targetPack,
+            activePack = activePack,
+            installedPacks = dedupedInstalledPacks,
+            onConfirm = {
+                pendingDeletePack = null
+                onRemovePack?.invoke(targetPack)
+            },
+            onDismiss = { pendingDeletePack = null }
+        )
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -351,11 +525,17 @@ fun PackManagerSection(
                         activePack = activePack,
                         remoteByResort = remoteByResort,
                         installedByResort = installedByResort,
-                        downloadState = downloadState,
+                        downloadQueueState = downloadQueueState,
                         embeddedInCard = true,
                         isDark = isDark,
                         onSelectPack = onSelectPack,
-                        onDownloadRemotePack = onDownloadRemotePack
+                        onRemoveClick = if (onRemovePack != null) {
+                            { pendingDeletePack = pack }
+                        } else {
+                            null
+                        },
+                        onDownloadRemotePack = onDownloadRemotePack,
+                        onCancelDownload = { onCancelDownload(pack.resortId) }
                     )
                 }
 
@@ -368,11 +548,11 @@ fun PackManagerSection(
                     }
                     RemotePackRow(
                         entry = remote,
-                        isDownloading = downloadState.resortId == remote.resort_id,
-                        downloadState = downloadState,
+                        transferState = resolveTransferState(remote.resort_id, downloadQueueState),
                         embeddedInCard = true,
                         isDark = isDark,
-                        onDownloadClick = { onDownloadRemotePack(remote) }
+                        onDownloadClick = { onDownloadRemotePack(remote) },
+                        onCancelClick = { onCancelDownload(remote.resort_id) }
                     )
                 }
             }
@@ -411,11 +591,17 @@ fun PackManagerSection(
                                 activePack = activePack,
                                 remoteByResort = remoteByResort,
                                 installedByResort = installedByResort,
-                                downloadState = downloadState,
+                                downloadQueueState = downloadQueueState,
                                 embeddedInCard = false,
                                 isDark = isDark,
                                 onSelectPack = onSelectPack,
-                                onDownloadRemotePack = onDownloadRemotePack
+                                onRemoveClick = if (onRemovePack != null) {
+                                    { pendingDeletePack = pack }
+                                } else {
+                                    null
+                                },
+                                onDownloadRemotePack = onDownloadRemotePack,
+                                onCancelDownload = { onCancelDownload(pack.resortId) }
                             )
                         }
                     }
@@ -449,11 +635,11 @@ fun PackManagerSection(
                             }
                             RemotePackRow(
                                 entry = remote,
-                                isDownloading = downloadState.resortId == remote.resort_id,
-                                downloadState = downloadState,
+                                transferState = resolveTransferState(remote.resort_id, downloadQueueState),
                                 embeddedInCard = false,
                                 isDark = isDark,
-                                onDownloadClick = { onDownloadRemotePack(remote) }
+                                onDownloadClick = { onDownloadRemotePack(remote) },
+                                onCancelClick = { onCancelDownload(remote.resort_id) }
                             )
                         }
                     }
@@ -517,10 +703,10 @@ fun PackManagerSection(
                 )
             }
 
-            if (installedPacks.isEmpty()) {
+            if (dedupedInstalledPacks.isEmpty()) {
                 Button(
                     onClick = onSyncCatalogClick,
-                    enabled = !isSyncingCatalog && downloadState.resortId == null,
+                    enabled = !isSyncingCatalog,
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp),
@@ -539,7 +725,7 @@ fun PackManagerSection(
             } else {
                 FilledTonalButton(
                     onClick = onSyncCatalogClick,
-                    enabled = !isSyncingCatalog && downloadState.resortId == null,
+                    enabled = !isSyncingCatalog,
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp),
@@ -606,16 +792,118 @@ fun PackManagerSection(
 }
 
 @Composable
+private fun RemovePackConfirmationDialog(
+    pack: ExtractedPack,
+    activePack: ExtractedPack?,
+    installedPacks: List<ExtractedPack>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    MalamuteTheme(followSystemTheme = true) {
+        val isDark = isSystemInDarkTheme()
+        val packName = pack.manifest?.name ?: pack.resortId
+        val isActive = activePack != null &&
+            activePack.resortId == pack.resortId &&
+            activePack.packHash == pack.packHash
+        val remaining = installedPacks.filterNot { it.resortId == pack.resortId }
+        val fallback = remaining.firstOrNull { it.resortId == "mammoth" } ?: remaining.firstOrNull()
+        val bodyText = when {
+            remaining.isEmpty() ->
+                "This is your only installed resort pack. Removing it deletes offline maps and routing data for $packName until you download or import another pack."
+            isActive && fallback != null -> {
+                val fallbackName = fallback.manifest?.name ?: fallback.resortId
+                "Deletes offline maps and routing data for $packName and switches to $fallbackName."
+            }
+            else ->
+                "Deletes offline maps and routing data for $packName. You can download or import it again anytime."
+        }
+
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isDark) MalamuteColors.PillBgNight else MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = {
+                Text(
+                    text = "Remove $packName?",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Text(
+                        text = "Cancel",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirm,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(
+                        text = "Remove",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        )
+    }
+}
+
+private fun resolveTransferState(
+    resortId: String,
+    queueState: PackDownloadQueueState
+): PackRowTransferState {
+    val active = queueState.active
+    return when {
+        active != null && active.resortId == resortId -> when (active.phase) {
+            PackTransferPhase.DOWNLOADING -> PackRowTransferState.Downloading(active.bytesRead, active.totalBytes)
+            PackTransferPhase.INSTALLING -> PackRowTransferState.Installing
+        }
+        resortId in queueState.queuedResortIds -> PackRowTransferState.Queued
+        else -> PackRowTransferState.None
+    }
+}
+
+@Composable
 private fun InstalledPackRow(
     pack: ExtractedPack,
     activePack: ExtractedPack?,
     remoteByResort: Map<String, RemotePackEntry>,
     installedByResort: Map<String, List<ExtractedPack>>,
-    downloadState: PackDownloadState,
+    downloadQueueState: PackDownloadQueueState,
     embeddedInCard: Boolean,
     isDark: Boolean,
     onSelectPack: (ExtractedPack) -> Unit,
-    onDownloadRemotePack: (RemotePackEntry) -> Unit
+    onRemoveClick: (() -> Unit)?,
+    onDownloadRemotePack: (RemotePackEntry) -> Unit,
+    onCancelDownload: () -> Unit
 ) {
     val isActive = activePack != null &&
         activePack.resortId == pack.resortId &&
@@ -625,9 +913,14 @@ private fun InstalledPackRow(
         remoteMatch != null && it.packHash.equals(remoteMatch.pack_hash, ignoreCase = true)
     } == true
     val updateEntry = if (remoteMatch != null && !latestSameInstalled) remoteMatch else null
-    val isDownloading = downloadState.resortId == pack.resortId
+    val transferState = resolveTransferState(pack.resortId, downloadQueueState)
+    val isTransferring = transferState != PackRowTransferState.None
+    val completionKind = downloadQueueState.recentlyCompleted[pack.resortId]
+    val showOpenPill = activePack == null && !isTransferring
+    val showUpdatePill = updateEntry != null && !isTransferring
 
     val manifest = pack.manifest
+    val packDisplayName = manifest?.name ?: pack.resortId
     val grading = manifest?.grading_system ?: GradingSystem.NA
     val stats = manifest?.stats
     val fallbackSize = remoteMatch?.size_bytes?.takeIf { it > 0L }
@@ -637,18 +930,27 @@ private fun InstalledPackRow(
 
     val metadataText = buildPackMetadataString(
         isActive = isActive,
+        completionKind = completionKind,
         stats = stats,
         grading = grading,
         sizeBytes = sizeBytes,
         fallback = pack.packHash.take(10),
-        isDownloading = isDownloading,
+        transferState = transferState,
         isInstalledUpdate = true,
-        downloadState = downloadState,
         activeColor = MaterialTheme.colorScheme.onPrimaryContainer
     )
 
+    val pills = buildList {
+        if (updateEntry != null && !isTransferring) {
+            add(PackActionKind.UPDATE to { onDownloadRemotePack(updateEntry) })
+        }
+        if (showOpenPill) {
+            add(PackActionKind.OPEN to { onSelectPack(pack) })
+        }
+    }
+
     PackRowShell(
-        title = manifest?.name ?: pack.resortId,
+        title = packDisplayName,
         metadata = metadataText,
         leadingIcon = {
             Icon(
@@ -662,13 +964,15 @@ private fun InstalledPackRow(
                 modifier = Modifier.size(20.dp)
             )
         },
-        actionKind = if (updateEntry != null && !isDownloading) PackActionKind.UPDATE else null,
-        onActionClick = { if (updateEntry != null) onDownloadRemotePack(updateEntry) },
-        isDownloading = isDownloading,
-        downloadState = downloadState,
+        actionButtons = pills,
+        showDeleteButton = onRemoveClick != null && !isTransferring,
+        deleteContentDescription = "Remove $packDisplayName",
+        onDeleteClick = onRemoveClick,
+        transferState = transferState,
+        onCancelClick = onCancelDownload,
         embeddedInCard = embeddedInCard,
         isDark = isDark,
-        rowModifier = Modifier.selectable(
+        bodyModifier = Modifier.selectable(
             selected = isActive,
             onClick = { onSelectPack(pack) },
             role = Role.RadioButton
@@ -679,21 +983,22 @@ private fun InstalledPackRow(
 @Composable
 private fun RemotePackRow(
     entry: RemotePackEntry,
-    isDownloading: Boolean,
-    downloadState: PackDownloadState,
+    transferState: PackRowTransferState,
     embeddedInCard: Boolean,
     isDark: Boolean,
-    onDownloadClick: () -> Unit
+    onDownloadClick: () -> Unit,
+    onCancelClick: () -> Unit
 ) {
+    val isTransferring = transferState != PackRowTransferState.None
     val metadataText = buildPackMetadataString(
         isActive = false,
+        completionKind = null,
         stats = entry.stats,
         grading = entry.grading_system,
         sizeBytes = entry.size_bytes.takeIf { it > 0L },
         fallback = if (entry.size_bytes > 0L) entry.pack_hash.take(10) else "Offline resort pack",
-        isDownloading = isDownloading,
+        transferState = transferState,
         isInstalledUpdate = false,
-        downloadState = downloadState,
         activeColor = MaterialTheme.colorScheme.onPrimaryContainer
     )
 
@@ -704,7 +1009,7 @@ private fun RemotePackRow(
             Icon(
                 imageVector = Icons.Outlined.CloudDownload,
                 contentDescription = null,
-                tint = if (isDownloading) {
+                tint = if (isTransferring) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f)
@@ -712,14 +1017,20 @@ private fun RemotePackRow(
                 modifier = Modifier.size(20.dp)
             )
         },
-        actionKind = if (!isDownloading) PackActionKind.DOWNLOAD else null,
-        onActionClick = onDownloadClick,
-        isDownloading = isDownloading,
-        downloadState = downloadState,
+        actionButtons = if (!isTransferring) {
+            listOf(PackActionKind.DOWNLOAD to onDownloadClick)
+        } else {
+            emptyList()
+        },
+        showDeleteButton = false,
+        deleteContentDescription = null,
+        onDeleteClick = null,
+        transferState = transferState,
+        onCancelClick = onCancelClick,
         embeddedInCard = embeddedInCard,
         isDark = isDark,
-        rowModifier = Modifier.clickable(
-            enabled = !isDownloading,
+        bodyModifier = Modifier.clickable(
+            enabled = !isTransferring,
             onClickLabel = "Download ${entry.name}",
             role = Role.Button,
             onClick = onDownloadClick
@@ -727,132 +1038,235 @@ private fun RemotePackRow(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PackRowShell(
     title: String,
     metadata: AnnotatedString,
     leadingIcon: @Composable () -> Unit,
-    actionKind: PackActionKind?,
-    onActionClick: () -> Unit,
-    isDownloading: Boolean,
-    downloadState: PackDownloadState,
+    actionButtons: List<Pair<PackActionKind, () -> Unit>>,
+    showDeleteButton: Boolean,
+    deleteContentDescription: String?,
+    onDeleteClick: (() -> Unit)?,
+    transferState: PackRowTransferState,
+    onCancelClick: () -> Unit,
     embeddedInCard: Boolean,
     isDark: Boolean,
-    rowModifier: Modifier
+    bodyModifier: Modifier
 ) {
     val fontScale = LocalDensity.current.fontScale
-    val stackedAction = if (fontScale >= 1.2f && !isDownloading) actionKind else null
-    val rowHorizontalPad = if (embeddedInCard) 0.dp else 14.dp
+    val isTransferring = transferState != PackRowTransferState.None
+    val bodyStartPad = if (embeddedInCard) 0.dp else 14.dp
     val actionIndentStart = if (embeddedInCard) 36.dp else 50.dp
     val progressTrackColor = if (isDark) MalamuteColors.PillBgNight else MalamuteColors.PorcelainSubbar
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(rowModifier)
-            .padding(horizontal = rowHorizontalPad, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 40.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier.size(24.dp),
-                contentAlignment = Alignment.Center
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compactStack = maxWidth < 340.dp || fontScale >= 1.2f
+        val stackActionPills = !isTransferring && actionButtons.isNotEmpty() && (compactStack || actionButtons.size > 1)
+        val inlineActionPills = if (!isTransferring && !stackActionPills) actionButtons else emptyList()
+
+        val hasCancelButton = transferState is PackRowTransferState.Queued ||
+            transferState is PackRowTransferState.Downloading
+        val hasTrailingIconButton = (showDeleteButton && onDeleteClick != null) || hasCancelButton
+        val hasTrailingProgress = transferState is PackRowTransferState.Installing ||
+            transferState is PackRowTransferState.Downloading
+        val hasTrailingRail = hasTrailingIconButton || hasTrailingProgress || inlineActionPills.isNotEmpty()
+
+        val trailingEndPad = when {
+            embeddedInCard -> 0.dp
+            hasTrailingIconButton -> 2.dp
+            else -> 12.dp
+        }
+        val bodyEndPad = if (hasTrailingRail) 0.dp else if (embeddedInCard) 0.dp else 14.dp
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                leadingIcon()
-            }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .then(bodyModifier)
+                        .padding(
+                            start = bodyStartPad,
+                            top = 10.dp,
+                            bottom = if (stackActionPills) 4.dp else 10.dp,
+                            end = bodyEndPad
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        leadingIcon()
+                    }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
 
-                Text(
-                    text = metadata,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (isDownloading) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                        Text(
+                            text = metadata,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (isTransferring) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
 
-                if (isDownloading) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    DownloadProgressRow(
-                        downloadState = downloadState,
-                        trackColor = progressTrackColor
-                    )
+                        if (transferState is PackRowTransferState.Downloading ||
+                            transferState is PackRowTransferState.Installing
+                        ) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            DownloadProgressRow(
+                                transferState = transferState,
+                                trackColor = progressTrackColor
+                            )
+                        }
+                    }
+                }
+
+                if (hasTrailingRail) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier.padding(end = trailingEndPad),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        when (transferState) {
+                            is PackRowTransferState.Downloading -> {
+                                if (transferState.totalBytes > 0L) {
+                                    val pct = ((transferState.bytesRead * 100L) / transferState.totalBytes)
+                                        .coerceIn(0L, 100L)
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onCancelClick,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Cancel $title download",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            PackRowTransferState.Queued -> {
+                                IconButton(
+                                    onClick = onCancelClick,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Cancel queued $title download",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            PackRowTransferState.Installing -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                            }
+                            PackRowTransferState.None -> {
+                                for ((kind, clickAction) in inlineActionPills) {
+                                    PackRowActionButton(
+                                        kind = kind,
+                                        isDark = isDark,
+                                        onClick = clickAction
+                                    )
+                                }
+                                if (showDeleteButton && onDeleteClick != null) {
+                                    IconButton(
+                                        onClick = onDeleteClick,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Delete,
+                                            contentDescription = deleteContentDescription ?: "Remove $title",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            if (isDownloading) {
-                Box(
-                    modifier = Modifier.defaultMinSize(minWidth = 40.dp),
-                    contentAlignment = Alignment.CenterEnd
+            if (stackActionPills) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = actionIndentStart,
+                            end = if (embeddedInCard) 0.dp else 14.dp,
+                            bottom = 8.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (downloadState.totalBytes > 0L) {
-                        val pct = ((downloadState.bytesRead * 100L) / downloadState.totalBytes).coerceIn(0L, 100L)
-                        Text(
-                            text = "$pct%",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 2.dp
+                    for ((kind, clickAction) in actionButtons) {
+                        PackRowActionButton(
+                            kind = kind,
+                            isDark = isDark,
+                            alignStart = true,
+                            onClick = clickAction
                         )
                     }
                 }
-            } else if (actionKind != null && stackedAction == null) {
-                PackRowActionButton(
-                    kind = actionKind,
-                    isDark = isDark,
-                    onClick = if (actionKind == PackActionKind.UPDATE) onActionClick else null
-                )
-            }
-        }
-
-        if (stackedAction != null) {
-            Box(modifier = Modifier.padding(start = actionIndentStart)) {
-                PackRowActionButton(
-                    kind = stackedAction,
-                    isDark = isDark,
-                    alignStart = true,
-                    onClick = if (stackedAction == PackActionKind.UPDATE) onActionClick else null
-                )
             }
         }
     }
@@ -866,22 +1280,23 @@ private fun PackRowActionButton(
     onClick: (() -> Unit)?
 ) {
     val label = when (kind) {
+        PackActionKind.OPEN -> "Open"
         PackActionKind.UPDATE -> "Update"
         PackActionKind.DOWNLOAD -> "Download"
     }
     val containerColor = when (kind) {
-        PackActionKind.UPDATE -> MaterialTheme.colorScheme.primaryContainer
+        PackActionKind.OPEN, PackActionKind.UPDATE -> MaterialTheme.colorScheme.primaryContainer
         PackActionKind.DOWNLOAD -> if (isDark) MalamuteColors.PillBgNight else MalamuteColors.PillBgDay
     }
     val borderColor = when (kind) {
-        PackActionKind.UPDATE -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        PackActionKind.OPEN, PackActionKind.UPDATE -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
         PackActionKind.DOWNLOAD -> MaterialTheme.colorScheme.outline
     }
     val textColor = when (kind) {
-        PackActionKind.UPDATE -> MaterialTheme.colorScheme.onPrimaryContainer
+        PackActionKind.OPEN, PackActionKind.UPDATE -> MaterialTheme.colorScheme.onPrimaryContainer
         PackActionKind.DOWNLOAD -> MaterialTheme.colorScheme.onSurface
     }
-    val interactionModifier = if (kind == PackActionKind.UPDATE && onClick != null) {
+    val interactionModifier = if (onClick != null) {
         Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
@@ -1007,11 +1422,11 @@ internal fun ManifestUrlEditorCard(
 
 @Composable
 private fun DownloadProgressRow(
-    downloadState: PackDownloadState,
+    transferState: PackRowTransferState,
     trackColor: Color
 ) {
-    if (downloadState.totalBytes > 0L) {
-        val frac = (downloadState.bytesRead.toFloat() / downloadState.totalBytes.toFloat()).coerceIn(0f, 1f)
+    if (transferState is PackRowTransferState.Downloading && transferState.totalBytes > 0L) {
+        val frac = (transferState.bytesRead.toFloat() / transferState.totalBytes.toFloat()).coerceIn(0f, 1f)
         LinearProgressIndicator(
             progress = { frac },
             modifier = Modifier
@@ -1038,27 +1453,42 @@ private fun DownloadProgressRow(
 
 private fun buildPackMetadataString(
     isActive: Boolean,
+    completionKind: PackCompletionKind?,
     stats: PackStats?,
     grading: GradingSystem,
     sizeBytes: Long?,
     fallback: String,
-    isDownloading: Boolean,
+    transferState: PackRowTransferState,
     isInstalledUpdate: Boolean,
-    downloadState: PackDownloadState,
     activeColor: Color
 ): AnnotatedString = buildAnnotatedString {
-    if (isDownloading) {
-        when {
-            downloadState.totalBytes > 0L -> {
-                append("Downloading · ")
-                append(UnitFormatter.formatFileSize(downloadState.bytesRead))
-                append(" / ")
-                append(UnitFormatter.formatFileSize(downloadState.totalBytes))
+    when (transferState) {
+        is PackRowTransferState.Queued -> {
+            append("Queued")
+            if (sizeBytes != null && sizeBytes > 0L) {
+                append(" · ")
+                append(UnitFormatter.formatFileSize(sizeBytes))
             }
-            isInstalledUpdate -> append("Updating…")
-            else -> append("Downloading…")
+            return@buildAnnotatedString
         }
-        return@buildAnnotatedString
+        is PackRowTransferState.Downloading -> {
+            when {
+                transferState.totalBytes > 0L -> {
+                    append("Downloading · ")
+                    append(UnitFormatter.formatFileSize(transferState.bytesRead))
+                    append(" / ")
+                    append(UnitFormatter.formatFileSize(transferState.totalBytes))
+                }
+                isInstalledUpdate -> append("Updating…")
+                else -> append("Downloading…")
+            }
+            return@buildAnnotatedString
+        }
+        is PackRowTransferState.Installing -> {
+            append("Installing…")
+            return@buildAnnotatedString
+        }
+        PackRowTransferState.None -> Unit
     }
 
     val parts = mutableListOf<String>()
@@ -1072,6 +1502,14 @@ private fun buildPackMetadataString(
     if (isActive) {
         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = activeColor)) {
             append("Active")
+        }
+        if (parts.isNotEmpty()) {
+            append(" · ")
+            append(parts.joinToString(" · "))
+        }
+    } else if (completionKind != null) {
+        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = activeColor)) {
+            append(if (completionKind == PackCompletionKind.UPDATED) "Updated" else "Ready")
         }
         if (parts.isNotEmpty()) {
             append(" · ")

@@ -10,11 +10,12 @@ On-mountain guide for configuring resort packs, choosing map views and orientati
 
 Open **Settings** from the gear button on the right side of the Explore status row and scroll to **Maps & Resort Packs** (or tap the active pack pill such as `● Mammoth Mountain` to open the pack sheet directly):
 
-- **Catalog sync (recommended):** Tap **Sync catalog** to fetch the latest `manifest.json` catalog (defaults to the `packs` release tag, falling back automatically to the rolling `prerelease` catalog), then tap any resort row marked **Download** or **Update**. Downloads verify file size and SHA-256 checksums automatically before activating.
+- **Catalog sync (recommended):** Tap **Sync catalog** to fetch the latest `manifest.json` catalog (defaults to the `packs` release tag, falling back automatically to the rolling `prerelease` catalog), then tap any resort row marked **Download** or **Update**. Downloads verify file size and SHA-256 checksums automatically before installing, and multiple packs can be queued at once.
 - **Show all packs:** When more than three packs are listed inside **Settings → Maps & Resort Packs**, tap **Show all N packs** to expand the full list.
 - **Custom feed URL:** Expand **Preview & Desk Testing → Desk Testing & Custom Feed** in **Settings** (or tap **Custom pack feed URL** at the bottom of the pack sheet) to point Malamute at a fork or custom static `.skipack` manifest (tap **Reset** anytime to restore the default feed).
 - **Local file import:** Tap **Import file** to pick a `.skipack` archive stored on your phone via Android's system file picker.
 - **Switching packs:** Tap any installed pack row to make it **Active** and re-center the Explore map on that resort.
+- **Removing packs:** Tap the delete icon on any installed pack row in **Offline Resort Packs** or **Settings → Maps & Resort Packs** and confirm **Remove** in the dialog to delete its offline maps and routing data (removing the active pack automatically switches to another installed pack if one is available).
 
 ### Configuring Your Rider Profile
 

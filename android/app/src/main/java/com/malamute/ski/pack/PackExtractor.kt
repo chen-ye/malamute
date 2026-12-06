@@ -33,6 +33,8 @@ object PackExtractor {
     private const val DEM_PLACEHOLDER = "__DEM_MBTILES__"
     private const val MAX_ZIP_ENTRIES = 32
     private const val MAX_UNZIPPED_BYTES = 64L * 1024L * 1024L
+    private const val TRASH_DIR_NAME = "packs-trash"
+    private const val SUPPRESSED_AUTO_IMPORT_FILE = ".auto-import-suppressed"
     private val REQUIRED_PACK_FILES = listOf(
         "manifest.json",
         "graph.sqlite",
@@ -43,14 +45,17 @@ object PackExtractor {
     )
     private val SAFE_SEGMENT_REGEX = Regex("^[a-zA-Z0-9._-]+$")
     private val json = Json { ignoreUnknownKeys = true }
+    private val suppressionLock = Any()
+
+    private fun validateSegment(value: String, label: String) {
+        require(SAFE_SEGMENT_REGEX.matches(value) && value != "." && value != "..") {
+            "Invalid $label: $value"
+        }
+    }
 
     fun packDirectory(filesDir: File, resortId: String, packHash: String): File {
-        require(SAFE_SEGMENT_REGEX.matches(resortId) && resortId != "." && resortId != "..") {
-            "Invalid resortId: $resortId"
-        }
-        require(SAFE_SEGMENT_REGEX.matches(packHash) && packHash != "." && packHash != "..") {
-            "Invalid packHash: $packHash"
-        }
+        validateSegment(resortId, "resortId")
+        validateSegment(packHash, "packHash")
         return File(File(File(filesDir, "packs"), resortId), packHash)
     }
 
@@ -132,6 +137,116 @@ object PackExtractor {
         return removed
     }
 
+    /**
+     * Atomically moves `filesDir/packs/<resortId>` into `filesDir/packs-trash/<resortId>-<ts>`
+     * so MapLibre can switch away from open `.mbtiles` handles before recursive deletion.
+     * Also records the deleted `(resortId, packHash)` entries so passive auto-import does not
+     * resurrect an explicitly uninstalled pack on restart or rotation.
+     */
+    fun movePackToTrash(filesDir: File, resortId: String): File? {
+        validateSegment(resortId, "resortId")
+        val resortDir = File(File(filesDir, "packs"), resortId)
+        if (!resortDir.exists()) return null
+
+        val hashes = resortDir.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.map { it.name }
+            .orEmpty()
+        for (hash in hashes) {
+            suppressAutoImport(filesDir, resortId, hash)
+        }
+
+        val trashRoot = File(filesDir, TRASH_DIR_NAME).apply { mkdirs() }
+        val trashedDir = File(trashRoot, "$resortId-${System.nanoTime()}")
+        if (resortDir.renameTo(trashedDir)) {
+            return trashedDir
+        }
+        resortDir.deleteRecursively()
+        return null
+    }
+
+    /**
+     * Deletes all installed versions of [resortId] under `filesDir/packs/<resortId>` via
+     * atomic move to `filesDir/packs-trash/` followed by recursive cleanup.
+     */
+    fun deletePack(filesDir: File, resortId: String): Boolean {
+        validateSegment(resortId, "resortId")
+        val resortDir = File(File(filesDir, "packs"), resortId)
+        if (!resortDir.exists()) return false
+        val trashed = movePackToTrash(filesDir, resortId)
+        trashed?.deleteRecursively()
+        return !resortDir.exists()
+    }
+
+    /**
+     * Cleans up any pending directories in `filesDir/packs-trash/`.
+     */
+    fun cleanupTrash(filesDir: File): Int {
+        val trashRoot = File(filesDir, TRASH_DIR_NAME)
+        if (!trashRoot.exists() || !trashRoot.isDirectory) return 0
+        var removed = 0
+        val children = trashRoot.listFiles() ?: return 0
+        for (child in children) {
+            if (child.deleteRecursively()) {
+                removed++
+            }
+        }
+        if (trashRoot.listFiles().isNullOrEmpty()) {
+            trashRoot.delete()
+        }
+        return removed
+    }
+
+    fun isAutoImportSuppressed(filesDir: File, resortId: String, packHash: String): Boolean {
+        val key = "$resortId:$packHash"
+        synchronized(suppressionLock) {
+            val file = File(File(filesDir, "packs"), SUPPRESSED_AUTO_IMPORT_FILE)
+            if (!file.isFile) return false
+            return runCatching {
+                file.readLines().any { it.trim() == key }
+            }.getOrDefault(false)
+        }
+    }
+
+    fun clearAutoImportSuppression(filesDir: File, resortId: String, packHash: String? = null) {
+        synchronized(suppressionLock) {
+            val file = File(File(filesDir, "packs"), SUPPRESSED_AUTO_IMPORT_FILE)
+            if (!file.isFile) return
+            val filtered = runCatching {
+                file.readLines()
+                    .map { it.trim() }
+                    .filter { line ->
+                        line.isNotEmpty() && if (packHash != null) {
+                            line != "$resortId:$packHash"
+                        } else {
+                            !line.startsWith("$resortId:")
+                        }
+                    }
+            }.getOrDefault(emptyList())
+            if (filtered.isEmpty()) {
+                file.delete()
+            } else {
+                file.writeText(filtered.joinToString("\n") + "\n")
+            }
+        }
+    }
+
+    private fun suppressAutoImport(filesDir: File, resortId: String, packHash: String) {
+        val key = "$resortId:$packHash"
+        synchronized(suppressionLock) {
+            val packsDir = File(filesDir, "packs").apply { mkdirs() }
+            val file = File(packsDir, SUPPRESSED_AUTO_IMPORT_FILE)
+            val existing = if (file.isFile) {
+                runCatching { file.readLines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            if (key !in existing) {
+                file.writeText((existing + key).joinToString("\n") + "\n")
+            }
+        }
+    }
+
     private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(4096)
@@ -192,12 +307,14 @@ object PackExtractor {
                 if (REQUIRED_PACK_FILES.all { File(targetDir, it).isFile }) {
                     existingManifest.setLastModified(System.currentTimeMillis())
                     tmpDir.deleteRecursively()
+                    clearAutoImportSuppression(context.filesDir, manifest.resort_id, manifest.pack_hash)
                     return existingPack(manifest.resort_id, manifest.pack_hash, targetDir)
                 }
                 targetDir.deleteRecursively()
             }
             finalizeStyles(context, manifest.resort_id, manifest.pack_hash, stagingDir = tmpDir, finalDir = targetDir)
             moveStagingToTarget(tmpDir, targetDir)
+            clearAutoImportSuppression(context.filesDir, manifest.resort_id, manifest.pack_hash)
             return existingPack(manifest.resort_id, manifest.pack_hash, targetDir)
         } catch (t: Throwable) {
             tmpDir.deleteRecursively()
@@ -252,10 +369,10 @@ object PackExtractor {
         val results = mutableListOf<ExtractedPack>()
         val resortDirs = packsRoot.listFiles() ?: return emptyList()
         for (resortDir in resortDirs) {
-            if (!resortDir.isDirectory || resortDir.name.startsWith(".tmp-")) continue
+            if (!resortDir.isDirectory || resortDir.name.startsWith(".")) continue
             val hashDirs = resortDir.listFiles() ?: continue
             for (hashDir in hashDirs) {
-                if (!hashDir.isDirectory || hashDir.name.startsWith(".tmp-")) continue
+                if (!hashDir.isDirectory || hashDir.name.startsWith(".")) continue
                 if (REQUIRED_PACK_FILES.all { File(hashDir, it).isFile }) {
                     results += existingPack(resortDir.name, hashDir.name, hashDir)
                 }

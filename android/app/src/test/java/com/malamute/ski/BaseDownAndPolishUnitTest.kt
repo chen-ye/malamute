@@ -14,13 +14,17 @@ import com.malamute.ski.graph.SkiGraphStore
 import com.malamute.ski.graph.SkiPoi
 import com.malamute.ski.map.MALAMUTE_TILE_USER_AGENT
 import com.malamute.ski.map.MapCameraMode
+import com.malamute.ski.map.MapCameraPaddingPx
 import com.malamute.ski.map.MapLightingMode
 import com.malamute.ski.map.buildActiveRouteFeatures
 import com.malamute.ski.map.buildMapLibreOkHttpClient
 import com.malamute.ski.map.computeEffectiveCameraPadding
+import com.malamute.ski.map.computeExploreVisualFocalPointPx
 import com.malamute.ski.map.computeRouteFocusKey
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.map.resolveEffectiveMinZoom
+import com.malamute.ski.nav.ActiveNavUiSnapshot
+import com.malamute.ski.nav.SkiStepMeta
 import com.malamute.ski.pack.GradingSystem
 import com.malamute.ski.pack.PackExtractor
 import com.malamute.ski.pack.PackManifest
@@ -40,6 +44,7 @@ import com.malamute.ski.settings.MalamutePreferencesStore
 import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.settings.RoutePreviewMode
 import com.malamute.ski.ui.components.UnitFormatter
+import com.malamute.ski.ui.components.canDetourFromSnapshot
 import com.malamute.ski.ui.components.formatPackStatsSummary
 import com.malamute.ski.ui.components.isTier2DivergeStep
 import com.malamute.ski.ui.components.resolveDownstreamBadgeStep
@@ -930,5 +935,165 @@ class BaseDownAndPolishUnitTest {
         )
         assertFalse(flatLipEdge.isFlatOrCatwalk)
         assertTrue(flatLipEdge.copy(isCatwalk = true).isFlatOrCatwalk)
+    }
+
+    @Test
+    fun detourCandidateSelectionExploreFocalPointAndCanDetourGuardsBehaveCorrectly() {
+        val candLift = DetourCandidate(listOf("lift:1"), "lift:1", "Chair 1", RawDifficulty.LIFT, isLift = true)
+        val candRunA = DetourCandidate(listOf("piste:a"), "piste:a", "Run A", RawDifficulty.BLUE, isLift = false)
+        val candRunB = DetourCandidate(listOf("piste:b"), "piste:b", "Run B", RawDifficulty.BLUE, isLift = false)
+
+        // 1. LIFT ignores itself & avoids first downstream closable trail
+        val liftPlan = selectDetourCandidates(StepKind.LIFT, candLift, listOf(candRunA, candRunB))
+        assertEquals(DetourCandidatePlan.Candidates(listOf(candRunA, candRunB)), liftPlan)
+
+        // 2. LIFT with no downstream closable trail returns clear hint without mutating
+        val liftEmptyPlan = selectDetourCandidates(StepKind.LIFT, candLift, emptyList())
+        assertEquals(DetourCandidatePlan.NoCandidate("No avoidable trail ahead after lift"), liftEmptyPlan)
+
+        // 3. RUN puts current step first and deduplicates downstream repeats of same run
+        val runPlan = selectDetourCandidates(StepKind.RUN, candRunA, listOf(candRunA, candRunB))
+        assertEquals(DetourCandidatePlan.Candidates(listOf(candRunA, candRunB)), runPlan)
+
+        // 4. WALK forward-scans downstream steps; ARRIVE disables
+        val walkPlan = selectDetourCandidates(StepKind.WALK, null, listOf(candRunB))
+        assertEquals(DetourCandidatePlan.Candidates(listOf(candRunB)), walkPlan)
+        assertEquals(DetourCandidatePlan.Disabled, selectDetourCandidates(StepKind.ARRIVE, null, listOf(candRunA)))
+
+        // 5. canDetourFromSnapshot guards ARRIVE and WALK-only remaining route
+        fun makeStep(id: String, kind: StepKind, entityId: String) = SkiRouteStep(
+            stepId = id,
+            kind = kind,
+            logicalEntityIds = listOf(entityId),
+            primaryEntityId = entityId,
+            name = id,
+            pisteRef = "",
+            difficulty = RawDifficulty.BLUE,
+            distanceMeters = 50.0,
+            durationSeconds = 10.0,
+            eleDeltaMeters = -10.0,
+            geometry = listOf(GeoPoint(0.0, 0.0), GeoPoint(0.0, 0.001)),
+            annotationsPerVertex = listOf(id, id),
+            maneuver = SkiManeuver(SkiManeuverType.CONTINUE, SkiManeuverModifier.STRAIGHT, 0.0, 0.0, 0.0, null, null, false)
+        )
+        fun makeMeta(step: SkiRouteStep) = SkiStepMeta(
+            stepId = step.stepId,
+            routeUuid = "r1",
+            kind = step.kind,
+            primaryEntityId = step.primaryEntityId,
+            logicalEntityIds = step.logicalEntityIds,
+            name = step.name,
+            pisteRef = "",
+            difficulty = step.difficulty,
+            distanceMeters = step.distanceMeters,
+            durationSeconds = step.durationSeconds,
+            eleDeltaMeters = step.eleDeltaMeters,
+            maneuver = step.maneuver
+        )
+        val walkOnlyStep = makeStep("w1", StepKind.WALK, "walk:1")
+        val arriveStep = makeStep("arr", StepKind.ARRIVE, "")
+        val runStep = makeStep("run1", StepKind.RUN, "piste:1")
+        val liftStep = makeStep("lift1", StepKind.LIFT, "lift:1")
+        val walkArriveRoute = SkiRoute(
+            tradeOff = RouteTradeOff.FASTEST,
+            destinationLabel = "Base",
+            steps = listOf(walkOnlyStep, arriveStep),
+            geometry = walkOnlyStep.geometry,
+            canonicalEntitySignature = emptyList(),
+            totalDurationSeconds = 10.0,
+            totalDistanceMeters = 50.0,
+            verticalDropMeters = 0.0,
+            liftCount = 0,
+            maxDifficulty = DifficultyTier.GREEN,
+            rawMaxDifficulty = RawDifficulty.WALK,
+            legRibbons = emptyList(),
+            edgeIdsUsed = emptyList()
+        )
+        assertFalse(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = walkArriveRoute,
+                    currentStepMeta = makeMeta(walkOnlyStep),
+                    nextStepMeta = makeMeta(arriveStep)
+                )
+            )
+        )
+        assertFalse(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isComplete = true,
+                    activeSkiRoute = walkArriveRoute,
+                    currentStepMeta = makeMeta(arriveStep)
+                )
+            )
+        )
+        assertTrue(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = walkArriveRoute.copy(steps = listOf(walkOnlyStep, runStep, arriveStep)),
+                    currentStepMeta = makeMeta(walkOnlyStep),
+                    nextStepMeta = makeMeta(runStep)
+                )
+            )
+        )
+        // Terminal LIFT -> ARRIVE and LIFT -> WALK -> ARRIVE disable DETOUR; LIFT -> RUN -> ARRIVE enables it
+        assertFalse(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = walkArriveRoute.copy(steps = listOf(liftStep, arriveStep)),
+                    currentStepMeta = makeMeta(liftStep),
+                    nextStepMeta = makeMeta(arriveStep)
+                )
+            )
+        )
+        assertFalse(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = walkArriveRoute.copy(steps = listOf(liftStep, walkOnlyStep, arriveStep)),
+                    currentStepMeta = makeMeta(liftStep),
+                    nextStepMeta = makeMeta(walkOnlyStep)
+                )
+            )
+        )
+        assertTrue(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = walkArriveRoute.copy(steps = listOf(liftStep, runStep, arriveStep)),
+                    currentStepMeta = makeMeta(liftStep),
+                    nextStepMeta = makeMeta(runStep)
+                )
+            )
+        )
+        assertFalse(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = null,
+                    currentStepMeta = makeMeta(liftStep),
+                    nextStepMeta = makeMeta(arriveStep)
+                )
+            )
+        )
+        assertTrue(
+            canDetourFromSnapshot(
+                ActiveNavUiSnapshot(
+                    isNavigating = true,
+                    activeSkiRoute = null,
+                    currentStepMeta = makeMeta(liftStep),
+                    nextStepMeta = makeMeta(runStep)
+                )
+            )
+        )
+
+        // 6. Explore visual focal point matches padded viewport center
+        val pad = MapCameraPaddingPx(left = 20, top = 300, right = 60, bottom = 180)
+        val (cx, cy) = computeExploreVisualFocalPointPx(viewW = 1080, viewH = 2424, pad = pad)
+        assertEquals((1080 + 20 - 60) / 2f, cx, 0.01f)
+        assertEquals((2424 + 300 - 180) / 2f, cy, 0.01f)
     }
 }

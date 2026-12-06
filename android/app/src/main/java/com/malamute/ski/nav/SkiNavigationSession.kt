@@ -154,6 +154,12 @@ class SkiNavigationSession(
     @Volatile
     private var lastObservedStepId: String? = null
 
+    @Volatile
+    private var lastSnappedLocation: GeoPoint? = null
+
+    @Volatile
+    private var lastSnappedBearingDeg: Double? = null
+
     private var coreObserverJob: Job? = null
     private var rawLocationTeeJob: Job? = null
     private var bowlTriggerJob: Job? = null
@@ -255,27 +261,27 @@ class SkiNavigationSession(
 
     /**
      * Computes a bypass route from the current rider state (using `MidLift` when riding a lift
-     * or downhill-penalized `SurfacePoint` when descending) and replaces the active route.
+     * or downhill-penalized `SurfacePoint` from Ferrostar's snapped location when on-route)
+     * without mutating active session or adapter state.
      */
-    fun rerouteForOverlayChange(
+    fun computeRouteForOverlayChange(
         graph: SkiGraph,
         destination: RouteDestination,
         profile: RiderProfile,
-        overlay: GraphOverlay,
-        closedTrailName: String? = null,
-        emitRerouteCue: Boolean = true,
-        isLiveClosure: Boolean = false
+        overlay: GraphOverlay
     ): SkiRoute? {
-        routeAdapter.updateRoutingContext(
-            graph = graph,
-            destination = destination,
-            profile = profile,
-            overlay = overlay,
-            preferredTradeOff = currentSkiRoute?.tradeOff ?: com.malamute.ski.routing.RouteTradeOff.FASTEST
-        )
         val snap = _uiState.value
         val curMeta = snap.currentStepMeta
-        val userPt = snap.userGeoPoint ?: currentSkiRoute?.geometry?.firstOrNull() ?: return null
+        val userPt = if (!snap.isOffRoute) {
+            lastSnappedLocation ?: snap.userGeoPoint ?: currentSkiRoute?.geometry?.firstOrNull()
+        } else {
+            snap.userGeoPoint ?: currentSkiRoute?.geometry?.firstOrNull()
+        } ?: return null
+        val bearingDeg = if (!snap.isOffRoute) {
+            lastSnappedBearingDeg ?: snap.userBearingDeg
+        } else {
+            snap.userBearingDeg
+        }
         val origin = if (curMeta?.kind == StepKind.LIFT) {
             RouteOrigin.MidLift(
                 liftEntityId = curMeta.primaryEntityId,
@@ -287,18 +293,70 @@ class SkiNavigationSession(
             RouteOrigin.SurfacePoint(
                 lat = userPt.lat,
                 lon = userPt.lon,
-                bearingDeg = snap.userBearingDeg,
+                bearingDeg = bearingDeg,
                 eleM = locationProvider.latestRawLocation.value?.takeIf { it.hasAltitude() }?.altitude,
                 isActiveDescent = true
             )
         }
         val result = SkiRouter.route(graph, origin, destination, profile, overlay)
-        val chosen = result.routes.firstOrNull { it.tradeOff == currentSkiRoute?.tradeOff }
+        return result.routes.firstOrNull { it.tradeOff == currentSkiRoute?.tradeOff }
             ?: result.routes.firstOrNull()
-            ?: return null
-        replaceWithSkiRoute(
-            chosen,
-            overlay,
+    }
+
+    /**
+     * Applies a pre-computed overlay reroute onto the running Ferrostar navigation session.
+     */
+    fun applyOverlayReroute(
+        graph: SkiGraph,
+        destination: RouteDestination,
+        profile: RiderProfile,
+        overlay: GraphOverlay,
+        newRoute: SkiRoute,
+        closedTrailName: String? = null,
+        emitRerouteCue: Boolean = true,
+        isLiveClosure: Boolean = false
+    ): String {
+        routeAdapter.updateRoutingContext(
+            graph = graph,
+            destination = destination,
+            profile = profile,
+            overlay = overlay,
+            preferredTradeOff = currentSkiRoute?.tradeOff ?: com.malamute.ski.routing.RouteTradeOff.FASTEST
+        )
+        return replaceWithSkiRoute(
+            newRoute = newRoute,
+            overlay = overlay,
+            closedTrailName = closedTrailName,
+            emitRerouteCue = emitRerouteCue,
+            isLiveClosure = isLiveClosure
+        )
+    }
+
+    /**
+     * Computes a bypass route from the current rider state (using `MidLift` when riding a lift
+     * or downhill-penalized `SurfacePoint` when descending) and replaces the active route.
+     */
+    fun rerouteForOverlayChange(
+        graph: SkiGraph,
+        destination: RouteDestination,
+        profile: RiderProfile,
+        overlay: GraphOverlay,
+        closedTrailName: String? = null,
+        emitRerouteCue: Boolean = true,
+        isLiveClosure: Boolean = false
+    ): SkiRoute? {
+        val chosen = computeRouteForOverlayChange(
+            graph = graph,
+            destination = destination,
+            profile = profile,
+            overlay = overlay
+        ) ?: return null
+        applyOverlayReroute(
+            graph = graph,
+            destination = destination,
+            profile = profile,
+            overlay = overlay,
+            newRoute = chosen,
             closedTrailName = closedTrailName,
             emitRerouteCue = emitRerouteCue,
             isLiveClosure = isLiveClosure
@@ -398,6 +456,8 @@ class SkiNavigationSession(
         ferrostarCore.stopNavigation()
         deviationDetector.reset()
         lastObservedStepId = null
+        lastSnappedLocation = null
+        lastSnappedBearingDeg = null
         garminNotificationManager?.onNavigationStopped()
         currentRouteUuid = null
         currentSkiRoute = null
@@ -466,6 +526,8 @@ class SkiNavigationSession(
 
             is TripState.Complete -> {
                 lastObservedStepId = null
+                lastSnappedLocation = null
+                lastSnappedBearingDeg = null
                 garminNotificationManager?.onNavigationStopped()
                 val rUuid = currentRouteUuid
                 val skiRoute = currentSkiRoute
@@ -546,6 +608,11 @@ class SkiNavigationSession(
                 }
 
                 val rawAndroidLoc = locationProvider.latestRawLocation.value
+                lastSnappedLocation = GeoPoint(
+                    trip.snappedUserLocation.coordinates.lat,
+                    trip.snappedUserLocation.coordinates.lng
+                )
+                lastSnappedBearingDeg = trip.snappedUserLocation.courseOverGround?.degrees?.toDouble()
                 val (rawUserGeoPoint, rawUserBearingDeg) = resolveVisualUserLocationAndBearing(
                     rawTripLocation = trip.userLocation,
                     snappedTripLocation = trip.snappedUserLocation,

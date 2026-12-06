@@ -24,6 +24,7 @@ import com.malamute.ski.routing.GeoMath
 import com.malamute.ski.routing.RiderProfile
 import com.malamute.ski.routing.RouteDestination
 import com.malamute.ski.routing.RouteOrigin
+import com.malamute.ski.routing.RouteStepBuilder
 import com.malamute.ski.routing.SkiManeuverModifier
 import com.malamute.ski.routing.SkiRouter
 import com.malamute.ski.routing.StepKind
@@ -804,6 +805,368 @@ class SkiNavigationReplayTest {
             locProvider.close()
             sessionScope.cancel()
         }
+    }
+
+    @Test
+    fun scenarioI_detourMidRunOver50mFromHubsFallsBackDownstreamWithoutCorruptingOverlay() = runBlocking {
+        val baseDest = mammoth.baseDestination!!.toRouteDestination()
+        val profile = RiderProfile(maxDifficulty = DifficultyTier.BLACK)
+
+        var chosenSetup: Triple<com.malamute.ski.routing.SkiRoute, String, DetourCandidate>? = null
+        val runEdges = mammoth.edges.filter {
+            it.edgeKind == EdgeKind.RUN &&
+                it.lengthM >= 180.0 &&
+                !RouteStepBuilder.isUnnamedEntity(it.name) &&
+                it.coords.size >= 2
+        }
+        for (edge in runEdges) {
+            val pt = GeoMath.slicePolyline(edge.coords, 0.15, 0.15).firstOrNull() ?: continue
+            if (!isFarFromOtherSurfaceEdges(mammoth, pt.lat, pt.lon, edge.logicalEntityId, 58.0)) continue
+            val res = SkiRouter.route(mammoth, RouteOrigin.SurfacePoint(pt.lat, pt.lon), baseDest, profile)
+            val route = res.routes.firstOrNull() ?: continue
+            val s0 = route.steps.firstOrNull() ?: continue
+            if (s0.kind != StepKind.RUN || s0.primaryEntityId != edge.logicalEntityId) continue
+            val downstream = route.steps.drop(1).mapNotNull { step ->
+                if (step.kind == StepKind.ARRIVE || step.kind == StepKind.WALK || step.primaryEntityId.isBlank()) {
+                    null
+                } else {
+                    DetourCandidate(step.logicalEntityIds, step.primaryEntityId, step.name, step.difficulty, step.kind == StepKind.LIFT)
+                }
+            }.distinctBy { it.primaryEntityId }
+            val bypassWinner = downstream.firstOrNull { cand ->
+                val ov = GraphOverlay().withAvoided(cand.primaryEntityId)
+                SkiRouter.route(mammoth, RouteOrigin.SurfacePoint(pt.lat, pt.lon, isActiveDescent = true), baseDest, profile, ov).routes.isNotEmpty()
+            }
+            if (bypassWinner != null) {
+                chosenSetup = Triple(route, edge.logicalEntityId, bypassWinner)
+                break
+            }
+        }
+        val (initialRoute, soloEntityId, expectedWinner) = chosenSetup
+            ?: error("Expected Mammoth >58m isolated run with bypassable downstream step")
+
+        val events = Collections.synchronizedList(mutableListOf<CueEvent>())
+        val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val locProvider = SkiLocationProvider(scope = sessionScope)
+        val simController = SkiRouteSimulationController(locProvider, sessionScope)
+        val session = SkiNavigationSession(
+            locationProvider = locProvider,
+            cueScheduler = SkiCueScheduler(cueSink = CueSink { events += it }),
+            graphProvider = { mammoth },
+            scope = sessionScope
+        )
+
+        try {
+            simController.setSpeedMultiplier(1.0)
+            val initialUuid = session.startNavigation(mammoth, initialRoute, baseDest, profile, GraphOverlay())
+            simController.startRouteSimulation(initialRoute, initialUuid)
+            waitUntil(timeoutMs = 8_000L) {
+                session.uiState.value.isNavigating &&
+                    session.uiState.value.currentStepMeta != null &&
+                    locProvider.latestRawLocation.value != null
+            }
+
+            val s0 = initialRoute.steps.first()
+            val curCand = DetourCandidate(s0.logicalEntityIds, s0.primaryEntityId, s0.name, s0.difficulty, false)
+            val downstream = initialRoute.steps.drop(1).mapNotNull { step ->
+                if (step.kind == StepKind.ARRIVE || step.kind == StepKind.WALK || step.primaryEntityId.isBlank()) {
+                    null
+                } else {
+                    DetourCandidate(step.logicalEntityIds, step.primaryEntityId, step.name, step.difficulty, step.kind == StepKind.LIFT)
+                }
+            }
+            val plan = selectDetourCandidates(StepKind.RUN, curCand, downstream) as DetourCandidatePlan.Candidates
+            assertEquals(soloEntityId, plan.items.first().primaryEntityId)
+
+            // 1. Self-block on isolated >50m run returns null without mutating session/overlay
+            val selfBlockedOverlay = GraphOverlay().withAvoided(soloEntityId)
+            val selfBlockedRoute = session.computeRouteForOverlayChange(mammoth, baseDest, profile, selfBlockedOverlay)
+            assertTrue("Expected self-block >50m from hubs to yield null", selfBlockedRoute == null)
+            assertEquals(initialUuid, session.uiState.value.routeUuid)
+
+            // 2. Fallback scans downstream candidates cleanly and avoids only the winning downstream step
+            var winnerCand: DetourCandidate? = null
+            var winnerOverlay: GraphOverlay? = null
+            var winnerRoute: com.malamute.ski.routing.SkiRoute? = null
+            for (cand in plan.items) {
+                var ov = GraphOverlay()
+                for (eid in filterAvoidableEntityIds(cand.idsToAvoid, cand.primaryEntityId)) {
+                    ov = ov.withAvoided(eid)
+                }
+                val r = session.computeRouteForOverlayChange(mammoth, baseDest, profile, ov)
+                if (r != null) {
+                    winnerCand = cand
+                    winnerOverlay = ov
+                    winnerRoute = r
+                    break
+                }
+            }
+            assertNotNull("Expected downstream fallback candidate to succeed", winnerRoute)
+            assertFalse("Winning overlay must NOT retain unroutable self-block", soloEntityId in winnerOverlay!!.avoidedEntityIds)
+            assertEquals(expectedWinner.primaryEntityId, winnerCand!!.primaryEntityId)
+
+            val newUuid = session.applyOverlayReroute(
+                graph = mammoth,
+                destination = baseDest,
+                profile = profile,
+                overlay = winnerOverlay,
+                newRoute = winnerRoute!!,
+                closedTrailName = winnerCand.name
+            )
+            simController.onActiveRouteUpdated(session.uiState.value.activeSkiRoute, newUuid)
+
+            assertTrue("Expected routeUuid to change on DETOUR", newUuid != initialUuid)
+            assertTrue("Expected activeSkiRoute to update", session.uiState.value.activeSkiRoute?.canonicalEntitySignature == winnerRoute.canonicalEntitySignature)
+            assertFalse(
+                "Avoided downstream step must be excluded from new route",
+                session.uiState.value.activeSkiRoute!!.steps.any { winnerCand.primaryEntityId in it.logicalEntityIds }
+            )
+            assertTrue(events.any { it.type == CueType.REROUTED && it.closedTrailName == winnerCand.name })
+        } finally {
+            simController.stop()
+            session.stopNavigation()
+            locProvider.close()
+            sessionScope.cancel()
+        }
+    }
+
+    @Test
+    fun scenarioJ_detourOnLiftSkipsLiftAndWalkToDownstreamRunAndPausedSimUpdatesImmediately() = runBlocking {
+        val baseDest = mammoth.baseDestination!!.toRouteDestination()
+        val profile = RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
+
+        var chosenLiftSetup: Triple<com.malamute.ski.routing.SkiRoute, DetourCandidate, GraphOverlay>? = null
+        val rideEdges = mammoth.edges.filter { it.edgeKind == EdgeKind.LIFT_RIDE && it.eleDeltaM > 80.0 }
+        for (ride in rideEdges) {
+            val board = mammoth.edges.firstOrNull {
+                it.edgeKind == EdgeKind.LIFT_BOARD && it.logicalEntityId == ride.logicalEntityId
+            } ?: continue
+            val res = SkiRouter.route(mammoth, RouteOrigin.GraphNodeOrigin(board.fromNode), baseDest, profile)
+            val route = res.routes.firstOrNull { r ->
+                r.steps.size >= 3 && r.steps[0].kind == StepKind.LIFT &&
+                    r.steps.drop(1).any { it.kind == StepKind.RUN }
+            } ?: continue
+            val liftStep = route.steps[0]
+            val downstream = route.steps.drop(1).mapNotNull { step ->
+                if (step.kind == StepKind.ARRIVE || step.kind == StepKind.WALK || step.primaryEntityId.isBlank()) {
+                    null
+                } else {
+                    DetourCandidate(step.logicalEntityIds, step.primaryEntityId, step.name, step.difficulty, step.kind == StepKind.LIFT)
+                }
+            }.distinctBy { it.primaryEntityId }
+            val liftPt = GeoMath.slicePolyline(liftStep.geometry, 0.25, 0.25).firstOrNull() ?: continue
+            val winner = downstream.firstOrNull { cand ->
+                val ov = GraphOverlay().withAvoided(cand.primaryEntityId)
+                SkiRouter.route(
+                    mammoth,
+                    RouteOrigin.MidLift(liftStep.primaryEntityId, lat = liftPt.lat, lon = liftPt.lon, liftEntityIds = liftStep.logicalEntityIds),
+                    baseDest,
+                    profile,
+                    ov
+                ).routes.isNotEmpty()
+            }
+            if (winner != null) {
+                chosenLiftSetup = Triple(route, winner, GraphOverlay().withAvoided(winner.primaryEntityId))
+                break
+            }
+        }
+        val (liftRoute, expectedDownstream, _) = chosenLiftSetup
+            ?: error("Expected Mammoth LIFT -> ... -> RUN route with bypassable downstream run")
+
+        val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val locProvider = SkiLocationProvider(scope = sessionScope)
+        val simController = SkiRouteSimulationController(locProvider, sessionScope)
+        val session = SkiNavigationSession(
+            locationProvider = locProvider,
+            graphProvider = { mammoth },
+            scope = sessionScope
+        )
+
+        try {
+            simController.setSpeedMultiplier(1.0)
+            val initialUuid = session.startNavigation(mammoth, liftRoute, baseDest, profile, GraphOverlay())
+            simController.startRouteSimulation(liftRoute, initialUuid)
+
+            waitUntil(timeoutMs = 8_000L) {
+                session.uiState.value.isNavigating &&
+                    session.uiState.value.currentStepMeta?.kind == StepKind.LIFT &&
+                    locProvider.latestRawLocation.value != null
+            }
+
+            // Pause simulation before triggering DETOUR
+            assertTrue(simController.togglePause())
+            assertTrue(simController.isPaused.value)
+            kotlinx.coroutines.delay(100L)
+            val locBeforeDetour = locProvider.latestRawLocation.value
+
+            val liftStep = liftRoute.steps.first()
+            val curLiftCand = DetourCandidate(liftStep.logicalEntityIds, liftStep.primaryEntityId, liftStep.name, liftStep.difficulty, true)
+            val downstream = liftRoute.steps.drop(1).mapNotNull { step ->
+                if (step.kind == StepKind.ARRIVE || step.kind == StepKind.WALK || step.primaryEntityId.isBlank()) {
+                    null
+                } else {
+                    DetourCandidate(step.logicalEntityIds, step.primaryEntityId, step.name, step.difficulty, step.kind == StepKind.LIFT)
+                }
+            }
+            val plan = selectDetourCandidates(StepKind.LIFT, curLiftCand, downstream) as DetourCandidatePlan.Candidates
+            assertFalse("DETOUR on LIFT must NOT include the lift being ridden", plan.items.any { it.primaryEntityId == liftStep.primaryEntityId })
+
+            var winnerCand: DetourCandidate? = null
+            var winnerOverlay: GraphOverlay? = null
+            var winnerRoute: com.malamute.ski.routing.SkiRoute? = null
+            for (cand in plan.items) {
+                var ov = GraphOverlay()
+                for (eid in filterAvoidableEntityIds(cand.idsToAvoid, cand.primaryEntityId)) {
+                    ov = ov.withAvoided(eid)
+                }
+                val r = session.computeRouteForOverlayChange(mammoth, baseDest, profile, ov)
+                if (r != null) {
+                    winnerCand = cand
+                    winnerOverlay = ov
+                    winnerRoute = r
+                    break
+                }
+            }
+            assertNotNull("Expected MidLift downstream DETOUR route", winnerRoute)
+            assertEquals(expectedDownstream.primaryEntityId, winnerCand!!.primaryEntityId)
+
+            val newUuid = session.applyOverlayReroute(
+                graph = mammoth,
+                destination = baseDest,
+                profile = profile,
+                overlay = winnerOverlay!!,
+                newRoute = winnerRoute!!,
+                closedTrailName = winnerCand.name
+            )
+            simController.onActiveRouteUpdated(session.uiState.value.activeSkiRoute, newUuid)
+
+            // Wait for immediate paused location emission & Ferrostar snapshot refresh
+            waitUntil(timeoutMs = 5_000L) {
+                val loc = locProvider.latestRawLocation.value
+                loc != null && loc.time > (locBeforeDetour?.time ?: 0L)
+            }
+            assertTrue("Paused state must be preserved across paused DETOUR", simController.isPaused.value)
+            assertTrue("routeUuid must change on paused DETOUR", session.uiState.value.routeUuid != initialUuid)
+            assertEquals(winnerRoute.canonicalEntitySignature, session.uiState.value.activeSkiRoute?.canonicalEntitySignature)
+
+            // Unpause and verify simulation continues running cleanly
+            assertFalse(simController.togglePause())
+            kotlinx.coroutines.delay(250L)
+            assertTrue(simController.isSimulating.value)
+        } finally {
+            simController.stop()
+            session.stopNavigation()
+            locProvider.close()
+            sessionScope.cancel()
+        }
+    }
+
+    @Test
+    fun scenarioK_gpxReplayDetourUpdatesActiveRouteAndOnRouteRawDriftUsesSnappedLocation() = runBlocking {
+        val hub = GeoPoint(37.6420321, -119.0357243)
+        val advCenter = mammoth.pois.first { it.name == "Adventure Center" }
+        val dest = RouteDestination.PoiTarget(advCenter)
+        val profile = RiderProfile(maxDifficulty = DifficultyTier.BLUE)
+        val initialRoute = SkiRouter.route(
+            mammoth,
+            RouteOrigin.SurfacePoint(hub.lat, hub.lon),
+            dest,
+            profile
+        ).routes.first { it.steps.any { s -> s.kind == StepKind.RUN } }
+        val runStep = initialRoute.steps.first { it.kind == StepKind.RUN }
+
+        // Build GPX track along runStep with a 42m lateral GPS drift point (still <= 55m offRouteThresholdRunM -> on-route!)
+        val pts = ArrayList<GpxTrackPoint>()
+        var simTimeMs = 1_735_000_000_000L
+        val s0 = runStep.geometry.first()
+        val sMid = GeoMath.slicePolyline(runStep.geometry, 0.35, 0.35).first()
+        val segProj = GeoMath.projectPointOntoPolyline(sMid.lat, sMid.lon, runStep.geometry)
+        val drifted42m = offsetPoint(sMid, (segProj.segmentBearingDeg + 90.0) % 360.0, 42.0)
+        pts += GpxTrackPoint(s0.lat, s0.lon, timeMs = simTimeMs, speedMps = 10.0f, bearingDeg = segProj.segmentBearingDeg.toFloat())
+        simTimeMs += 3000L
+        for (k in 0..8) {
+            pts += GpxTrackPoint(drifted42m.lat, drifted42m.lon, timeMs = simTimeMs, speedMps = 10.0f, bearingDeg = segProj.segmentBearingDeg.toFloat())
+            simTimeMs += 2000L
+        }
+
+        val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val locProvider = SkiLocationProvider(scope = sessionScope)
+        val simController = SkiRouteSimulationController(locProvider, sessionScope)
+        val session = SkiNavigationSession(
+            locationProvider = locProvider,
+            graphProvider = { mammoth },
+            scope = sessionScope
+        )
+
+        try {
+            simController.setSpeedMultiplier(1.0)
+            val initialUuid = session.startNavigation(mammoth, initialRoute, dest, profile, GraphOverlay())
+            simController.startGpxReplay(pts)
+
+            waitUntil(timeoutMs = 8_000L) {
+                val snap = session.uiState.value
+                val pt = snap.userGeoPoint ?: return@waitUntil false
+                snap.isNavigating &&
+                    !snap.isOffRoute &&
+                    GeoMath.haversineMeters(pt.lat, pt.lon, drifted42m.lat, drifted42m.lon) < 5.0
+            }
+
+            // Pick a bypassable step on initialRoute (curStep or downstream)
+            val candidates = initialRoute.steps.mapNotNull { step ->
+                if (step.kind == StepKind.ARRIVE || step.kind == StepKind.WALK || step.primaryEntityId.isBlank()) {
+                    null
+                } else {
+                    DetourCandidate(step.logicalEntityIds, step.primaryEntityId, step.name, step.difficulty, step.kind == StepKind.LIFT)
+                }
+            }.distinctBy { it.primaryEntityId }
+
+            var rerouted: com.malamute.ski.routing.SkiRoute? = null
+            var avoidedName = ""
+            for (cand in candidates) {
+                val ov = GraphOverlay().withAvoided(cand.primaryEntityId)
+                val r = session.rerouteForOverlayChange(mammoth, dest, profile, ov, closedTrailName = cand.name)
+                if (r != null) {
+                    rerouted = r
+                    avoidedName = cand.name
+                    break
+                }
+            }
+            assertNotNull("Expected DETOUR during GPX replay (even at 42m on-route GPS drift) to find bypass", rerouted)
+            simController.onActiveRouteUpdated(session.uiState.value.activeSkiRoute, session.uiState.value.routeUuid)
+
+            assertTrue("Expected routeUuid to update during GPX replay DETOUR ($avoidedName)", session.uiState.value.routeUuid != initialUuid)
+            assertEquals(rerouted!!.canonicalEntitySignature, session.uiState.value.activeSkiRoute?.canonicalEntitySignature)
+        } finally {
+            simController.stop()
+            session.stopNavigation()
+            locProvider.close()
+            sessionScope.cancel()
+        }
+    }
+
+    private fun isFarFromOtherSurfaceEdges(
+        graph: SkiGraph,
+        lat: Double,
+        lon: Double,
+        excludedEntityId: String,
+        minDistM: Double
+    ): Boolean {
+        val pad = 0.0012
+        for (ei in graph.surfaceEdgeIndices) {
+            if (lat < graph.edgeMinLat[ei] - pad || lat > graph.edgeMaxLat[ei] + pad ||
+                lon < graph.edgeMinLon[ei] - pad || lon > graph.edgeMaxLon[ei] + pad
+            ) {
+                continue
+            }
+            val e = graph.edges[ei]
+            if (e.logicalEntityId == excludedEntityId) continue
+            if (e.edgeKind == EdgeKind.RUN || e.edgeKind == EdgeKind.WALK_CONNECTOR) {
+                if (GeoMath.projectPointOntoPolyline(lat, lon, e.coords).distanceM <= minDistM) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private fun isFarFromRunEdges(graph: SkiGraph, lat: Double, lon: Double, minDistM: Double): Boolean {

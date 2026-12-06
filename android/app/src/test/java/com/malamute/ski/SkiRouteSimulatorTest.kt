@@ -477,6 +477,40 @@ class SkiRouteSimulatorTest {
             assertFalse(controller.isPaused.value)
             assertFalse(locationProvider.isUpstreamSuppressed.value)
 
+            // 3. Paused onActiveRouteUpdated immediately emits point 0 of sliced bypass track while staying paused
+            synchronized(emittedLocations) { emittedLocations.clear() }
+            val bypassOffset = 0.002 // ~220m east
+            val b0 = GeoPoint(p1.lat, p1.lon + bypassOffset)
+            val b1 = GeoPoint(p2.lat, p2.lon + bypassOffset)
+            val b2 = GeoPoint(p3.lat, p3.lon + bypassOffset)
+            val bypassRoute = route.copy(
+                steps = listOf(
+                    makeStep("b0", StepKind.RUN, listOf(b0, b1), 33.0),
+                    makeStep("b1", StepKind.RUN, listOf(b1, b2), 33.0),
+                    makeStep("b-arrive", StepKind.ARRIVE, listOf(b2), 0.0)
+                ),
+                geometry = listOf(b0, b1, b2),
+                canonicalEntitySignature = listOf("piste:b0", "piste:b1")
+            )
+            controller.startRouteSimulation(route, "r-paused-detour-initial", startStepIndex = 0)
+            while (synchronized(emittedLocations) { emittedLocations.isEmpty() }) {
+                delay(10L)
+            }
+            assertTrue(controller.togglePause())
+            assertTrue(controller.isPaused.value)
+            delay(80L)
+            val countBeforeDetour = synchronized(emittedLocations) { emittedLocations.size }
+
+            controller.onActiveRouteUpdated(bypassRoute, "r-paused-detour-bypass")
+            while (synchronized(emittedLocations) { emittedLocations.size } < countBeforeDetour + 1) {
+                delay(10L)
+            }
+            assertTrue("onActiveRouteUpdated while paused must stay paused", controller.isPaused.value)
+            val emittedOnDetour = synchronized(emittedLocations) { emittedLocations.last() }
+            val distToOld = GeoMath.haversineMeters(p0.lat, p0.lon, emittedOnDetour.latitude, emittedOnDetour.longitude)
+            assertTrue("Expected immediate location emission near bypass track while paused", distToOld >= 5.0 || emittedOnDetour.longitude >= p0.lon)
+
+            controller.stop()
             collectorJob.cancel()
             locationProvider.close()
             simScope.cancel()

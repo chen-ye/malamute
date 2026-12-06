@@ -245,6 +245,7 @@ fun NavigationScreen(
     val curMeta = snapshot.currentStepMeta
     val nextMeta = snapshot.nextStepMeta
     val activeRoute = snapshot.activeSkiRoute
+    val canDetour = remember(snapshot) { canDetourFromSnapshot(snapshot) }
     val canExpandSteps = activeRoute != null && !isLockScreenMode
     val bannerKind = when {
         snapshot.isComplete -> NavBannerKind.ARRIVAL
@@ -1046,6 +1047,7 @@ fun NavigationScreen(
                             isNight = isNight,
                             highlighted = true,
                             reduceMotion = reduceMotion,
+                            enabled = canDetour,
                             onClick = onDetour,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1105,6 +1107,7 @@ fun NavigationScreen(
                             isNight = isNight,
                             highlighted = true,
                             reduceMotion = reduceMotion,
+                            enabled = canDetour,
                             onClick = onDetour,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1683,13 +1686,14 @@ private fun GlovePadButton(
     isNight: Boolean,
     highlighted: Boolean,
     reduceMotion: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) MalamuteMotion.PRESS_SCALE else 1.0f,
+        targetValue = if (enabled && pressed && !reduceMotion) MalamuteMotion.PRESS_SCALE else 1.0f,
         animationSpec = tween(
             durationMillis = MalamuteMotion.durationMs(MalamuteMotion.PRESS_FEEDBACK_MS, reduceMotion)
         ),
@@ -1699,15 +1703,20 @@ private fun GlovePadButton(
     val shape = RoundedCornerShape(18.dp)
 
     val containerColor = when {
+        !enabled && isNight -> MalamuteColors.NightGlovePad.copy(alpha = 0.50f)
+        !enabled -> MalamuteColors.PorcelainSurface.copy(alpha = 0.60f)
         highlighted -> MaterialTheme.colorScheme.primaryContainer
         isNight -> MalamuteColors.NightGlovePad
         else -> MalamuteColors.PorcelainSurface.copy(alpha = 0.96f)
     }
     val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurface
     }
     val border = when {
+        !enabled && isNight -> BorderStroke(1.dp, MalamuteColors.NightOutline.copy(alpha = 0.45f))
+        !enabled -> BorderStroke(1.dp, MalamuteColors.DaylightHairline.copy(alpha = 0.50f))
         highlighted -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
         isNight -> BorderStroke(1.dp, MalamuteColors.NightOutline)
         else -> BorderStroke(1.dp, MalamuteColors.DaylightHairline)
@@ -1721,7 +1730,8 @@ private fun GlovePadButton(
         shape = shape,
         color = containerColor,
         border = border,
-        shadowElevation = if (isNight || highlighted) 0.dp else 4.dp,
+        shadowElevation = if (isNight || highlighted || !enabled) 0.dp else 4.dp,
+        enabled = enabled,
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
@@ -2141,3 +2151,42 @@ private fun buildFallbackVisualInstruction(
         triggerDistanceBeforeManeuver = 1000.0
     )
 }
+
+internal fun canDetourFromSnapshot(snapshot: ActiveNavUiSnapshot): Boolean {
+    val curMeta = snapshot.currentStepMeta
+    if (snapshot.isComplete || curMeta?.kind == StepKind.ARRIVE) return false
+    val route = snapshot.activeSkiRoute
+    if (route != null && route.steps.isNotEmpty()) {
+        val curIdx = curMeta?.let { cm ->
+            route.steps.indexOfFirst { it.stepId == cm.stepId }
+        } ?: -1
+        val remaining = if (curIdx >= 0) {
+            route.steps.drop(if (curMeta?.kind == StepKind.LIFT) curIdx + 1 else curIdx)
+        } else {
+            route.steps
+        }
+        return remaining.any(::isClosableRouteStep)
+    }
+    return listOfNotNull(
+        curMeta?.takeIf { it.kind != StepKind.LIFT },
+        snapshot.nextStepMeta
+    ).any(::isClosableStepMeta)
+}
+
+private fun isClosableRouteStep(step: SkiRouteStep): Boolean =
+    step.kind != StepKind.ARRIVE &&
+        step.kind != StepKind.WALK &&
+        isAvoidableEntityId(step.primaryEntityId)
+
+private fun isClosableStepMeta(meta: SkiStepMeta): Boolean =
+    meta.kind != StepKind.ARRIVE &&
+        meta.kind != StepKind.WALK &&
+        isAvoidableEntityId(meta.primaryEntityId)
+
+private fun isAvoidableEntityId(entityId: String): Boolean =
+    entityId.isNotBlank() &&
+        !entityId.startsWith("snap:") &&
+        !entityId.startsWith("walk:") &&
+        !entityId.startsWith("footway:") &&
+        !entityId.startsWith("plaza:") &&
+        !entityId.startsWith("poi_walk:")

@@ -45,6 +45,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.malamute.ski.R
 import com.malamute.ski.map.MapCameraMode
@@ -184,7 +186,9 @@ fun MapOrientationRailButton(
         label = label,
         isNight = isNight,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.semantics {
+            stateDescription = if (isTrackingActive) "Orientation tracking active" else "Free pan"
+        },
         contentKey = normalizedMode
     ) { mode ->
         when (mode) {

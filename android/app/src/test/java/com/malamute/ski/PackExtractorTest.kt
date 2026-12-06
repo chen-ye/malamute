@@ -269,11 +269,67 @@ class PackExtractorTest {
             File(staging, "style_daylight.json").writeText(
                 """{"version":8,"sprite":"https://evil.example/sprites","sources":{"ski-vector":{"type":"vector","url":"mbtiles:///__PACK_DIR__/vector.mbtiles"}},"layers":[]}"""
             )
-            assertThrows(SecurityException::class.java) {
+        assertThrows(SecurityException::class.java) {
                 PackExtractor.finalizeStyles(app, "test", "hash1234", stagingDir = staging, finalDir = staging)
             }
         } finally {
             staging.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletePackMovePackToTrashCleanupTrashAndAutoImportSuppressionWork() {
+        val filesDir = Files.createTempDirectory("malamute-delete-pack").toFile()
+        try {
+            fun createFakePack(resortId: String, hash: String): File {
+                val dir = PackExtractor.packDirectory(filesDir, resortId, hash)
+                dir.mkdirs()
+                File(dir, "graph.sqlite").writeText("sqlite")
+                File(dir, "vector.mbtiles").writeText("vector")
+                File(dir, "terrain_dem.mbtiles").writeText("dem")
+                File(dir, "manifest.json").writeText("""{"resort_id":"$resortId","name":"$resortId","pack_hash":"$hash"}""")
+                File(dir, "style_daylight.json").writeText("{}")
+                File(dir, "style_flatlight.json").writeText("{}")
+                return dir
+            }
+
+            createFakePack("mammoth", "hashm1")
+            createFakePack("whistler", "hashw1")
+            assertEquals(2, PackExtractor.listInstalledPacks(filesDir).size)
+
+            // 1. deletePack removes target resort immediately, suppresses auto-import for its hash, leaves other resort
+            assertTrue(PackExtractor.deletePack(filesDir, "whistler"))
+            assertFalse(PackExtractor.deletePack(filesDir, "whistler"))
+            assertEquals(listOf("mammoth"), PackExtractor.listInstalledPacks(filesDir).map { it.resortId })
+            assertTrue(PackExtractor.isAutoImportSuppressed(filesDir, "whistler", "hashw1"))
+            assertFalse(PackExtractor.isAutoImportSuppressed(filesDir, "whistler", "hashw2"))
+            assertFalse(PackExtractor.isAutoImportSuppressed(filesDir, "mammoth", "hashm1"))
+
+            // 2. movePackToTrash atomically hides active resort until cleanupTrash runs
+            val trashed = PackExtractor.movePackToTrash(filesDir, "mammoth")
+            assertNotNull(trashed)
+            assertTrue(trashed!!.exists())
+            assertTrue(PackExtractor.listInstalledPacks(filesDir).isEmpty())
+            assertTrue(PackExtractor.isAutoImportSuppressed(filesDir, "mammoth", "hashm1"))
+
+            val cleaned = PackExtractor.cleanupTrash(filesDir)
+            assertEquals(1, cleaned)
+            assertFalse(trashed.exists())
+            assertFalse(File(filesDir, "packs-trash").exists())
+
+            // 3. clearAutoImportSuppression allows re-import
+            PackExtractor.clearAutoImportSuppression(filesDir, "mammoth", "hashm1")
+            assertFalse(PackExtractor.isAutoImportSuppressed(filesDir, "mammoth", "hashm1"))
+
+            // 4. Reject unsafe traversal resortId
+            assertThrows(IllegalArgumentException::class.java) {
+                PackExtractor.deletePack(filesDir, "../escape")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                PackExtractor.movePackToTrash(filesDir, "bad/id")
+            }
+        } finally {
+            filesDir.deleteRecursively()
         }
     }
 }
