@@ -1,0 +1,292 @@
+name: Build & Publish Resort Packs
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "compiler/**"
+      - ".github/workflows/packs.yml"
+  workflow_dispatch:
+    inputs:
+      resort:
+        description: "Resort ID to build (or 'all' for all registered resorts)"
+        required: false
+        default: "all"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', inputs.resort || 'all') || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    name: Discover Resort Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      build_all: ${{ steps.set-matrix.outputs.build_all }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Compute resort build matrix
+        id: set-matrix
+        env:
+          INPUT_RESORT: ${{ inputs.resort }}
+        run: |
+          PYTHONPATH=compiler python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from malamute_pack.resorts import RESORTS
+
+          raw = (os.environ.get("INPUT_RESORT") or "all").strip().lower()
+          all_resorts = sorted(RESORTS.keys())
+          if not raw or raw == "all":
+              selected = all_resorts
+              build_all = "true"
+          else:
+              if raw not in RESORTS:
+                  raise SystemExit(f"Unknown resort '{raw}'. Known resorts: {all_resorts}")
+              selected = [raw]
+              build_all = "false"
+
+          matrix_json = json.dumps({"resort": selected})
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={matrix_json}\n")
+              fh.write(f"build_all={build_all}\n")
+          print(f"Selected resorts ({len(selected)}): {selected}")
+          PY
+
+  build-pack:
+    name: Build (${{ matrix.resort }})
+    needs: discover
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          working-directory: compiler
+
+      - name: Cache geospatial CLI tools (tippecanoe, tile-join, pmtiles)
+        id: geo-tools-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/malamute-geo-tools
+          key: geo-tools-ubuntu-24.04-tippecanoe-2.79.0-pmtiles-v1.31.2
+
+      - name: Install geospatial CLI tools if cache missed
+        if: steps.geo-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libsqlite3-dev zlib1g-dev
+          tool_prefix="$HOME/.cache/malamute-geo-tools"
+          mkdir -p "$tool_prefix/bin"
+
+          tmpdir="$(mktemp -d)"
+          curl -fsSL https://github.com/felt/tippecanoe/archive/refs/tags/2.79.0.tar.gz -o "$tmpdir/tippecanoe.tar.gz"
+          printf '%s  %s\n' "b0fd9df49b6efc988288ea48774822c6de19eb48428017f27ee0b3b01d44f05d" "$tmpdir/tippecanoe.tar.gz" | sha256sum -c -
+          tar -xzf "$tmpdir/tippecanoe.tar.gz" -C "$tmpdir"
+          make -C "$tmpdir/tippecanoe-2.79.0" -j"$(nproc)"
+          make -C "$tmpdir/tippecanoe-2.79.0" PREFIX="$tool_prefix" install
+
+          curl -fsSL https://github.com/protomaps/go-pmtiles/releases/download/v1.31.2/go-pmtiles_1.31.2_Linux_x86_64.tar.gz -o "$tmpdir/pmtiles.tar.gz"
+          printf '%s  %s\n' "3ed7dbf4ec2e6dfe5e25b6f70d1ffc932729f93c86db353bf514dd71010a312f" "$tmpdir/pmtiles.tar.gz" | sha256sum -c -
+          tar -xzf "$tmpdir/pmtiles.tar.gz" -C "$tmpdir"
+          install -m 0755 "$tmpdir/pmtiles" "$tool_prefix/bin/pmtiles"
+          rm -rf "$tmpdir"
+
+      - name: Expose geospatial CLI tools on PATH
+        run: |
+          echo "$HOME/.cache/malamute-geo-tools/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cache/malamute-geo-tools/bin:$PATH"
+          command -v tippecanoe tile-join tippecanoe-decode pmtiles
+          tippecanoe -v
+          pmtiles version
+
+      - name: Cache Terrarium DEM tiles for ${{ matrix.resort }}
+        uses: actions/cache@v6
+        with:
+          path: compiler/cache/dem
+          key: ${{ runner.os }}-dem-v1-${{ matrix.resort }}-${{ hashFiles('compiler/malamute_pack/resorts.py') }}
+          restore-keys: |
+            ${{ runner.os }}-dem-v1-${{ matrix.resort }}-
+
+      - name: Install compiler dependencies
+        working-directory: compiler
+        run: uv sync --extra dev --frozen
+
+      - name: Decompress fixture, fetch DEM, build, validate, and lint pack
+        working-directory: compiler
+        env:
+          RESORT_ID: ${{ matrix.resort }}
+        run: |
+          set -euo pipefail
+          mkdir -p cache/osm build
+          if [ -f "fixtures/${RESORT_ID}.osm.xml.gz" ]; then
+            python3 -c '
+          import gzip, os
+          from pathlib import Path
+          rid = os.environ["RESORT_ID"]
+          gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
+          Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
+          '
+          fi
+          uv run malamute-pack fetch "$RESORT_ID" --cache-dir cache
+          patch_args=()
+          if [ -f "patches/${RESORT_ID}.yaml" ]; then
+            patch_args=(--patches "patches/${RESORT_ID}.yaml")
+          fi
+          uv run malamute-pack build "$RESORT_ID" \
+            --osm-xml "cache/osm/${RESORT_ID}.osm.xml" \
+            --dem-cache cache/dem \
+            --out-dir build \
+            "${patch_args[@]}"
+          uv run malamute-pack validate "build/${RESORT_ID}.skipack"
+          uv run malamute-pack lint "build/${RESORT_ID}.skipack" --format text --fail-on error
+
+      - name: Upload compiled pack artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: skipack-${{ matrix.resort }}
+          path: compiler/build/${{ matrix.resort }}.skipack
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-packs:
+    name: Publish Resort Packs Release
+    needs: [discover, build-pack]
+    if: ${{ needs.discover.result == 'success' && needs.build-pack.result == 'success' && (github.event_name == 'push' || needs.discover.outputs.build_all == 'true') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          working-directory: compiler
+
+      - name: Download all compiled .skipack artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: skipack-*
+          path: dist
+          merge-multiple: true
+
+      - name: Build manifest.json and verify all registered resorts
+        working-directory: compiler
+        run: |
+          set -euo pipefail
+          uv sync --extra dev --frozen
+          uv run malamute-pack manifest --build-dir ../dist --out ../dist/manifest.json
+          uv run python - <<'PY'
+          import json
+          from pathlib import Path
+          from malamute_pack.resorts import RESORTS
+
+          dist_dir = Path("../dist")
+          manifest = json.loads((dist_dir / "manifest.json").read_text(encoding="utf-8"))
+          packs = manifest.get("packs", [])
+          found = {p["resort_id"] for p in packs}
+          expected = set(RESORTS.keys())
+          missing = sorted(expected - found)
+          if missing:
+              raise SystemExit(f"Missing resorts in manifest.json: {missing}")
+          for rid in sorted(expected):
+              sp = dist_dir / f"{rid}.skipack"
+              if not sp.is_file():
+                  raise SystemExit(f"Missing {sp}")
+          print(f"Verified all {len(expected)} resort packs in dist/manifest.json")
+          PY
+
+      - name: Publish packs GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          notes_file="${{ runner.temp }}/packs-release-notes.md"
+          python3 - "$notes_file" "$TARGET_SHA" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          notes_path = Path(sys.argv[1])
+          sha = sys.argv[2][:7]
+          manifest = json.loads(Path("dist/manifest.json").read_text(encoding="utf-8"))
+          packs = manifest["packs"]
+          lines = [
+              f"Offline resort `.skipack` bundles and `manifest.json` catalog built from `{sha}` ({len(packs)} resorts).",
+              "",
+              "| Resort | ID | Hash | Nodes | Edges | Size |",
+              "|---|---|---|---|---|---|",
+          ]
+          for p in packs:
+              s = p["stats"]
+              size_mb = p["size_bytes"] / (1024 * 1024)
+              lines.append(
+                  f"| {p['name']} | `{p['resort_id']}` | `{p['pack_hash']}` | {s['nodes']:,} | {s['edges']:,} | {size_mb:.1f} MiB |"
+              )
+          notes_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+          if gh release view packs >/dev/null 2>&1; then
+            gh release upload packs dist/*.skipack --clobber
+            gh release upload packs dist/manifest.json --clobber
+            gh release edit packs \
+              --draft=false \
+              --latest=false \
+              --target "$TARGET_SHA" \
+              --title "Offline Resort Packs" \
+              --notes-file "$notes_file"
+          else
+            gh release create packs dist/*.skipack dist/manifest.json \
+              --draft \
+              --latest=false \
+              --target "$TARGET_SHA" \
+              --title "Offline Resort Packs" \
+              --notes-file "$notes_file"
+            gh release edit packs \
+              --draft=false \
+              --latest=false \
+              --target "$TARGET_SHA"
+          fi
+
+          git tag -f packs "$TARGET_SHA"
+          git push --force origin "refs/tags/packs"

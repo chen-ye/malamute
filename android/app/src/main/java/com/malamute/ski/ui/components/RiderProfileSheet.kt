@@ -6,12 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -107,7 +104,7 @@ fun RiderProfileSheet(
                         Text(
                             text = "Done",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
@@ -119,29 +116,14 @@ fun RiderProfileSheet(
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProfileSegmentButton(
-                            label = "Skier",
-                            selected = profile.riderType == RiderType.SKIER,
-                            onClick = { onProfileChange(profile.copy(riderType = RiderType.SKIER)) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                        ProfileSegmentButton(
-                            label = "Snowboarder",
-                            selected = profile.riderType == RiderType.SNOWBOARDER,
-                            onClick = { onProfileChange(profile.copy(riderType = RiderType.SNOWBOARDER)) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
+                    MalamuteSegmentedControl(
+                        options = listOf(
+                            SegmentedOption(RiderType.SKIER, "Skier"),
+                            SegmentedOption(RiderType.SNOWBOARDER, "Snowboarder")
+                        ),
+                        selected = profile.riderType,
+                        onSelect = { onProfileChange(profile.copy(riderType = it)) }
+                    )
                 }
 
                 // 2. Max Difficulty (NA shapes vs EU numbered discs)
@@ -189,6 +171,7 @@ fun RiderProfileSheet(
                                 MaterialTheme.colorScheme.onSurface
                             }
                             Surface(
+                                selected = selected,
                                 onClick = { onProfileChange(profile.copy(maxDifficulty = tier)) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
@@ -249,29 +232,14 @@ fun RiderProfileSheet(
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProfileSegmentButton(
-                            label = "Metric (m, km)",
-                            selected = profile.unitSystem == UnitSystem.METRIC,
-                            onClick = { onProfileChange(profile.copy(unitSystem = UnitSystem.METRIC)) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                        ProfileSegmentButton(
-                            label = "Imperial (ft, mi)",
-                            selected = profile.unitSystem == UnitSystem.IMPERIAL,
-                            onClick = { onProfileChange(profile.copy(unitSystem = UnitSystem.IMPERIAL)) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
+                    MalamuteSegmentedControl(
+                        options = listOf(
+                            SegmentedOption(UnitSystem.METRIC, "Metric (m, km)"),
+                            SegmentedOption(UnitSystem.IMPERIAL, "Imperial (ft, mi)")
+                        ),
+                        selected = profile.unitSystem,
+                        onSelect = { onProfileChange(profile.copy(unitSystem = it)) }
+                    )
                 }
 
                 // 5. Default Queue Wait Preset
@@ -281,69 +249,15 @@ fun RiderProfileSheet(
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        for (preset in QueueWaitPreset.entries) {
-                            ProfileSegmentButton(
-                                label = preset.shortLabel,
-                                selected = profile.queueWaitPreset == preset,
-                                onClick = { onProfileChange(profile.copy(queueWaitPreset = preset)) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                        }
-                    }
+                    MalamuteSegmentedControl(
+                        options = QueueWaitPreset.entries.map { SegmentedOption(it, it.shortLabel) },
+                        selected = profile.queueWaitPreset,
+                        onSelect = { onProfileChange(profile.copy(queueWaitPreset = it)) }
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
             }
-        }
-    }
-}
-
-@Composable
-private fun ProfileSegmentButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

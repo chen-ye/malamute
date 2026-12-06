@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import tempfile
 import zipfile
 from pathlib import Path
@@ -17,6 +18,7 @@ from .dem import (
     fetch_terrarium_tiles,
 )
 from .graph_builder import build_graph_sqlite
+from .linter import format_lint_json, format_lint_text, lint_skipack, should_fail
 from .osm import fetch_osm_xml, parse_osm_xml
 from .patches import export_osc as do_export_osc
 from .patches import load_patches, validate_patches
@@ -131,6 +133,10 @@ def build(
     pmtiles_source: str | None,
 ) -> None:
     """Compile a .skipack archive for RESORT_ID."""
+    if patches is None:
+        default_patch = Path(__file__).resolve().parent.parent / "patches" / f"{resort_id.lower()}.yaml"
+        if default_patch.exists():
+            patches = default_patch
     out = build_pack_for_resort(resort_id, osm_xml, dem_cache, out_dir, patches, pmtiles_source)
     click.echo(f"Built {out} ({out.stat().st_size} bytes)")
 
@@ -141,6 +147,44 @@ def validate(skipack_path: Path) -> None:
     """Validate a .skipack archive."""
     res = validate_skipack(skipack_path)
     click.echo(json.dumps(res, indent=2))
+
+
+@main.command()
+@click.argument("paths", nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    show_default=True,
+    help="Output report format.",
+)
+@click.option(
+    "--fail-on",
+    type=click.Choice(["none", "error", "warn"], case_sensitive=False),
+    default="error",
+    show_default=True,
+    help="Exit non-zero when findings reach this severity.",
+)
+def lint(paths: tuple[Path, ...], fmt: str, fail_on: str) -> None:
+    """Lint compiled .skipack archives for graph topology and metadata issues."""
+    targets: list[Path] = []
+    for p in paths:
+        if p.is_dir():
+            targets.extend(sorted(p.glob("*.skipack")))
+        else:
+            targets.append(p)
+    if not targets:
+        raise click.ClickException("No .skipack files matched the given paths.")
+
+    reports = [lint_skipack(p) for p in targets]
+    if fmt.lower() == "json":
+        click.echo(format_lint_json(reports))
+    else:
+        click.echo(format_lint_text(reports))
+
+    if should_fail(reports, fail_on):
+        raise SystemExit(1)
 
 
 @main.command("export-osc")
@@ -163,8 +207,23 @@ def manifest(build_dir: Path, out: Path) -> None:
         sp = build_dir / f"{rid}.skipack"
         if not sp.exists():
             continue
-        with zipfile.ZipFile(sp, "r") as zf:
-            m = json.loads(zf.read("manifest.json").decode("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(sp, "r") as zf:
+                m = json.loads(zf.read("manifest.json").decode("utf-8"))
+                graph_path = Path(zf.extract("graph.sqlite", path=tmp))
+            conn = sqlite3.connect(graph_path)
+            try:
+                runs, lifts = conn.execute(
+                    """SELECT
+                      COUNT(DISTINCT CASE WHEN edge_kind IN ('RUN', 'BOWL_EDGE') AND logical_entity_id NOT LIKE 'snap:%' THEN logical_entity_id END),
+                      COUNT(DISTINCT CASE WHEN edge_kind IN ('LIFT_RIDE', 'LIFT_BOARD') AND logical_entity_id LIKE 'lift:%' THEN logical_entity_id END)
+                    FROM edges"""
+                ).fetchone()
+            finally:
+                conn.close()
+        stats = m.setdefault("stats", {})
+        stats["runs"] = int(runs or 0)
+        stats["lifts"] = int(lifts or 0)
         m["file"] = sp.name
         m["size_bytes"] = sp.stat().st_size
         m["sha256"] = hashlib.sha256(sp.read_bytes()).hexdigest()

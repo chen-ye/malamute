@@ -1054,6 +1054,8 @@ def test_manifest_sha256_pack_hash_validation_and_osm_cache_skip(tmp_path: Path,
     assert entry["file"] == "mammoth.skipack"
     assert entry["size_bytes"] == sp.stat().st_size
     assert len(entry["sha256"]) == 64
+    assert entry["stats"]["runs"] > 0
+    assert entry["stats"]["lifts"] > 0
 
     # Tampered pack_hash must fail validate_skipack
     tampered = tmp_path / "tampered.skipack"
@@ -1243,3 +1245,467 @@ def test_validator_enforces_minzoom_8_and_offline_style_urls(tmp_path: Path) -> 
 
     with pytest.raises(ValidationError, match="minzoom"):
         validate_skipack(_repack_mutated(_raise_vec_minzoom, "vec_min10"))
+
+
+def test_parallel_fetch_terrarium_tiles_cache_and_retries(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+    import httpx
+    from malamute_pack.dem import fetch_terrarium_tiles, tiles_for_bbox
+
+    bbox = (-119.070, 37.610, -118.990, 37.665)
+    zooms = [8, 9, 10, 11, 12]
+    expected_tiles = [
+        (z, x, y)
+        for z in zooms
+        for _, x, y in tiles_for_bbox(bbox, z)
+    ]
+    assert len(expected_tiles) >= 6
+
+    # Pre-seed one cached tile so cache-hit skip is preserved without overwriting
+    cached_z, cached_x, cached_y = expected_tiles[0]
+    cached_path = tmp_path / str(cached_z) / str(cached_x) / f"{cached_y}.png"
+    cached_path.parent.mkdir(parents=True, exist_ok=True)
+    cached_path.write_bytes(b"CACHED_PNG_SENTINEL")
+
+    retry_z, retry_x, retry_y = expected_tiles[1]
+    retry_suffix = f"/terrarium/{retry_z}/{retry_x}/{retry_y}.png"
+
+    lock = threading.Lock()
+    counts: dict[str, int] = {}
+    in_flight = 0
+    max_in_flight = 0
+    entered = 0
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, max_in_flight, entered
+        wait_barrier = False
+        with lock:
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            attempt = counts.get(request.url.path, 0) + 1
+            counts[request.url.path] = attempt
+            if entered < 2:
+                entered += 1
+                wait_barrier = True
+        try:
+            if wait_barrier:
+                barrier.wait()
+            if request.url.path.endswith(retry_suffix) and attempt == 1:
+                return httpx.Response(503, text="transient error")
+            return httpx.Response(200, content=f"PNG:{request.url.path}".encode("utf-8"))
+        finally:
+            with lock:
+                in_flight -= 1
+
+    orig_client = httpx.Client
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        "malamute_pack.dem.httpx.Client",
+        lambda *args, **kwargs: orig_client(*args, transport=transport, **kwargs),
+    )
+    monkeypatch.setattr("malamute_pack.dem.time.sleep", lambda _s: None)
+
+    paths = fetch_terrarium_tiles(bbox, zooms, tmp_path, max_workers=8)
+    assert len(paths) == len(expected_tiles)
+    assert paths == [tmp_path / str(z) / str(x) / f"{y}.png" for z, x, y in expected_tiles]
+
+    # Cached tile untouched and never requested over network
+    assert cached_path.read_bytes() == b"CACHED_PNG_SENTINEL"
+    assert f"/elevation-tiles-prod/terrarium/{cached_z}/{cached_x}/{cached_y}.png" not in counts
+    # Retry target fetched twice (initial 503 + retry 200)
+    assert counts[f"/elevation-tiles-prod{retry_suffix}"] == 2
+    # Verified concurrent execution across worker threads
+    assert max_in_flight >= 2
+    for z, x, y in expected_tiles[1:]:
+        p = tmp_path / str(z) / str(x) / f"{y}.png"
+        assert p.read_bytes() == f"PNG:/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png".encode("utf-8")
+
+    # Second call with all tiles cached performs zero network requests
+    counts.clear()
+    paths2 = fetch_terrarium_tiles(bbox, zooms, tmp_path, max_workers=8)
+    assert paths2 == paths
+    assert counts == {}
+
+
+def test_resort_registry_and_fixture_integrity() -> None:
+    from malamute_pack.resorts import RESORTS, get_resort
+
+    expected_ids = {
+        "mammoth",
+        "palisades",
+        "whistler",
+        "heavenly",
+        "northstar",
+        "kirkwood",
+        "sugar_bowl",
+        "sierra_at_tahoe",
+        "mt_rose",
+        "crystal_mountain",
+        "snoqualmie",
+        "alpental",
+        "stevens_pass",
+        "mt_baker",
+        "mt_bachelor",
+    }
+    assert set(RESORTS.keys()) == expected_ids
+
+    for rid in sorted(expected_ids):
+        cfg = get_resort(rid.upper())
+        assert cfg.resort_id == rid
+        min_lon, min_lat, max_lon, max_lat = cfg.bbox
+        assert -135.0 <= min_lon < max_lon <= -110.0
+        assert 34.0 <= min_lat < max_lat <= 55.0
+        assert cfg.grading_system == "NA"
+        assert 0 < cfg.max_pack_bytes <= 12 * 1024 * 1024
+
+        gz_path = FIXTURES / f"{rid}.osm.xml.gz"
+        assert gz_path.exists(), f"Missing fixture {gz_path}"
+        assert gz_path.stat().st_size > 10_000
+        raw = gzip.decompress(gz_path.read_bytes())
+        assert b"<osm " in raw[:1024]
+        assert b"</osm>" in raw[-512:]
+
+        osm_data = parse_osm_xml(gz_path)
+        piste_cnt = sum(
+            1 for w in osm_data.ways.values() if w.tags.get("piste:type") in ("downhill", "snow_park")
+        )
+        lift_cnt = sum(
+            1
+            for w in osm_data.ways.values()
+            if w.tags.get("aerialway") not in (None, "pylon", "station", "goods")
+        )
+        poi_cnt = sum(
+            1
+            for n in osm_data.nodes.values()
+            if (
+                n.tags.get("amenity")
+                or n.tags.get("tourism")
+                or n.tags.get("aerialway")
+                or n.tags.get("natural") == "peak"
+            )
+        )
+        assert piste_cnt > 0 and lift_cnt > 0 and poi_cnt > 0
+
+        patch_path = PATCHES / f"{rid}.yaml"
+        if patch_path.exists():
+            validate_patches(load_patches(patch_path), osm_data)
+
+
+def test_undulating_multileg_uphill_lift_and_connection_pistes(tmp_path: Path) -> None:
+    import hashlib
+    from malamute_pack.validator import ValidationError
+
+    # Synthetic Mt. Baker bbox resort with:
+    # 1) Multi-leg oneway=yes lift dipping -10m to midstation before climbing +250m to summit
+    # 2) Upper run -> piste:type=connection -> Lower run
+    # 3) A way carrying both piste:type=connection and highway=footway (ingested only as WALK_CONNECTOR)
+    xml_path = tmp_path / "baker_undulating.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="48.8620" lon="-121.6790"><tag k="aerialway" v="station"/><tag k="name" v="Base"/></node>
+  <node id="2" lat="48.8584" lon="-121.6780"><tag k="aerialway" v="station"/><tag k="name" v="Mid"/></node>
+  <node id="3" lat="48.8535" lon="-121.6765"><tag k="aerialway" v="station"/><tag k="name" v="Top"/></node>
+  <node id="4" lat="48.8565" lon="-121.6775"/>
+  <node id="5" lat="48.8595" lon="-121.6783"/>
+  <node id="6" lat="48.8620" lon="-121.6789"><tag k="amenity" v="parking"/><tag k="name" v="Lot"/></node>
+  <way id="101">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/>
+    <tag k="aerialway" v="chair_lift"/><tag k="name" v="Chair 1"/><tag k="oneway" v="yes"/>
+  </way>
+  <way id="201">
+    <nd ref="3"/><nd ref="4"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="advanced"/><tag k="name" v="Upper"/>
+  </way>
+  <way id="202">
+    <nd ref="4"/><nd ref="5"/>
+    <tag k="piste:type" v="connection"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Mid Traverse"/>
+  </way>
+  <way id="203">
+    <nd ref="5"/><nd ref="1"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Lower"/>
+  </way>
+  <way id="204">
+    <nd ref="1"/><nd ref="6"/>
+    <tag k="piste:type" v="connection"/><tag k="highway" v="footway"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    def _undulating_ele(lat: float, _lon: float) -> float:
+        if lat >= 48.8605:
+            return 1288.0
+        if lat >= 48.8575:
+            return 1278.0  # -10m midstation dip relative to Base
+        if lat >= 48.8555:
+            return 1390.0
+        return 1528.0
+
+    sp = build_pack_for_resort(
+        "mt_baker",
+        xml_path,
+        tmp_path / "dem",
+        tmp_path / "out",
+        patch_file=None,
+        fallback_ele_fn=_undulating_ele,
+    )
+    res = validate_skipack(sp)
+    assert res["status"] == "VALID"
+
+    ext = tmp_path / "ext"
+    with zipfile.ZipFile(sp, "r") as zf:
+        zf.extractall(ext)
+
+    conn = sqlite3.connect(ext / "graph.sqlite")
+    try:
+        lift_rides = conn.execute(
+            "SELECT ele_delta_m, base_duration_s, length_m FROM edges WHERE logical_entity_id='lift:101' AND edge_kind='LIFT_RIDE' ORDER BY edge_id"
+        ).fetchall()
+        assert len(lift_rides) == 2
+        assert lift_rides[0][0] == pytest.approx(-10.0, abs=0.1)
+        assert lift_rides[1][0] == pytest.approx(250.0, abs=0.1)
+        # Forward leg across dip is NOT 3x penalized (4.5 m/s nominal speed)
+        assert lift_rides[0][1] == pytest.approx(lift_rides[0][2] / 4.5, rel=0.05)
+
+        conn_edges = conn.execute(
+            "SELECT edge_kind, is_catwalk FROM edges WHERE logical_entity_id='piste:202'"
+        ).fetchall()
+        assert conn_edges == [("RUN", 1)]
+
+        # Way 204 (both piste:type=connection & highway=footway) is ONLY WALK_CONNECTOR, not RUN
+        assert conn.execute(
+            "SELECT COUNT(*) FROM edges WHERE logical_entity_id='piste:204'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM edges WHERE logical_entity_id='footway:204' AND edge_kind='WALK_CONNECTOR'"
+        ).fetchone()[0] == 2
+
+        # Negative test: net-downhill uphill-only lift still fails ValidationError
+        conn.execute("UPDATE edges SET ele_delta_m=-200.0 WHERE logical_entity_id='lift:101' AND edge_kind='LIFT_RIDE'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    h = hashlib.sha256()
+    for payload in ("graph.sqlite", "vector.mbtiles", "terrain_dem.mbtiles", "style_daylight.json", "style_flatlight.json"):
+        h.update((ext / payload).read_bytes())
+    m = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
+    m["pack_hash"] = h.hexdigest()[:12]
+    (ext / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    broken_sp = tmp_path / "broken_lift.skipack"
+    with zipfile.ZipFile(broken_sp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in ext.iterdir():
+            zf.write(p, arcname=p.name)
+
+    with pytest.raises(ValidationError, match="Downhill LIFT_RIDE"):
+        validate_skipack(broken_sp)
+
+
+def _repack_skipack_with_sqlite(src_skipack: Path, out_skipack: Path, mutate_conn_fn) -> Path:
+    import hashlib
+
+    ext = out_skipack.parent / f"ext_{out_skipack.stem}"
+    ext.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(src_skipack, "r") as zf:
+        zf.extractall(ext)
+    conn = sqlite3.connect(ext / "graph.sqlite")
+    try:
+        mutate_conn_fn(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+    h = hashlib.sha256()
+    for payload in (
+        "graph.sqlite",
+        "vector.mbtiles",
+        "terrain_dem.mbtiles",
+        "style_daylight.json",
+        "style_flatlight.json",
+    ):
+        h.update((ext / payload).read_bytes())
+    m = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
+    m["pack_hash"] = h.hexdigest()[:12]
+    (ext / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    with zipfile.ZipFile(out_skipack, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in ext.iterdir():
+            zf.write(p, arcname=p.name)
+    return out_skipack
+
+
+def test_linter_synthetic_topology_and_metadata_issues(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+    from malamute_pack.cli import main as cli_main
+    from malamute_pack.linter import lint_skipack, should_fail
+
+    # 1. Clean baseline synthetic resort with bidirectional gondola + named lodge + downhill return
+    clean_xml = tmp_path / "clean.osm.xml"
+    clean_xml.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.6510" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Base Station"/></node>
+  <node id="2" lat="37.6400" lon="-119.0350"><tag k="aerialway" v="station"/><tag k="name" v="Summit Station"/></node>
+  <node id="3" lat="37.6510" lon="-119.0349"><tag k="tourism" v="chalet"/><tag k="name" v="Alpine Base Chalet"/></node>
+  <way id="101">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="aerialway" v="gondola"/><tag k="name" v="Summit Gondola"/><tag k="oneway" v="no"/>
+  </way>
+  <way id="201">
+    <nd ref="2"/><nd ref="1"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Home Run"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+    clean_sp = build_pack_for_resort(
+        "mammoth",
+        clean_xml,
+        tmp_path / "dem",
+        tmp_path / "clean_out",
+        patch_file=None,
+        fallback_ele_fn=_mammoth_ele,
+    )
+    clean_report = lint_skipack(clean_sp)
+    assert clean_report.counts["ERROR"] == 0
+    assert clean_report.counts["WARN"] == 0
+    assert clean_report.primary_lodge is not None
+    assert clean_report.primary_lodge["name"] == "Alpine Base Chalet"
+
+    # 2. Mutate clean pack to inject:
+    #    - mid-mountain easy dead-end trap (>60m above base, >250m from escape -> ERROR)
+    #    - disconnected island with named lift >=30m climb -> ERROR
+    #    - stranded lift top & base (>350m from trails) -> ERROR
+    #    - reversed uphill one-way RUN (+28m) -> WARN
+    #    - unknown difficulty -> WARN
+    #    - unnamed RUN > 120m -> INFO
+    #    - disconnected POI & distant POI (>250m) -> WARN
+    #    - non-downloading gondola -> WARN
+    def _inject_issues(conn: sqlite3.Connection) -> None:
+        conn.execute("UPDATE edges SET allow_download=0 WHERE logical_entity_id='lift:101'")
+        # Dead-end trap: node 2 (summit ~3058m) -> node 9001 (~2850m, ~600m east, no out edges)
+        conn.execute(
+            "INSERT INTO nodes VALUES (9001, 37.6460, -119.0260, 2850.0, 'PISTE')"
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (9001, 2, 9001, 'piste:9001', 'RUN', 'Dead End Chute', '', 'blue', 40.0, 850.0, -208.0, -0.24, 0, 0, 0, X'')"
+        )
+        # Reversed uphill one-way RUN (+28m) + unknown difficulty + unnamed >120m
+        conn.execute(
+            "INSERT INTO nodes VALUES (9002, 37.6500, -119.0355, 2710.0, 'PISTE')"
+        )
+        conn.execute(
+            "INSERT INTO nodes VALUES (9003, 37.6490, -119.0355, 2738.0, 'PISTE')"
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (9002, 9002, 9003, 'piste:9002', 'RUN', 'Run 9002', '', 'unknown', 25.0, 180.0, 28.0, 0.15, 0, 0, 0, X'')"
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (9003, 9003, 1, 'piste:9003', 'RUN', 'Return Link', '', 'green', 15.0, 120.0, -38.0, -0.31, 0, 0, 0, X'')"
+        )
+        # Named unreachable run start
+        conn.execute(
+            "INSERT INTO nodes VALUES (9004, 37.6390, -119.0350, 3100.0, 'PISTE')"
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (9004, 9004, 2, 'piste:9004', 'RUN', 'Unreachable Summit Entry', '', 'black', 12.0, 110.0, -42.0, -0.38, 0, 0, 0, X'')"
+        )
+        # Disconnected island with stranded named lift (lift:9900, base 9100 -> top 9102, >350m away)
+        conn.execute("INSERT INTO nodes VALUES (9100, 37.6300, -119.0100, 2800.0, 'GROUND_STATION')")
+        conn.execute("INSERT INTO nodes VALUES (9101, 37.6300, -119.0100, 2800.0, 'CABIN_STATION')")
+        conn.execute("INSERT INTO nodes VALUES (9102, 37.6240, -119.0100, 2950.0, 'CABIN_STATION')")
+        conn.execute("INSERT INTO nodes VALUES (9103, 37.6240, -119.0100, 2950.0, 'GROUND_STATION')")
+        conn.execute(
+            "INSERT INTO edges VALUES (9100, 9100, 9101, 'lift:9900', 'LIFT_BOARD', 'Ghost Lift', '', 'lift', 1.0, 1.0, 0.0, 0.0, 0, 0, 0, X'')"
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (9101, 9101, 9102, 'lift:9900', 'LIFT_RIDE', 'Ghost Lift', '', 'lift', 140.0, 670.0, 150.0, 0.22, 0, 0, 0, X'')"
+        )
+        conn.execute(
+            "INSERT INTO edges VALUES (9102, 9102, 9103, 'lift:9900', 'LIFT_ALIGHT', 'Ghost Lift', '', 'lift', 5.0, 1.0, 0.0, 0.0, 0, 0, 0, X'')"
+        )
+        # Disconnected POI (anchored on island) & far off-mountain POI (>250m)
+        conn.execute(
+            "INSERT INTO pois VALUES (901, 'Island Hut', 'lodge', 37.6300, -119.0100, 9100)"
+        )
+        conn.execute(
+            "INSERT INTO pois VALUES (902, 'Remote Parking', 'parking', 37.6560, -119.0350, 1)"
+        )
+        # Remove Alpine Base Chalet to verify MISSING_PRIMARY_LODGE warning
+        conn.execute("DELETE FROM pois WHERE name='Alpine Base Chalet'")
+
+    broken_sp = _repack_skipack_with_sqlite(
+        clean_sp, tmp_path / "broken_lint.skipack", _inject_issues
+    )
+    report = lint_skipack(broken_sp)
+    codes_by_sev = {(f.code, f.severity) for f in report.findings}
+    assert ("MID_MOUNTAIN_DEAD_END", "ERROR") in codes_by_sev
+    assert ("GRAPH_ISLAND", "ERROR") in codes_by_sev
+    assert ("STRANDED_LIFT_TOP", "ERROR") in codes_by_sev
+    assert ("STRANDED_LIFT_BASE", "ERROR") in codes_by_sev
+    assert ("GONDOLA_NO_DOWNLOAD", "WARN") in codes_by_sev
+    assert ("UPHILL_DOWNHILL_RUN", "WARN") in codes_by_sev
+    assert ("UNKNOWN_DIFFICULTY", "WARN") in codes_by_sev
+    assert ("UNREACHABLE_RUN_START", "WARN") in codes_by_sev
+    assert ("INACCESSIBLE_POI", "WARN") in codes_by_sev
+    assert ("POI_HIGH_WALK_DIST", "WARN") in codes_by_sev
+    assert ("MISSING_PRIMARY_LODGE", "WARN") in codes_by_sev
+    assert ("UNNAMED_MAJOR_ENTITY", "INFO") in codes_by_sev
+    assert should_fail([report], "error") is True
+    assert should_fail([report], "warn") is True
+    assert should_fail([report], "none") is False
+
+    # CLI checks: JSON format & fail-on behavior
+    runner = CliRunner()
+    res_json = runner.invoke(
+        cli_main, ["lint", str(broken_sp), "--format", "json", "--fail-on", "none"]
+    )
+    assert res_json.exit_code == 0, res_json.output
+    parsed_json = json.loads(res_json.output)
+    assert parsed_json["summary"]["total_packs"] == 1
+    assert parsed_json["summary"]["total_errors"] >= 4
+    assert parsed_json["reports"][0]["resort_id"] == "mammoth"
+
+    res_fail = runner.invoke(
+        cli_main, ["lint", str(broken_sp), "--format", "text", "--fail-on", "error"]
+    )
+    assert res_fail.exit_code == 1
+    assert "MID_MOUNTAIN_DEAD_END" in res_fail.output
+
+    res_clean = runner.invoke(
+        cli_main, ["lint", str(clean_sp), "--format", "text", "--fail-on", "warn"]
+    )
+    assert res_clean.exit_code == 0, res_clean.output
+    assert "Alpine Base Chalet" in res_clean.output
+
+
+def test_linter_across_built_packs(tmp_path: Path) -> None:
+    from malamute_pack.linter import lint_skipack, should_fail
+
+    build_dir = Path(__file__).resolve().parent.parent / "build"
+    packs = sorted(build_dir.glob("*.skipack"))
+    if not packs:
+        packs = [
+            build_pack_for_resort(
+                "mammoth",
+                FIXTURES / "mammoth.osm.xml.gz",
+                tmp_path / "dem",
+                tmp_path / "out",
+                patch_file=PATCHES / "mammoth.yaml",
+                fallback_ele_fn=_mammoth_ele,
+            )
+        ]
+
+    for sp in packs:
+        rep = lint_skipack(sp)
+        assert rep.counts["ERROR"] == 0, f"{sp.name} had errors: {rep.findings}"
+        assert rep.main_scc_ratio >= 0.50
+        assert rep.primary_lodge is not None, f"{sp.name} missing primary lodge"
+        assert should_fail([rep], "error") is False
+
+
+

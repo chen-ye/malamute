@@ -65,10 +65,10 @@ class GarminNotificationManager(
 
         val turnChannel = NotificationChannel(
             CHANNEL_TURN_ALERTS_ID,
-            "Garmin Watch Turn Alerts",
+            "Watch Turn Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Discrete turn, lift unload, and closure reroute alerts mirrored to Garmin watches"
+            description = "Discrete turn, lift unload, and reroute alerts for paired smartwatches"
             setShowBadge(false)
             enableVibration(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC

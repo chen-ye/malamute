@@ -29,8 +29,12 @@ import com.malamute.ski.map.MapTapTarget
 import com.malamute.ski.nav.ActiveNavUiSnapshot
 import com.malamute.ski.nav.NavSessionMode
 import com.malamute.ski.nav.SkiRouteAdapter
+import com.malamute.ski.pack.ExtractedPack
 import com.malamute.ski.pack.GradingSystem
 import com.malamute.ski.pack.PackExtractor
+import com.malamute.ski.pack.PackManifest
+import com.malamute.ski.pack.PackStats
+import com.malamute.ski.pack.RemotePackEntry
 import com.malamute.ski.routing.BranchSide
 import com.malamute.ski.routing.DestinationSearch
 import com.malamute.ski.routing.DivergingBranch
@@ -236,15 +240,16 @@ class Wave5UxAndVoiceTest {
                 tapRect(Rect().also { backBtn.getBoundsInScreen(it) })
                 Thread.sleep(300L)
 
-                val avoidedChipRect = waitForAccessibilityBounds("1 avoided")
+                val avoidedChipRect = waitForStableAccessibilityBounds("1 avoided")
                 tapRect(avoidedChipRect)
 
                 waitForAccessibilityBounds("Avoided This Session")
                 waitForAccessibilityBounds("Clear all")
-                Thread.sleep(450L)
-                val allowRect = waitForAccessibilityBounds("Allow")
+                val allowRect = waitForStableAccessibilityBounds("Allow", settleMs = 500L)
                 tapRect(allowRect)
-                Thread.sleep(450L)
+                waitUntilAccessibilityGone(timeoutMs = 5_000L) { text ->
+                    text == "1 avoided" || text == "Avoided This Session"
+                }
 
                 val textsAfterAllow = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
                 assertFalse(
@@ -297,19 +302,19 @@ class Wave5UxAndVoiceTest {
 
                 val inst = InstrumentationRegistry.getInstrumentation()
                 inst.waitForIdleSync()
-                Thread.sleep(250L)
 
                 waitForAccessibilityBounds("Avoided This Session")
                 waitForAccessibilityBounds("Broadway")
                 waitForAccessibilityBounds("Stump Alley Express")
-                val firstAllowRect = waitForAccessibilityBounds("Allow")
+                val firstAllowRect = waitForStableAccessibilityBounds("Allow", settleMs = 500L)
                 tapRect(firstAllowRect)
+                waitUntilAccessibilityGone(timeoutMs = 5_000L) { it == "Broadway" }
                 assertEquals(listOf("run:broadway"), allowCalls)
 
-                val clearRect = waitForAccessibilityBounds("Clear all")
+                val clearRect = waitForStableAccessibilityBounds("Clear all", settleMs = 500L)
                 tapRect(clearRect)
+                waitForAccessibilityBounds("No avoided trails or lifts this session.", timeoutMs = 5_000L)
                 assertEquals(1, clearAllCalls.get())
-                waitForAccessibilityBounds("No avoided trails or lifts this session.")
             }
 
             // 3. SearchOverlay live-hold / live-closed / avoided badge states from GraphOverlay
@@ -477,6 +482,7 @@ class Wave5UxAndVoiceTest {
                                 onSyncCatalogClick = {},
                                 onImportClick = {},
                                 onDismiss = {},
+                                onReplayGpxClick = {},
                                 backHandlerEnabled = false
                             )
                         }
@@ -532,22 +538,96 @@ class Wave5UxAndVoiceTest {
             assertEquals(1, detourCalls.get())
             assertEquals(1, exitCalls.get())
 
-            // 6. Verify SettingsAndWatchScreen Card #3 ("Route Preview & Simulation")
+            // 6. Verify distilled 5-section SettingsAndWatchScreen
             inst.runOnMainSync { showSettings = true }
             inst.waitForIdleSync()
             Thread.sleep(250L)
 
             val dm = inst.targetContext.resources.displayMetrics
-            repeat(4) {
-                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
-                if ("Route Preview & Simulation" in texts && "High-Fidelity Sim" in texts) return@repeat
-                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.30f)
+            fun assertNoDisallowedSettingsStrings() {
+                val nodes = findAllAccessibilityNodes()
+                val allTextAndDescs = nodes.mapNotNull { it.text?.toString() } +
+                    nodes.mapNotNull { it.contentDescription?.toString() }
+                for (bad in listOf("fēnix", "Fenix 7", "12/26", "Channel 2", "36sp", "Watch, Packs & Settings")) {
+                    assertFalse(
+                        "Settings must not contain '$bad': $allTextAndDescs",
+                        allTextAndDescs.any { it.contains(bad, ignoreCase = true) }
+                    )
+                }
             }
 
+            // Section 1-3 visible above fold
+            waitForAccessibilityBounds("Settings")
+            waitForAccessibilityBounds("Notifications & Watch")
+            val watchToggleRect = waitForAccessibilityBounds("Watch Turn Alerts")
+            val symbolsToggleRect = waitForAccessibilityBounds("Show Difficulty Symbols")
+            waitForAccessibilityBounds("Might not work on all watches")
+            waitForAccessibilityBounds("Notification & DND Settings")
+            val tipsRowRect = waitForAccessibilityBounds("Watch setup tips")
+            waitForAccessibilityBounds("On-Mountain Controls")
+            waitForAccessibilityBounds("Lock-Screen Navigation")
+            waitForAccessibilityBounds("Bluetooth Media Button")
+            waitForAccessibilityBounds("Rider & Units")
+            waitForAccessibilityBounds("Rider Profile")
+            waitForAccessibilityBounds("Metric (m, km)")
+            waitForAccessibilityBounds("Imperial (ft, mi)")
+            assertNoDisallowedSettingsStrings()
+
+            // Watch sample switcher & Show Difficulty Symbols toggle + Watch setup tips disclosure + collapse on OFF
+            waitForAccessibilityContentDescription("Watch preview: RIGHT · 120m, Meadowlark (Blue)", prefixMatch = true)
+            tapRect(waitForAccessibilityBounds("Unload"))
+            waitForAccessibilityContentDescription("Watch preview: UNLOAD LEFT · 120m", prefixMatch = true)
+            tapRect(waitForAccessibilityBounds("Avoid"))
+            waitForAccessibilityContentDescription("Watch preview: AVOID: Meadowlark", prefixMatch = true)
+            tapRect(waitForAccessibilityBounds("Turn"))
+            tapRect(symbolsToggleRect)
+            waitForAccessibilityContentDescription("Watch preview: RIGHT · 120m, Meadowlark 🟦", prefixMatch = true)
+            tapRect(symbolsToggleRect)
+            waitForAccessibilityContentDescription("Watch preview: RIGHT · 120m, Meadowlark (Blue)", prefixMatch = true)
+
+            tapRect(tipsRowRect)
+            waitForAccessibilityBounds(
+                "Enable app notifications during activities in your watch or companion app (not calls & texts only), and allow Malamute to bypass Do Not Disturb."
+            )
+            tapRect(waitForAccessibilityBounds("Watch setup tips"))
+
+            tapRect(watchToggleRect)
+            waitUntilAccessibilityGone(timeoutMs = 3_000L) { it == "Show Difficulty Symbols" }
+            assertFalse(settingsState.watchTurnAlertsEnabled)
+            tapRect(waitForAccessibilityBounds("Watch Turn Alerts"))
+            waitForAccessibilityBounds("Show Difficulty Symbols")
+            assertTrue(settingsState.watchTurnAlertsEnabled)
+
+            // 7. Scroll to Section 4 (Maps & Resort Packs) and verify pack buttons + Out-of-Resort World Map
+            repeat(5) {
+                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+                if ("Maps & Resort Packs" in texts && "Out-of-Resort World Map" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.30f)
+            }
+            assertNoDisallowedSettingsStrings()
+            waitForAccessibilityBounds("Maps & Resort Packs")
+            waitForAccessibilityBounds("Import file")
+            waitForAccessibilityBounds("Sync catalog")
+            val worldToggleRect = waitForAccessibilityBounds("Out-of-Resort World Map")
+            waitForAccessibilityBounds("Stream roads, lakes, towns & relief outside resort packs")
+            assertTrue(settingsState.worldBasemapEnabled)
+            tapRect(worldToggleRect)
+            assertFalse(settingsState.worldBasemapEnabled)
+            tapRect(worldToggleRect)
+            assertTrue(settingsState.worldBasemapEnabled)
+
+            // 8. Scroll to Section 5 (Preview & Desk Testing) + Unboxed Map & Imagery Attribution
+            repeat(6) {
+                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+                if ("Preview & Desk Testing" in texts && "Desk Testing & Custom Feed" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.25f)
+            }
+            assertNoDisallowedSettingsStrings()
+            waitForAccessibilityBounds("Preview & Desk Testing")
             waitForAccessibilityBounds("Route Preview & Simulation")
             val stepPreviewPillRect = waitForAccessibilityBounds("Step Preview")
             val highFiSimPillRect = waitForAccessibilityBounds("High-Fidelity Sim")
-            waitForAccessibilityBounds("Google Maps-style turn stepping, no GPS or audio")
+            waitForAccessibilityBounds("Step through turns manually — no GPS or audio")
 
             tapRect(highFiSimPillRect)
             assertEquals(RoutePreviewMode.HIGH_FIDELITY_SIM, settingsState.routePreviewMode)
@@ -555,7 +635,6 @@ class Wave5UxAndVoiceTest {
             waitForAccessibilityBounds("1x")
             val speed3xRect = waitForAccessibilityBounds("3x")
             val speed5xRect = waitForAccessibilityBounds("5x")
-
             tapRect(speed3xRect)
             assertEquals(3.0, settingsState.defaultSimSpeed, 0.01)
             tapRect(speed5xRect)
@@ -564,28 +643,117 @@ class Wave5UxAndVoiceTest {
             tapRect(stepPreviewPillRect)
             assertEquals(RoutePreviewMode.STEP_PREVIEW, settingsState.routePreviewMode)
 
-            val settingsTexts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
-            assertFalse(
-                "SettingsAndWatchScreen must contain zero '36sp' developer jargon: $settingsTexts",
-                settingsTexts.any { it.contains("36sp", ignoreCase = true) }
-            )
-
-            // 7. Scroll to Card #5 and verify Out-of-Resort World Map switch + OpenFreeMap attribution
-            repeat(5) {
+            // Replay .gpx Track & Custom Pack Feed URL remain reachable inside Desk Testing & Custom Feed regardless of mode
+            val deskTestingRect = waitForAccessibilityBounds("Desk Testing & Custom Feed")
+            tapRect(deskTestingRect)
+            repeat(4) {
                 val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
-                if ("Out-of-Resort World Map" in texts && "Map & Imagery Attribution" in texts) return@repeat
+                if ("Replay .gpx Track" in texts && "Map & Imagery Attribution" in texts) return@repeat
                 swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.25f)
             }
-            val worldToggleRect = waitForAccessibilityBounds("Out-of-Resort World Map")
-            waitForAccessibilityBounds("Stream roads, lakes, towns & relief outside resort packs")
+            assertNoDisallowedSettingsStrings()
+            waitForAccessibilityBounds("Replay .gpx Track")
+            waitForAccessibilityBounds("Custom Pack Feed URL")
+            waitForAccessibilityBounds("Map & Imagery Attribution")
             waitForAccessibilityNodeMatching {
                 it.contains("Basemap: OpenFreeMap © OpenMapTiles · OSM · Terrain Tiles by Mapzen")
             }
-            assertTrue(settingsState.worldBasemapEnabled)
-            tapRect(worldToggleRect)
-            assertFalse(settingsState.worldBasemapEnabled)
-            tapRect(worldToggleRect)
-            assertTrue(settingsState.worldBasemapEnabled)
+        }
+    }
+
+    @Test
+    fun settingsEmbeddedPackManagerCollapseAndUpdateAlignmentWork() {
+        val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+        val packDir = File(targetCtx.cacheDir, "wave5-ux-pack")
+        fun fakePack(id: String, name: String, hash: String): ExtractedPack = ExtractedPack(
+            resortId = id,
+            packHash = hash,
+            rootDir = packDir,
+            vectorMbtiles = File(packDir, "vector.mbtiles"),
+            demMbtiles = File(packDir, "terrain_dem.mbtiles"),
+            daylightStyleFile = File(packDir, "style_daylight.json"),
+            flatlightStyleFile = File(packDir, "style_flatlight.json"),
+            manifest = PackManifest(
+                resort_id = id,
+                name = name,
+                pack_hash = hash,
+                grading_system = GradingSystem.NA,
+                stats = PackStats(nodes = 100, edges = 200, runs = 45, lifts = 10)
+            )
+        )
+        val packs = listOf(
+            fakePack("alpental", "Alpental", "h1"),
+            fakePack("mammoth", "Mammoth Mountain", "h2"),
+            fakePack("palisades", "Palisades Tahoe", "h3"),
+            fakePack("whistler", "Whistler Blackcomb", "h4")
+        )
+        val remote = listOf(
+            RemotePackEntry(
+                resort_id = "palisades",
+                name = "Palisades Tahoe",
+                pack_hash = "h3-new",
+                grading_system = GradingSystem.NA,
+                stats = PackStats(nodes = 100, edges = 200, runs = 50, lifts = 11),
+                file = "palisades.skipack",
+                size_bytes = 3_500_000L
+            )
+        )
+        val selected = mutableListOf<String>()
+
+        ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    SettingsAndWatchScreen(
+                        settings = MalamuteSettings(),
+                        riderProfile = RiderProfile(maxDifficulty = DifficultyTier.BLACK),
+                        gradingSystem = GradingSystem.NA,
+                        installedPacks = packs,
+                        activePack = packs[1], // Mammoth Mountain
+                        remoteCatalog = remote,
+                        isSyncingCatalog = false,
+                        downloadState = PackDownloadState(),
+                        importError = null,
+                        onSettingsChange = {},
+                        onUnitSystemChange = {},
+                        onOpenRiderProfile = {},
+                        onSelectPack = { selected += it.resortId },
+                        onDownloadRemotePack = {},
+                        onSyncCatalogClick = {},
+                        onImportClick = {},
+                        onDismiss = {},
+                        onReplayGpxClick = {},
+                        backHandlerEnabled = false
+                    )
+                }
+            }
+
+            val inst = InstrumentationRegistry.getInstrumentation()
+            inst.waitForIdleSync()
+            val dm = targetCtx.resources.displayMetrics
+            repeat(5) {
+                val texts = findAllAccessibilityNodes().mapNotNull { it.text?.toString() }
+                if ("Maps & Resort Packs" in texts && "Sync catalog" in texts) return@repeat
+                swipeVertical(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.heightPixels * 0.25f)
+            }
+
+            waitForAccessibilityBounds("Mammoth Mountain")
+            waitForAccessibilityBounds("Active · ", prefixMatch = true)
+            waitForAccessibilityBounds("Update")
+            assertFalse(
+                "Up-to-date/inactive pack rows must not render legacy 'Offline' pills",
+                findAllAccessibilityNodes().any { it.text?.toString() == "Offline" }
+            )
+            val showAllRect = waitForAccessibilityBounds("Show all 4 packs")
+            assertFalse(
+                "Whistler Blackcomb should be collapsed behind Show all 4 packs initially",
+                findAllAccessibilityNodes().any { it.text?.toString() == "Whistler Blackcomb" }
+            )
+
+            tapRect(showAllRect)
+            waitForAccessibilityBounds("Whistler Blackcomb")
+            val showFewerRect = waitForAccessibilityBounds("Show fewer")
+            tapRect(showFewerRect)
+            waitForAccessibilityBounds("Show all 4 packs")
         }
     }
 
@@ -888,6 +1056,41 @@ class Wave5UxAndVoiceTest {
             .getBoundsInScreen(it)
     }
 
+    private fun waitForStableAccessibilityBounds(
+        targetText: String,
+        prefixMatch: Boolean = false,
+        timeoutMs: Long = 5_000L,
+        settleMs: Long = 180L
+    ): Rect {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var prevRect: Rect? = null
+        var stableSinceMs = 0L
+        while (System.currentTimeMillis() < deadline) {
+            val rect = Rect()
+            val node = findAllAccessibilityNodes().firstOrNull { n ->
+                val t = n.text?.toString() ?: return@firstOrNull false
+                if (prefixMatch) t.startsWith(targetText) else t == targetText
+            }
+            val now = System.currentTimeMillis()
+            if (node != null) {
+                node.getBoundsInScreen(rect)
+                if (!rect.isEmpty && prevRect == rect) {
+                    if (now - stableSinceMs >= settleMs) {
+                        return rect
+                    }
+                } else {
+                    prevRect = rect
+                    stableSinceMs = now
+                }
+            } else {
+                prevRect = null
+                stableSinceMs = now
+            }
+            Thread.sleep(90L)
+        }
+        return waitForAccessibilityBounds(targetText, prefixMatch = prefixMatch, timeoutMs = 500L)
+    }
+
     private fun waitForAccessibilityContentDescription(
         targetDesc: String,
         prefixMatch: Boolean = false,
@@ -907,7 +1110,11 @@ class Wave5UxAndVoiceTest {
 
     private fun findAllAccessibilityNodes(): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
-        val rootNode = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            uiAutomation.clearCache()
+        }
+        val rootNode = uiAutomation.rootInActiveWindow
             ?: return out
 
         fun dfs(node: AccessibilityNodeInfo) {

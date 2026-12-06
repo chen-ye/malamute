@@ -1,0 +1,12 @@
+patches:
+  crystal_northway_ridge_traverse:
+    local_only: true
+    osm_type: way
+    osm_id: 1548147771
+    expected_version: 1
+    endpoint_coords:
+      - [46.9378897, -121.5001898]
+      - [46.9393037, -121.4994545]
+    tag_deltas:
+      "highway": "footway"
+    note: "Connect Green Valley summit station to Snorting Elk Bowl / Northway ridge traverse"

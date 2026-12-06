@@ -162,7 +162,7 @@ def validate_skipack(skipack_path: Path, cliff_geoms: list | None = None) -> dic
         try:
             nodes = conn.execute("SELECT node_id, lat, lon, ele_m, node_kind FROM nodes").fetchall()
             edges = conn.execute(
-                "SELECT edge_id, from_node, to_node, edge_kind, ele_delta_m, allow_download, geom_wkb FROM edges"
+                "SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, ele_delta_m, allow_download, geom_wkb FROM edges"
             ).fetchall()
 
             if not nodes or not edges:
@@ -176,17 +176,22 @@ def validate_skipack(skipack_path: Path, cliff_geoms: list | None = None) -> dic
                 nid_to_idx[nid] = idx
                 ele_by_idx[idx] = ele_m
 
-            for eid, u, v, kind, ele_delta, allow_dl, geom_bytes in edges:
-                if kind == "LIFT_RIDE" and allow_dl == 0 and ele_delta < -5.0:
-                    raise ValidationError(
-                        f"Downhill LIFT_RIDE edge {eid} emitted on uphill-only lift (ele_delta={ele_delta})"
-                    )
+            uphill_only_lift_net_ele: dict[str, float] = {}
+            for eid, u, v, lid, kind, ele_delta, allow_dl, geom_bytes in edges:
+                if kind == "LIFT_RIDE" and allow_dl == 0:
+                    uphill_only_lift_net_ele[lid] = uphill_only_lift_net_ele.get(lid, 0.0) + ele_delta
                 if kind in ("BOWL_EDGE", "WALK_CONNECTOR") and cliff_geoms:
                     line = wkb.loads(geom_bytes)
                     for cg in cliff_geoms:
                         if isinstance(line, LineString) and line.intersects(cg):
                             raise ValidationError(f"{kind} {eid} crosses natural=cliff")
                 g.add_edge(nid_to_idx[u], nid_to_idx[v], eid)
+
+            for lid, net_ele in uphill_only_lift_net_ele.items():
+                if net_ele < -5.0:
+                    raise ValidationError(
+                        f"Downhill LIFT_RIDE lift {lid} emitted on uphill-only lift (net_ele_delta={net_ele:.2f})"
+                    )
 
             # Summit <-> Base reachability check
             sccs = rx.strongly_connected_components(g)

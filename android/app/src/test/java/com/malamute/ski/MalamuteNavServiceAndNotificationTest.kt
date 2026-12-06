@@ -247,6 +247,11 @@ class MalamuteNavServiceAndNotificationTest {
         val turnChannel = notificationManager.getNotificationChannel(GarminNotificationManager.CHANNEL_TURN_ALERTS_ID)
         assertNotNull(turnChannel)
         assertEquals(NotificationManager.IMPORTANCE_HIGH, turnChannel.importance)
+        assertEquals("Watch Turn Alerts", turnChannel.name.toString())
+        assertEquals(
+            "Discrete turn, lift unload, and reroute alerts for paired smartwatches",
+            turnChannel.description
+        )
 
         val notif1 = shadowNm.getNotification(id1!!)
         assertNotNull(notif1)

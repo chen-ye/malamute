@@ -357,11 +357,17 @@ def build_graph_sqlite(
                 )
     cliff_union = unary_union(cliff_polys) if cliff_polys else None
 
-    # 2. Process Pistes (line runs & area=yes bowls)
+    # 2. Process Pistes (line runs, ski connections & area=yes bowls)
     piste_ways: list[tuple[OsmWay, dict[str, str]]] = [
         (w, way_tags_by_id[w.osm_id])
         for w in osm_data.ways.values()
-        if way_tags_by_id[w.osm_id].get("piste:type") in ("downhill", "snow_park")
+        if (
+            way_tags_by_id[w.osm_id].get("piste:type") in ("downhill", "snow_park")
+            or (
+                way_tags_by_id[w.osm_id].get("piste:type") == "connection"
+                and way_tags_by_id[w.osm_id].get("highway") != "footway"
+            )
+        )
     ]
 
     for way, tags in piste_ways:
@@ -378,7 +384,11 @@ def build_graph_sqlite(
             if tags.get("piste:type") == "snow_park" or tags.get("piste:difficulty") == "freestyle"
             else DIFFICULTY_MAP.get(tags.get("piste:difficulty", "intermediate"), "blue")
         )
-        is_catwalk = tags.get("piste:grooming") == "catwalk" or "catwalk" in name.lower()
+        is_catwalk = (
+            tags.get("piste:type") == "connection"
+            or tags.get("piste:grooming") == "catwalk"
+            or "catwalk" in name.lower()
+        )
 
         # Area=yes bowl triangulation
         if tags.get("area") == "yes" and len(valid_nds) >= 4:
@@ -747,7 +757,7 @@ def build_graph_sqlite(
             c_to = station_cabin_in[s_idx + 1]
             ele_from = nodes[c_from - 1].ele_m
             ele_to = nodes[c_to - 1].ele_m
-            fwd_dur = dur * 3.0 if ele_to < ele_from - 5.0 else dur
+            fwd_dur = dur * 3.0 if (allow_dl and ele_to < ele_from - 5.0) else dur
             add_edge(c_from, c_to, logical_id, "LIFT_RIDE", name, "", "lift", fwd_dur, seg_coords, is_surface_lift=is_surface, allow_download=allow_dl)
             if allow_dl:
                 rev_dur = dur * 3.0 if ele_from < ele_to - 5.0 else dur

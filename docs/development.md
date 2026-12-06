@@ -1,6 +1,6 @@
 # Development, Testing & Screenshots
 
-Contributor setup for building `.skipack` resort bundles, running Python and Android test suites, signing local builds with `./scripts/install-debug.sh`, regenerating showcase screenshots, and understanding CI/release workflows.
+Contributor setup for building `.skipack` resort bundles, linting pack topology, running Python and Android test suites, signing local builds with `./scripts/install-debug.sh`, regenerating showcase screenshots, and understanding CI/release workflows.
 
 ---
 
@@ -22,7 +22,7 @@ Contributor setup for building `.skipack` resort bundles, running Python and And
 
 ## 1. Pack Compiler Setup & Tests
 
-Run the `compiler/` `pytest` suite (`19` tests covering 3-resort topology builds, station/bridge isolation, planar crossings, bowl CDT & cliff exclusions, patch validation/drift errors, `.osc` round-trips, `pmtiles` basemap merge, Overpass queries, and manifest SHA-256 verification):
+Run the `compiler/` `pytest` suite (`24` tests covering topology builds across `mammoth`, `palisades`, and `whistler`, all `15` registered resort fixtures, station/bridge isolation, planar crossings, undulating multi-leg lifts, bowl CDT & cliff exclusions, patch validation/drift errors, `.osc` round-trips, `pmtiles` basemap merge, Overpass queries, `malamute-pack lint` checks, and manifest SHA-256 verification):
 
 ```bash
 cd compiler
@@ -30,9 +30,9 @@ uv sync --extra dev --frozen
 uv run pytest -v
 ```
 
-### Building `.skipack` Fixtures Required by Android Tests
+### Building & Linting `.skipack` Fixtures Required by Android Tests
 
-Several Android unit tests (`testDebugUnitTest`) and instrumentation tests (`connectedDebugAndroidTest`) load compiled `.skipack` archives from `compiler/build/`. Build and validate the 3 pinned resort packs before running Android test suites:
+Several Android unit tests (`testDebugUnitTest`) and instrumentation tests (`connectedDebugAndroidTest`) load compiled `.skipack` archives from `compiler/build/`. Build, validate, and lint the core 3 resort packs (`mammoth`, `palisades`, `whistler`)—or all `15` registered resorts—before running Android test suites:
 
 ```bash
 cd compiler
@@ -51,8 +51,23 @@ for rid in mammoth palisades whistler; do
   uv run malamute-pack validate "build/${rid}.skipack"
 done
 
+uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack --format text --fail-on error
 uv run malamute-pack manifest --build-dir build --out build/manifest.json
 ```
+
+To build and lint all `15` registered resorts from `fixtures/`, iterate over `RESORTS.keys()` (passing `--patches "patches/${rid}.yaml"` when a patch file exists, or letting `malamute-pack build` auto-detect it).
+
+### Linting `.skipack` Topology (`malamute-pack lint`)
+
+Run the deterministic topology linter (`compiler/malamute_pack/linter.py`) directly on individual archives or a build directory:
+
+```bash
+uv run malamute-pack lint build/*.skipack --format text --fail-on error
+# Or emit machine-readable JSON / fail on warnings during curation:
+uv run malamute-pack lint build --format json --fail-on warn
+```
+
+Supported flags: `--format text|json` (default `text`) and `--fail-on none|error|warn` (default `error`). The linter audits graph islands and low main-SCC coverage (`< 50%`), mid-mountain run dead ends (`> 60 m` above base), unreachable run starts, stranded lift tops and bases, gondolas missing `allow_download`, inaccessible or `> 250 m` distant POIs, missing primary base chalets, reversed uphill `RUN` edges (`> +15 m`), missing difficulty ratings, and unnamed entities `> 120 m`. Both `.github/workflows/ci.yml` and `.github/workflows/packs.yml` run `malamute-pack lint ... --fail-on error` as a required gate on every pack build.
 
 ---
 
@@ -89,7 +104,7 @@ ANDROID_SERIAL=emulator-5554 ./android/gradlew -p android connectedDebugAndroidT
 
 ### Gradle Signing Properties & Environment Variables
 
-`android/app/build.gradle.kts` activates the `release` signing config (and applies release signing to `debug` builds when supplied, allowing in-place local upgrades over GitHub Release installs) via either Gradle properties or environment variables:
+`android/app/build.gradle.kts` activates the `release` signing config (and applies release signing to `debug` builds when supplied, allowing in-place local upgrades over GitHub Release / ObtainX installs) via either Gradle properties or environment variables:
 
 | Purpose | Gradle Property | Environment Variable |
 |---|---|---|
@@ -149,9 +164,14 @@ Verify locally (without an emulator or ADB) that `README.md` embeds all 6 expect
 
 - **[CI (`.github/workflows/ci.yml`)](../.github/workflows/ci.yml):** Runs on `push` to `main`, `pull_request`, and `workflow_dispatch` on `ubuntu-24.04`:
   1. Executes `./scripts/capture-screenshots.sh --check`.
-  2. Builds/caches `tippecanoe` `2.79.0` and `go-pmtiles` `v1.31.2`, then runs `uv run pytest -v` and compiles/validates all 3 `.skipack` bundles + `manifest.json`.
+  2. Builds/caches `tippecanoe` `2.79.0` and `go-pmtiles` `v1.31.2`, runs `uv run pytest -v`, builds/validates `mammoth`, `palisades`, and `whistler`, runs `uv run malamute-pack lint ... --fail-on error`, and generates `build/manifest.json`.
   3. Runs `./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain` under JDK 21 and uploads `malamute-debug-apk` + `test-and-lint-reports` artifacts.
+- **[Build & Publish Resort Packs (`.github/workflows/packs.yml`)](../.github/workflows/packs.yml):** Runs on `push` to `main` touching `compiler/**` or `.github/workflows/packs.yml`, and on `workflow_dispatch` (`resort` input defaults to `all`):
+  1. Discovers the resort matrix from `malamute_pack.resorts.RESORTS` (`15` resorts).
+  2. In parallel (`max-parallel: 6`), decompresses fixtures, fetches missing Terrarium DEM tiles, builds each `<resort_id>.skipack`, validates with `malamute-pack validate`, and lints with `malamute-pack lint ... --fail-on error`.
+  3. Generates `dist/manifest.json` across all `15` resorts and publishes `<resort_id>.skipack` + `manifest.json` to the `packs` GitHub Release tag (the default catalog fetched by `MalamuteSettings.DEFAULT_MANIFEST_URL`).
 - **[Release APK (`.github/workflows/release.yml`)](../.github/workflows/release.yml):** Runs on `push` to `main` (updating the rolling `prerelease` tag), `v*` tag pushes, and `workflow_dispatch`:
-  1. Decodes the release keystore from GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) into runner temp storage (`chmod 600`, always cleaned up).
-  2. Runs `testDebugUnitTest lintDebug assembleRelease`, verifies the signed APK with `apksigner verify --verbose`, and builds/validates all 3 `.skipack` archives + `manifest.json`.
-  3. Publishes `malamute-<tag>.apk`, `malamute-<tag>.apk.sha256`, `mammoth.skipack`, `palisades.skipack`, `whistler.skipack`, and `manifest.json` to GitHub Releases.
+  1. Downloads core fixture `.skipack` archives (`mammoth`, `palisades`, `whistler`) from the `packs` release (falling back to `prerelease`) for Android unit tests.
+  2. Decodes the release keystore from GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) into runner temp storage (`chmod 600`, always cleaned up).
+  3. Runs `testDebugUnitTest lintDebug assembleRelease` and verifies the signed APK with `apksigner verify --verbose`.
+  4. Publishes `malamute-<tag>.apk` and `malamute-<tag>.apk.sha256` to GitHub Releases (installable and trackable via [ObtainX](https://github.com/bikram-agarwal/ObtainX)).

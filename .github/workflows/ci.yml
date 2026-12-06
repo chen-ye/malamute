@@ -105,6 +105,7 @@ jobs:
             uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build --patches "patches/${rid}.yaml"
             uv run malamute-pack validate "build/${rid}.skipack"
           done
+          uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack --format text --fail-on error
           uv run malamute-pack manifest --build-dir build --out build/manifest.json
 
       - name: Set up JDK 21

@@ -33,6 +33,7 @@ import com.malamute.ski.settings.MalamutePreferencesStore
 import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.settings.RoutePreviewMode
 import com.malamute.ski.ui.components.UnitFormatter
+import com.malamute.ski.ui.components.formatPackStatsSummary
 import com.malamute.ski.ui.components.isTier2DivergeStep
 import com.malamute.ski.ui.components.resolveDownstreamBadgeStep
 import com.malamute.ski.ui.components.routeTimelineStepCounts
@@ -162,9 +163,10 @@ class BaseDownAndPolishUnitTest {
     }
 
     @Test
-    fun baseDestinationPenalizesGenericInformationOverNamedLodgeOrParking() {
+    fun baseDestinationPrefersPrimaryLodgeOverParkingAndRestaurantAndPenalizesOffMountainPois() {
         val lowNode = GraphNode(1L, 37.6500, -119.0300, 2400.0, NodeKind.GROUND_STATION)
         val lodgeNode = GraphNode(2L, 37.6490, -119.0310, 2520.0, NodeKind.GROUND_STATION)
+        val offMtnNode = GraphNode(3L, 37.6495, -119.0305, 2450.0, NodeKind.GROUND_STATION)
 
         val genericInfo = SkiPoi(
             poiId = 1L,
@@ -174,10 +176,34 @@ class BaseDownAndPolishUnitTest {
             lon = lowNode.lon,
             anchorNodeId = lowNode.nodeId
         )
-        val namedLodge = SkiPoi(
+        val namedParking = SkiPoi(
             poiId = 2L,
+            name = "Staging Area",
+            category = "parking",
+            lat = lowNode.lat,
+            lon = lowNode.lon,
+            anchorNodeId = lowNode.nodeId
+        )
+        val namedCafe = SkiPoi(
+            poiId = 3L,
+            name = "Slope Espresso",
+            category = "cafe",
+            lat = lowNode.lat,
+            lon = lowNode.lon,
+            anchorNodeId = lowNode.nodeId
+        )
+        val offMountainLodge = SkiPoi(
+            poiId = 4L,
+            name = "Far Off Lodge",
+            category = "building",
+            lat = 37.6590, // ~1 km north of offMtnNode without poi_walk edge
+            lon = offMtnNode.lon,
+            anchorNodeId = offMtnNode.nodeId
+        )
+        val namedLodge = SkiPoi(
+            poiId = 5L,
             name = "Main Lodge",
-            category = "lodge",
+            category = "building",
             lat = lodgeNode.lat,
             lon = lodgeNode.lon,
             anchorNodeId = lodgeNode.nodeId
@@ -185,10 +211,10 @@ class BaseDownAndPolishUnitTest {
 
         val graph = SkiGraph(
             manifest = PackManifest("mammoth", "Mammoth Mountain", "h3"),
-            nodes = listOf(lowNode, lodgeNode),
+            nodes = listOf(lowNode, lodgeNode, offMtnNode),
             edges = emptyList(),
             bowls = emptyList(),
-            pois = listOf(genericInfo, namedLodge)
+            pois = listOf(genericInfo, namedParking, namedCafe, offMountainLodge, namedLodge)
         )
         assertNotNull(graph.baseDestination)
         assertEquals("Main Lodge", graph.baseDestination!!.title)
@@ -359,6 +385,17 @@ class BaseDownAndPolishUnitTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+
+        // 1b. Pack stats summary formatting & singularization
+        assertEquals("fallback", formatPackStatsSummary(null, "fallback"))
+        assertEquals("197 runs · 27 lifts", formatPackStatsSummary(PackStats(runs = 197, lifts = 27, bowls = 2, pois = 80), "fallback"))
+        assertEquals("1 bowl · 1 POI", formatPackStatsSummary(PackStats(bowls = 1, pois = 1), "fallback"))
+        assertEquals("3 bowls · 12 POIs", formatPackStatsSummary(PackStats(bowls = 3, pois = 12), "fallback"))
+        assertEquals("1 bowl", formatPackStatsSummary(PackStats(bowls = 1), "fallback"))
+        assertEquals("2 bowls", formatPackStatsSummary(PackStats(bowls = 2), "fallback"))
+        assertEquals("1 landmark", formatPackStatsSummary(PackStats(pois = 1), "fallback"))
+        assertEquals("5 landmarks", formatPackStatsSummary(PackStats(pois = 5), "fallback"))
+        assertEquals("fallback", formatPackStatsSummary(PackStats(), "fallback"))
 
         // 2. routeTimelineStepCounts / isTier2DivergeStep / tier2DivergeVerb
         fun step(
@@ -554,7 +591,7 @@ class BaseDownAndPolishUnitTest {
         assertEquals(1.0, defaults.defaultSimSpeed, 1e-6)
         assertTrue(defaults.worldBasemapEnabled)
         assertEquals(
-            "https://github.com/chen-ye/malamute/releases/latest/download/manifest.json",
+            "https://github.com/chen-ye/malamute/releases/download/packs/manifest.json",
             defaults.manifestUrl
         )
 

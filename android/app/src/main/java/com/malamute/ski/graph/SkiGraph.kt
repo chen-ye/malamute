@@ -30,6 +30,19 @@ private val GENERIC_POI_NAMES = setOf(
     "ski school"
 )
 
+private val LODGE_BASE_REGEX = Regex("""\b(lodge|chalet|daylodge)\b""", RegexOption.IGNORE_CASE)
+
+private fun effectiveBaseCategory(poi: SkiPoi): String {
+    val cat = poi.category.trim().lowercase()
+    if (cat == "lodge" || cat == "alpine_hut" || cat == "chalet") return "lodge"
+    if ((cat == "building" || cat == "hotel" || cat == "restaurant" || cat == "cafe") &&
+        LODGE_BASE_REGEX.containsMatchIn(poi.name)
+    ) {
+        return "lodge"
+    }
+    return cat
+}
+
 class SkiGraph(
     val manifest: PackManifest,
     val nodes: List<GraphNode>,
@@ -340,20 +353,22 @@ class SkiGraph(
             }.thenBy { it.title.lowercase() }
         )
 
-        // Pick best Base / Car destination: prefer named lodges & base parking directly on ski plazas (low poi_walk distance)
+        // Pick best Base / Car destination: prefer primary chalets/lodges directly on ski plazas, then dining, base parking, and info
         val basePoi = pois
             .filter {
-                it.category == "parking" ||
-                    it.category == "lodge" ||
-                    it.category == "restaurant" ||
-                    it.category == "cafe" ||
-                    it.category == "information"
+                val effCat = effectiveBaseCategory(it)
+                effCat == "lodge" ||
+                    effCat == "restaurant" ||
+                    effCat == "cafe" ||
+                    effCat == "parking" ||
+                    effCat == "information"
             }
             .minByOrNull { poi ->
-                val catScore = when (poi.category) {
-                    "parking" -> 0.0
-                    "lodge" -> 200.0
-                    "restaurant", "cafe" -> 500.0
+                val effCat = effectiveBaseCategory(poi)
+                val catScore = when (effCat) {
+                    "lodge" -> 0.0
+                    "restaurant", "cafe" -> 300.0
+                    "parking" -> 600.0
                     "information" -> 1200.0
                     else -> 5000.0
                 }
@@ -363,12 +378,18 @@ class SkiGraph(
                 } else {
                     0.0
                 }
-                val walkDistM = edgesByLogicalEntityId["poi_walk:${poi.anchorNodeId}"]
+                val edgeWalkDistM = edgesByLogicalEntityId["poi_walk:${poi.anchorNodeId}"]
                     ?.firstOrNull()
                     ?.let { edges[it].lengthM }
-                    ?: 0.0
+                val anchorNode = nodeById(poi.anchorNodeId)
+                val crowDistM = if (anchorNode != null) {
+                    GeoMath.haversineMeters(poi.lat, poi.lon, anchorNode.lat, anchorNode.lon)
+                } else {
+                    0.0
+                }
+                val walkDistM = edgeWalkDistM ?: crowDistM
                 val offMountainPenalty = if (walkDistM > 250.0) 10_000.0 else 0.0
-                val ele = nodeById(poi.anchorNodeId)?.eleM ?: 2500.0
+                val ele = anchorNode?.eleM ?: 2500.0
                 offMountainPenalty + genericNamePenalty + walkDistM * 5.0 + catScore + ele
             }
 
@@ -377,7 +398,7 @@ class SkiGraph(
                 id = "base_poi:${basePoi.poiId}",
                 poi = basePoi,
                 title = basePoi.name,
-                subtitle = basePoi.category.replaceFirstChar { it.uppercase() }
+                subtitle = effectiveBaseCategory(basePoi).replace('_', ' ').replaceFirstChar { it.uppercase() }
             )
         } else {
             items.filterIsInstance<SearchDestination.Lift>().minByOrNull {

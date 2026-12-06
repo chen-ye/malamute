@@ -1,0 +1,13 @@
+patches:
+  heavenly_gondola_bidirectional:
+    osm_safe: true
+    osm_type: way
+    osm_id: 313466568
+    expected_version: 5
+    endpoint_coords:
+      - [38.9568148, -119.942679]
+      - [38.9349641, -119.9102613]
+    tag_deltas:
+      "oneway": "no"
+    allow_download: true
+    note: "Heavenly Gondola downloads passengers to Heavenly Village base"

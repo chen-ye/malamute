@@ -12,7 +12,7 @@ Malamute splits geospatial preprocessing from on-mountain mobile routing so the 
 Offline Build Time (compiler/)                    Android Runtime (android/)
 ───────────────────────────────                    ───────────────────────────────────────
 Raw OSM XML (with meta)                            PackRepository / PackExtractor
-  + AWS Terrarium DEM (z8..z14)                      ├─ GitHub Releases manifest.json (HTTPS)
+  + AWS Terrarium DEM (z8..z14)                      ├─ packs/prerelease manifest.json (HTTPS)
   + Per-Resort YAML Curation Patches                 └─ SHA-256 verify + atomic unpack
         │                                                  │
         ▼                                                  ▼
@@ -20,11 +20,12 @@ malamute-pack (Python 3.12+)                       filesDir/packs/<resort_id>/<p
   ├─ graph_builder.py -> graph.sqlite                ├─ SkiGraphStore (immutable SkiGraph)
   ├─ dem.py           -> terrain_dem.mbtiles         │     └─ + GraphOverlay (avoid / hold / closed)
   ├─ tiles.py         -> vector.mbtiles              ├─ SkiRouter (A* + VirtualEdgeSplitter)
-  └─ styles.py        -> style_{daylight,flatlight}  ├─ SkiMapView (MapLibre Native 13.8.0)
-        │                                            └─ SkiNavigationSession (Ferrostar 0.60.0)
-        ▼                                                  ├─ SkiCueScheduler + AndroidCueSpeaker
-<resort_id>.skipack (<= 12 MiB ZIP)                        ├─ BtMediaButtonController (optional)
-  + manifest.json                                          └─ MalamuteNavService + GarminNotificationManager
+  ├─ styles.py        -> style_{daylight,flatlight}  ├─ SkiMapView (MapLibre Native 13.8.0)
+  └─ linter.py        -> topology & chalet lint      └─ SkiNavigationSession (Ferrostar 0.60.0)
+        │                                                  ├─ SkiCueScheduler + AndroidCueSpeaker
+        ▼                                                  ├─ BtMediaButtonController (optional)
+<resort_id>.skipack (<= 12 MiB ZIP)                        └─ MalamuteNavService + GarminNotificationManager
+  + manifest.json (15 NA resorts via packs.yml)
 ```
 
 ---
@@ -39,25 +40,26 @@ malamute/
 ├── LICENSE                              # MIT license
 ├── docs/
 │   ├── PLAN.md                          # M1–M5 engineering & verification plan
-│   ├── rider-guide.md                   # End-user rider handbook (packs, controls, Garmin setup)
+│   ├── rider-guide.md                   # End-user rider handbook (packs, controls, smartwatch setup)
 │   ├── architecture.md                  # This document
 │   ├── development.md                   # Prerequisites, tests, signing, screenshots & CI
 │   └── screenshots/                     # 6 verified Pixel_10 showcase PNGs
 ├── compiler/                            # Python uv-managed .skipack compiler & curation suite
 │   ├── pyproject.toml                   # Python 3.12/3.13, shapely, pygeoops, rustworkx, contourpy
 │   ├── malamute_pack/
-│   │   ├── cli.py                       # Click CLI: fetch, build, validate, export-osc, manifest
-│   │   ├── resorts.py                   # Resort registry (mammoth, palisades, whistler)
+│   │   ├── cli.py                       # Click CLI: fetch, build, validate, lint, export-osc, manifest
+│   │   ├── resorts.py                   # 15-resort registry (Tahoe, Mammoth, Cascades, Oregon, Whistler)
 │   │   ├── osm.py                       # Overpass API XML (out meta) fetcher & parser
 │   │   ├── patches.py                   # Dual-anchored YAML patch validator & .osc exporter
 │   │   ├── graph_builder.py             # Station gadget, bridge isolation, CDT bowls, SCC snapping
 │   │   ├── dem.py                       # Terrarium DEM tile packager & z14 contourpy extractor
 │   │   ├── tiles.py                     # tippecanoe / tile-join / pmtiles vector MBTiles builder
 │   │   ├── styles.py                    # Offline Daylight & Storm/Night MapLibre v8 style builder
-│   │   └── validator.py                 # Automated archive, style, MBTiles & reachability gate
-│   ├── fixtures/                        # Pinned raw OSM XML (.osm.xml.gz) for deterministic tests
+│   │   ├── validator.py                 # Automated archive, style, MBTiles & reachability gate
+│   │   └── linter.py                    # Graph topology, dead-end, stranded-lift & chalet linter
+│   ├── fixtures/                        # Pinned raw OSM XML (.osm.xml.gz) for all 15 resorts
 │   ├── patches/                         # Per-resort curation patches (<resort_id>.yaml)
-│   └── tests/                           # pytest 3-resort topology & .osc round-trip suite
+│   └── tests/                           # 24-test pytest topology, linter & .osc round-trip suite
 ├── android/                             # Native Kotlin + Jetpack Compose Android app
 │   ├── gradle/libs.versions.toml        # AGP 8.9.2, Kotlin 2.3.21, Ferrostar 0.60.0, MapLibre 13.8.0
 │   └── app/
@@ -69,12 +71,16 @@ malamute/
 │           │   ├── graph/               # SkiGraph, SkiGraphStore, GraphOverlay, WkbReader
 │           │   ├── routing/             # SkiRouter, VirtualEdgeSplitter, RouteStepBuilder, Search
 │           │   ├── map/                 # SkiMapView (2D MapLibre, world basemap, aerial raster)
-│           │   ├── nav/                 # Ferrostar session, TTS, BT media, Garmin watch, GPX sim
+│           │   ├── nav/                 # Ferrostar session, TTS, BT media, watch alerts, GPX sim
 │           │   ├── pack/                # PackExtractor, PackRepository, PackModels
 │           │   ├── settings/            # MalamuteSettings & SharedPreferences store
-│           │   └── ui/                  # Dolomiti Alpenglow theme & Compose screens/sheets
+│           │   └── ui/                  # Dolomiti Alpenglow theme, MalamuteSegmentedControl & screens/sheets
 │           ├── test/                    # JVM unit tests (xerial sqlite-jdbc, Robolectric)
 │           └── androidTest/             # Instrumentation map, replay, UI & screenshot tests
+├── .github/workflows/
+│   ├── ci.yml                           # Screenshot check, pytest, core pack build/lint, Android unit/lint/APK
+│   ├── packs.yml                        # Matrix compiler/linter publishing 15 packs + manifest to `packs` release
+│   └── release.yml                      # Signed release & rolling prerelease APK publisher (ObtainX compatible)
 └── scripts/
     ├── install-debug.sh                 # Same-key local APK builder/installer (1Password optional)
     └── capture-screenshots.sh           # Pixel_10 screenshot generator & offline --check CI gate
@@ -139,16 +145,31 @@ uv run malamute-pack build <resort_id> \
 # 3. Run automated archive, style, MBTiles, cliff, SCC, and reachability validation
 uv run malamute-pack validate build/<resort_id>.skipack
 
-# 4. Export osm_safe: true curation patches to JOSM / osmChange .osc v0.6 (blocks local_only: true)
+# 4. Lint compiled .skipack archives (files or directories) for graph topology and metadata issues
+uv run malamute-pack lint build/*.skipack [--format text|json] [--fail-on none|error|warn]
+
+# 5. Export osm_safe: true curation patches to JOSM / osmChange .osc v0.6 (blocks local_only: true)
 uv run malamute-pack export-osc cache/osm/<resort_id>.osm.xml patches/<resort_id>.yaml out.osc
 
-# 5. Generate static manifest.json release catalog from compiled .skipack archives
+# 6. Generate static manifest.json release catalog from compiled .skipack archives
 uv run malamute-pack manifest --build-dir build --out build/manifest.json
 ```
 
-### Building All Supported Resort Packs from Fixtures
+### Graph Topology & Metadata Linter (`malamute_pack/linter.py`)
 
-Several Android unit and instrumentation tests read `.skipack` files from `compiler/build/`. To build and validate all 3 pinned resorts locally from `compiler/`:
+`malamute-pack lint` accepts one or more `.skipack` paths or directories (`uv run malamute-pack lint build/*.skipack --format text|json --fail-on none|error|warn`, defaulting to `--format text --fail-on error`) and audits compiled `graph.sqlite` topology before publication:
+
+- **SCC coverage & islands:** Flags empty graphs (`EMPTY_GRAPH`), `< 50%` main strongly connected component coverage (`LOW_MAIN_SCC_COVERAGE`), and weakly connected ski components outside `main_wcc` (`GRAPH_ISLAND`, promoted to `ERROR` for `>= 100` nodes or named lifts climbing `>= 30 m`).
+- **Dead ends & unreachable runs:** Detects terminal sink nodes/SCCs `> 60 m` above base with no escape back to `main_scc`, lift boarding, or base POIs (`MID_MOUNTAIN_DEAD_END`, promoted to `ERROR` on green/blue runs `> 250 m` from escape) and named runs or bowls whose summit entry is unreachable from `main_scc` (`UNREACHABLE_RUN_START`).
+- **Stranded lifts & gondola download:** Checks lift top stations for outgoing trail/walk connectivity (`STRANDED_LIFT_TOP`), lift base stations for incoming connectivity from `main_scc` (`STRANDED_LIFT_BASE`, both `ERROR` on major named lifts `>= 50 m` climb and `> 350 m` isolated), and gondolas/trams lacking `allow_download = 1` (`GONDOLA_NO_DOWNLOAD`).
+- **POIs & primary base chalet:** Identifies POIs anchored outside `main_scc` (`INACCESSIBLE_POI`), POIs `> 250 m` from their anchor ski/walk node (`POI_HIGH_WALK_DIST`), and resorts missing an accessible named base lodge/chalet within `250 m` (`MISSING_PRIMARY_LODGE` / `PRIMARY_LODGE`).
+- **Direction & metadata anomalies:** Flags one-way downhill `RUN` edges climbing `> +15 m` uphill (`UPHILL_DOWNHILL_RUN`), missing/`unknown` trail difficulty (`UNKNOWN_DIFFICULTY`), and unnamed `RUN` / `LIFT_RIDE` entities exceeding `120 m` (`UNNAMED_MAJOR_ENTITY`).
+
+Both `.github/workflows/ci.yml` and `.github/workflows/packs.yml` enforce `uv run malamute-pack lint ... --format text --fail-on error` automatically on resort pack builds.
+
+### Building Core Test Packs & All Supported Resorts
+
+Several Android unit and instrumentation tests read core `.skipack` files (`mammoth`, `palisades`, `whistler`) from `compiler/build/`. To build, validate, and lint them locally from `compiler/`:
 
 ```bash
 cd compiler
@@ -169,8 +190,11 @@ for rid in mammoth palisades whistler; do
   uv run malamute-pack validate "build/${rid}.skipack"
 done
 
+uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack --format text --fail-on error
 uv run malamute-pack manifest --build-dir build --out build/manifest.json
 ```
+
+(In CI, `.github/workflows/packs.yml` builds, validates, and lints all `15` resorts in `RESORTS` in parallel and publishes the full `manifest.json` + `.skipack` assets to the `packs` GitHub Release.)
 
 ### Supported Resort Registry & Adding New Resorts
 
@@ -180,12 +204,24 @@ Built-in resorts live in `compiler/malamute_pack/resorts.py` (`RESORTS`):
 |---|---|---|---|---|---|
 | `mammoth` | Mammoth Mountain | `(-119.070, 37.610, -118.990, 37.665)` | `NA` | `8 MiB` | `3,100` nodes · `6,724` edges · `0` bowls · `80` POIs (`2,862,130 B`) |
 | `palisades` | Palisades Tahoe | `(-120.295, 39.155, -120.215, 39.210)` | `NA` | `8 MiB` | `4,279` nodes · `14,492` edges · `13` bowls · `94` POIs (`3,553,687 B`) |
+| `heavenly` | Heavenly Mountain Resort | `(-119.946, 38.911, -119.878, 38.970)` | `NA` | `8 MiB` | `3,818` nodes · `10,372` edges · `0` bowls · `150` POIs (`3,211,982 B`) |
+| `northstar` | Northstar California | `(-120.172, 39.235, -120.115, 39.281)` | `NA` | `8 MiB` | `1,974` nodes · `6,272` edges · `1` bowl · `72` POIs (`1,619,902 B`) |
+| `kirkwood` | Kirkwood Mountain Resort | `(-120.091, 38.655, -120.041, 38.696)` | `NA` | `8 MiB` | `920` nodes · `2,084` edges · `0` bowls · `54` POIs (`2,096,581 B`) |
+| `sugar_bowl` | Sugar Bowl Resort | `(-120.357, 39.285, -120.314, 39.316)` | `NA` | `8 MiB` | `1,342` nodes · `3,427` edges · `10` bowls · `49` POIs (`1,769,932 B`) |
+| `sierra_at_tahoe` | Sierra-at-Tahoe | `(-120.103, 38.785, -120.049, 38.807)` | `NA` | `8 MiB` | `728` nodes · `1,955` edges · `3` bowls · `31` POIs (`1,780,900 B`) |
+| `mt_rose` | Mt. Rose Ski Tahoe | `(-119.898, 39.308, -119.868, 39.3302)` | `NA` | `8 MiB` | `948` nodes · `2,062` edges · `2` bowls · `24` POIs (`1,297,542 B`) |
+| `crystal_mountain` | Crystal Mountain | `(-121.511, 46.907, -121.465, 46.965)` | `NA` | `8 MiB` | `1,539` nodes · `3,559` edges · `8` bowls · `67` POIs (`2,130,531 B`) |
+| `snoqualmie` | The Summit at Snoqualmie | `(-121.431, 47.379, -121.393, 47.428)` | `NA` | `8 MiB` | `1,474` nodes · `4,502` edges · `6` bowls · `60` POIs (`1,652,619 B`) |
+| `alpental` | Alpental | `(-121.464, 47.432, -121.416, 47.460)` | `NA` | `8 MiB` | `1,178` nodes · `2,904` edges · `6` bowls · `25` POIs (`1,633,060 B`) |
+| `stevens_pass` | Stevens Pass | `(-121.113, 47.723, -121.065, 47.748)` | `NA` | `8 MiB` | `1,316` nodes · `6,580` edges · `12` bowls · `22` POIs (`1,559,497 B`) |
+| `mt_baker` | Mt. Baker Ski Area | `(-121.688, 48.844, -121.644, 48.867)` | `NA` | `8 MiB` | `730` nodes · `1,702` edges · `1` bowl · `49` POIs (`1,434,628 B`) |
+| `mt_bachelor` | Mt. Bachelor | `(-121.725, 43.957, -121.643, 44.020)` | `NA` | `8 MiB` | `3,176` nodes · `6,701` edges · `15` bowls · `40` POIs (`2,266,764 B`) |
 | `whistler` | Whistler Blackcomb | `(-123.005, 50.045, -122.875, 50.130)` | `NA` | `12 MiB` | `21,211` nodes · `61,148` edges · `71` bowls · `276` POIs (`5,477,216 B`) |
 
 To add a new resort:
 
 1. Add a `ResortConfig` entry in `compiler/malamute_pack/resorts.py` (`resort_id`, `name`, `bbox`, `grading_system`, `max_pack_bytes`).
-2. Run `malamute-pack fetch`, `build`, and `validate`.
+2. Run `malamute-pack fetch`, `build`, `validate`, and `lint`.
 3. If upstream OSM needs trail refs or bidirectional lift overrides (`oneway: "no"`), author a patch YAML in `compiler/patches/<resort_id>.yaml`.
 
 ### Curation Patches (`compiler/patches/*.yaml`)
@@ -207,6 +243,6 @@ Pinned core libraries in `android/gradle/libs.versions.toml` and `android/app/bu
 | `routing/` | `VirtualEdgeSplitter` snaps GPS/pin origins and destinations exclusively onto surface edges (`RUN`, `WALK_CONNECTOR`, `BOWL_EDGE`) and `area=yes` bowl polygons. `SkiRouter` runs admissible A* passes for `FASTEST`, `EASIER`, and `FEWEST_LIFTS` (*No Flats*). `RouteStepBuilder` coalesces curve bends, excludes synthetic connectors from competing-fork checks, surfaces diverging branches (`DivergingBranch`), and powers `DestinationSearch` (including pasted GPS coordinate parsing). |
 | `map/` | `SkiMapView` wraps MapLibre Native `13.8.0` (`pitch = 0.0` locked) across `FOLLOW_COURSE_UP`, `FOLLOW_NORTH_UP`, `FOLLOW_BASE_DOWN`, and `FREE_PAN` camera modes plus `DAYLIGHT`, `AERIAL`, and `FLAT_LIGHT` lighting modes. Injects runtime out-of-resort OpenFreeMap vector + AWS Terrarium DEM layers (masked over active resort `bbox`) and runtime Esri `aerial-imagery` raster underlays strictly beneath offline ski vector layers, alongside hit-testing via `logical_entity_id`. |
 | `nav/` | `SkiNavigationSession` integrates `FerrostarCore` (configured with `OfflineOnlyHttpClientProvider` and `spokenInstructionObserver = null`) via `SkiRouteAdapter` (`CustomRouteProvider`), `SkiLocationProvider` (raw speed tee + `[0, 360)` bearing normalization), `HardwareLocationDataSource` (`ResortBoundedLocationSource`), `SkiRouteDeviationDetector`, and `SkiRouteDeviationHandler` (`DoNothing` on lifts; `Cabin(i+1)` mid-lift rerouting). Host-owned `SkiCueScheduler` + `AndroidCueSpeaker` drive `TextToSpeech` (`USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, `180 ms` BT wake silence, `10 s` watchdog, PCM mute earcons). `MalamuteNavService` + `GarminNotificationManager` + `GarminAlertFormatter` enforce the 2-channel notification split (`malamute_nav_status` static FGS vs. `malamute_watch_turns` `<= 26` / `<= 55` char discrete alerts). `BtMediaButtonController` registers an optional `MediaSession` only when enabled. `SkiRouteSimulator` and `GpxReplayLocationProvider` drive `STEP_PREVIEW` and `HIGH_FIDELITY_SIM` / `.gpx` replay. |
-| `pack/` | `PackRepository` syncs GitHub Releases `manifest.json` (with `prerelease` fallback, HTTPS redirect downgrade protection, and `32 MB` size limit) and verifies SHA-256 checksums before delegating to `PackExtractor` for safe zip extraction and `mbtiles:///` style templating. |
+| `pack/` | `PackRepository` syncs the GitHub Releases `packs` `manifest.json` catalog (with `prerelease` fallback, HTTPS redirect downgrade protection, and `32 MB` size limit) and verifies SHA-256 checksums before delegating to `PackExtractor` for safe zip extraction and `mbtiles:///` style templating. |
 | `settings/` | `MalamutePreferencesStore` persists `MalamuteSettings` (watch alerts/format, lock-screen nav, BT capture, manifest URL, lighting mode, preview mode, sim speed, world basemap toggle) and `RiderProfile` in `SharedPreferences`. |
-| `ui/` | Implements the *Dolomiti Alpenglow* palette (`theme/`), keeping map/nav screens in manual `DAY`/`AERIAL`/`NIGHT` while utility screens follow `isSystemInDarkTheme()`. Houses `NavigationScreen`, `RoutePreviewSheet`, `SettingsAndWatchScreen`, `PackManagerSheet`, `RiderProfileSheet`, `SearchOverlay`, `AvoidedItemsSheet`, `AvoidUndoSnackbar`, `DifficultyBadge`, `SkiManeuverArrow`, `RouteTimelineStepList`, `MapControlRailButton`, and `UnitFormatter`. |
+| `ui/` | Implements the *Dolomiti Alpenglow* palette (`theme/`), keeping map/nav screens in manual `DAY`/`AERIAL`/`NIGHT` while utility screens follow `isSystemInDarkTheme()`. Houses `NavigationScreen`, `RoutePreviewSheet`, `SettingsAndWatchScreen`, `MalamuteSegmentedControl`, `PackManagerSheet`, `RiderProfileSheet`, `SearchOverlay`, `AvoidedItemsSheet`, `AvoidUndoSnackbar`, `DifficultyBadge`, `SkiManeuverArrow`, `RouteTimelineStepList`, `MapControlRailButton`, and `UnitFormatter`. |

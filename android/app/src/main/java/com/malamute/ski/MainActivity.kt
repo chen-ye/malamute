@@ -1800,7 +1800,7 @@ fun MalamuteApp(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Settings,
-                                            contentDescription = "Watch, Packs & Settings",
+                                            contentDescription = "Settings",
                                             tint = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(20.dp)
                                         )

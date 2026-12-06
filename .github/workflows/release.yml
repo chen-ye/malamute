@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   release:
-    name: Build Signed Release APK & Resort Packs
+    name: Build Signed Release APK
     runs-on: ubuntu-24.04
 
     steps:
@@ -147,12 +147,47 @@ jobs:
             exit 1
           fi
 
+      - name: Fetch core test fixture .skipack archives if packs release matches HEAD compiler
+        id: core-packs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p compiler/build
+          ready="false"
+          if git fetch --force origin refs/tags/packs:refs/tags/packs 2>/dev/null \
+            && git diff --quiet refs/tags/packs HEAD -- compiler/; then
+            if gh release download packs --dir compiler/build \
+              --pattern 'mammoth.skipack' \
+              --pattern 'palisades.skipack' \
+              --pattern 'whistler.skipack' \
+              --clobber; then
+              if [ -s compiler/build/mammoth.skipack ] \
+                && [ -s compiler/build/palisades.skipack ] \
+                && [ -s compiler/build/whistler.skipack ]; then
+                ready="true"
+                echo "Downloaded up-to-date core test packs from 'packs' release."
+              else
+                rm -f compiler/build/*.skipack
+                echo "Downloaded assets from 'packs' were incomplete; rebuilding locally."
+              fi
+            else
+              rm -f compiler/build/*.skipack
+              echo "Failed to download core test packs from 'packs' release; rebuilding locally."
+            fi
+          else
+            echo "'packs' tag missing or compiler/** drifted since 'packs'; building core test packs locally."
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python 3.12
+        if: steps.core-packs.outputs.ready != 'true'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Set up uv
+        if: steps.core-packs.outputs.ready != 'true'
         uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
@@ -161,13 +196,14 @@ jobs:
 
       - name: Cache geospatial CLI tools (tippecanoe, tile-join, pmtiles)
         id: geo-tools-cache
+        if: steps.core-packs.outputs.ready != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/malamute-geo-tools
           key: geo-tools-ubuntu-24.04-tippecanoe-2.79.0-pmtiles-v1.31.2
 
       - name: Install geospatial CLI tools if cache missed
-        if: steps.geo-tools-cache.outputs.cache-hit != 'true'
+        if: steps.core-packs.outputs.ready != 'true' && steps.geo-tools-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -189,6 +225,7 @@ jobs:
           rm -rf "$tmpdir"
 
       - name: Expose geospatial CLI tools on PATH
+        if: steps.core-packs.outputs.ready != 'true'
         run: |
           echo "$HOME/.cache/malamute-geo-tools/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cache/malamute-geo-tools/bin:$PATH"
@@ -197,6 +234,7 @@ jobs:
           pmtiles version
 
       - name: Cache Terrarium DEM tiles
+        if: steps.core-packs.outputs.ready != 'true'
         uses: actions/cache@v6
         with:
           path: compiler/cache/dem
@@ -204,12 +242,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-dem-v1-
 
-      - name: Build and validate .skipack bundles and manifest.json
+      - name: Build core test fixture .skipack archives locally
+        if: steps.core-packs.outputs.ready != 'true'
         working-directory: compiler
         run: |
           set -euo pipefail
           uv sync --extra dev --frozen
-          uv run pytest -v
           python3 -c '
           import gzip
           from pathlib import Path
@@ -223,7 +261,7 @@ jobs:
             uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build --patches "patches/${rid}.yaml"
             uv run malamute-pack validate "build/${rid}.skipack"
           done
-          uv run malamute-pack manifest --build-dir build --out build/manifest.json
+          [ -s build/mammoth.skipack ] && [ -s build/palisades.skipack ] && [ -s build/whistler.skipack ]
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -272,7 +310,6 @@ jobs:
           apk_out="dist/${ASSET_STEM}.apk"
           cp "$apk_in" "$apk_out"
           (cd dist && sha256sum "${ASSET_STEM}.apk" > "${ASSET_STEM}.apk.sha256")
-          cp compiler/build/*.skipack compiler/build/manifest.json dist/
 
       - name: Clean up decoded keystore
         if: always()
@@ -327,7 +364,7 @@ jobs:
 
             title="Prerelease (${VERSION_NAME})"
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" dist/*.apk dist/*.sha256 dist/*.skipack dist/manifest.json --clobber
+              gh release upload "$TAG" dist/*.apk dist/*.sha256 --clobber
               gh release edit "$TAG" \
                 --draft=false \
                 --prerelease \
@@ -336,7 +373,7 @@ jobs:
                 --title "$title" \
                 --notes-file "$notes_file"
             else
-              gh release create "$TAG" dist/*.apk dist/*.sha256 dist/*.skipack dist/manifest.json \
+              gh release create "$TAG" dist/*.apk dist/*.sha256 \
                 --prerelease \
                 --latest=false \
                 --target "$TARGET_SHA" \
@@ -345,7 +382,7 @@ jobs:
             fi
           else
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" dist/*.apk dist/*.sha256 dist/*.skipack dist/manifest.json --clobber
+              gh release upload "$TAG" dist/*.apk dist/*.sha256 --clobber
             else
               flags=()
               if [ "$PRERELEASE" = "true" ]; then
@@ -354,6 +391,6 @@ jobs:
               if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
                 flags+=(--target "$TARGET_SHA")
               fi
-              gh release create "$TAG" dist/*.apk dist/*.sha256 dist/*.skipack dist/manifest.json --title "$TAG" --generate-notes "${flags[@]}"
+              gh release create "$TAG" dist/*.apk dist/*.sha256 --title "$TAG" --generate-notes "${flags[@]}"
             fi
           fi

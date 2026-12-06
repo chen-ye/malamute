@@ -68,6 +68,7 @@ def build_overpass_query(bbox: tuple[float, float, float, float]) -> str:
         f'  way["piste:type"]({b});\n'
         f'  way["aerialway"]({b});\n'
         f'  way["highway"="footway"]({b});\n'
+        f'  way["highway"="path"]({b});\n'
         f'  way["natural"="cliff"]({b});\n'
         f'  way["natural"~"wood|bare_rock|scree|glacier"]({b});\n'
         f'  relation["natural"~"wood|bare_rock|scree|glacier"]["type"="multipolygon"]({b});\n'

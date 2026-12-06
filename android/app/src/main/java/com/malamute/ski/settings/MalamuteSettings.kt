@@ -32,7 +32,7 @@ data class MalamuteSettings(
 ) {
     companion object {
         const val DEFAULT_MANIFEST_URL =
-            "https://github.com/chen-ye/malamute/releases/latest/download/manifest.json"
+            "https://github.com/chen-ye/malamute/releases/download/packs/manifest.json"
         val SIM_SPEED_PRESETS = listOf(1.0, 3.0, 5.0)
 
         fun normalizeSimSpeed(raw: Double): Double =

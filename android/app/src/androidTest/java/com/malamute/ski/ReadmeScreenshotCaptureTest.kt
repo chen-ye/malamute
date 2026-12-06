@@ -123,11 +123,13 @@ class ReadmeScreenshotCaptureTest {
             )
             prefs.saveRiderProfile(baseProfile)
 
-            // Frame Mammoth Mountain ski runs alongside Mammoth Lakes town, US-395 & Global Hillshade
+            // Frame Mammoth Main Lodge, Broadway / Stump Alley runs, lifts, and surrounding road context cleanly
             val launchIntent = Intent().apply {
-                putExtra("center_lat", "37.646")
-                putExtra("center_lon", "-118.992")
-                putExtra("map_zoom", "10.9")
+                putExtra("origin_lat", 37.6435)
+                putExtra("origin_lon", -119.0315)
+                putExtra("center_lat", "37.6445")
+                putExtra("center_lon", "-119.031")
+                putExtra("map_zoom", "13.5")
                 putExtra("north_up", true)
                 putExtra("lighting_mode", MapLightingMode.DAYLIGHT.name)
             }
@@ -141,7 +143,7 @@ class ReadmeScreenshotCaptureTest {
 
                 waitForText(scenario, "Mammoth Mountain", timeoutMs = 15_000L)
                 waitForText(scenario, "DAY", timeoutMs = 15_000L)
-                waitForText(scenario, "Base ·", prefixMatch = true, timeoutMs = 15_000L)
+                waitForText(scenario, "Base · Eagle Lodge", timeoutMs = 15_000L)
                 waitForMapSettled(scenario, waitForNetworkTiles = true)
                 capturePng("explore-daylight.png")
             }
@@ -356,12 +358,25 @@ class ReadmeScreenshotCaptureTest {
                     }
                 }
 
-                waitForText(scenario, "Watch, Packs & Settings", timeoutMs = 15_000L)
+                waitForText(scenario, "Settings", timeoutMs = 15_000L)
+                waitForText(scenario, "Notifications & Watch", timeoutMs = 10_000L)
                 waitForText(scenario, "Watch Turn Alerts", timeoutMs = 10_000L)
                 waitForText(scenario, "MALAMUTE", timeoutMs = 10_000L)
-                waitForText(scenario, "Route Preview & Simulation", timeoutMs = 10_000L)
-                waitForText(scenario, "Step Preview", timeoutMs = 10_000L)
-                waitForText(scenario, "High-Fidelity Sim", timeoutMs = 10_000L)
+                waitForText(scenario, "Show Difficulty Symbols", timeoutMs = 10_000L)
+                waitForText(scenario, "Notification & DND Settings", timeoutMs = 10_000L)
+                waitForText(scenario, "Watch setup tips", timeoutMs = 10_000L)
+                waitForText(scenario, "On-Mountain Controls", timeoutMs = 10_000L)
+                waitForText(scenario, "Lock-Screen Navigation", timeoutMs = 10_000L)
+                waitForText(scenario, "Bluetooth Media Button", timeoutMs = 10_000L)
+                waitForText(scenario, "Rider & Units", timeoutMs = 10_000L)
+                waitForText(scenario, "Rider Profile", timeoutMs = 10_000L)
+                val metricBounds = waitForTextBounds(scenario, "Metric (m, km)", timeoutMs = 10_000L)
+                waitForText(scenario, "Imperial (ft, mi)", timeoutMs = 10_000L)
+                val screenH = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.heightPixels
+                assertTrue(
+                    "Sections 1-3 (including Units) must sit cleanly above the fold (${metricBounds.bottom} <= $screenH)",
+                    metricBounds.bottom <= screenH
+                )
 
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync()
                 Thread.sleep(600L)

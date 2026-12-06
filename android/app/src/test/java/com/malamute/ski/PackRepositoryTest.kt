@@ -366,7 +366,7 @@ class PackRepositoryTest {
     fun defaultManifestUrl404FallsBackOnceToPrereleaseWhileCustomAndNon404ErrorsPreserveFailure() = runBlocking {
         withTimeout(10_000L) {
             assertEquals(
-                "https://github.com/chen-ye/malamute/releases/latest/download/manifest.json",
+                "https://github.com/chen-ye/malamute/releases/download/packs/manifest.json",
                 MalamuteSettings.DEFAULT_MANIFEST_URL
             )
             assertEquals(

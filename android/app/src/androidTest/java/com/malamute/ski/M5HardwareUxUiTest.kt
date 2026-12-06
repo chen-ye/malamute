@@ -1017,7 +1017,11 @@ class M5HardwareUxUiTest {
 
     private fun findAllAccessibilityNodes(): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
-        val rootNode = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            uiAutomation.clearCache()
+        }
+        val rootNode = uiAutomation.rootInActiveWindow
             ?: return out
 
         fun dfs(node: AccessibilityNodeInfo) {

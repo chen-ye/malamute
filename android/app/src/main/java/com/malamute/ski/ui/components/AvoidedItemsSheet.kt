@@ -63,7 +63,7 @@ fun AvoidedItemsSheet(
     onAllowItem: (String) -> Unit,
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
-    isLightStatusBar: Boolean = true
+    isLightStatusBar: Boolean = !isSystemInDarkTheme()
 ) {
     MalamuteTheme(followSystemTheme = true) {
         val isDark = isSystemInDarkTheme()
@@ -111,9 +111,9 @@ fun AvoidedItemsSheet(
                             text = "Clear all",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                             color = if (items.isNotEmpty()) {
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                             }
                         )
                     }
@@ -191,7 +191,7 @@ fun AvoidedItemsSheet(
                                 ) {
                                     Text(
                                         text = item.name,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -202,7 +202,7 @@ fun AvoidedItemsSheet(
                                         } else {
                                             item.difficulty.toRiderTier(gradingSystem).displayLabel
                                         },
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -215,7 +215,7 @@ fun AvoidedItemsSheet(
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.primary
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                     ),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                                 ) {

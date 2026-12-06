@@ -5,21 +5,29 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +44,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -51,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +75,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.nav.CueEvent
 import com.malamute.ski.nav.CueType
+import com.malamute.ski.nav.FormattedWatchAlert
 import com.malamute.ski.nav.GarminAlertFormatter
 import com.malamute.ski.pack.ExtractedPack
 import com.malamute.ski.pack.GradingSystem
@@ -85,6 +99,7 @@ import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.settings.RoutePreviewMode
 import com.malamute.ski.settings.WatchNotificationFormat
 import com.malamute.ski.ui.theme.MalamuteColors
+import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
 import com.malamute.ski.ui.theme.malamuteSwitchColors
 import kotlin.math.abs
@@ -98,10 +113,15 @@ private enum class WatchPreviewSample(val label: String) {
 }
 
 /**
- * Screen 5 — OS-themed Garmin Watch Preview, Hardware Settings, and Resort Pack Manager.
+ * Screen 5 — OS-themed Settings screen with distilled 5-section IA:
+ * 1. Notifications & Watch
+ * 2. On-Mountain Controls
+ * 3. Rider & Units
+ * 4. Maps & Resort Packs
+ * 5. Preview & Desk Testing
+ * + unboxed Map & Imagery Attribution footer.
  *
- * Strictly honors Android System Light/Dark theme (`followSystemTheme = true`) independently
- * of the 2D map Daylight/Night mode.
+ * Strictly honors Android System Light/Dark theme (`followSystemTheme = true`).
  */
 @Composable
 fun SettingsAndWatchScreen(
@@ -131,12 +151,35 @@ fun SettingsAndWatchScreen(
     val context = LocalContext.current
 
     MalamuteTheme(followSystemTheme = true) {
+        val scrollState = rememberScrollState()
+        val reduceMotion = MalamuteMotion.rememberReduceMotion()
+        val isScrolled by remember { derivedStateOf { scrollState.value > 0 } }
+        val topBarBg by animateColorAsState(
+            targetValue = if (isScrolled) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background,
+            animationSpec = tween(MalamuteMotion.durationMs(160, reduceMotion)),
+            label = "settingsTopBarBackground"
+        )
+        val topBarDividerAlpha by animateFloatAsState(
+            targetValue = if (isScrolled) 1f else 0f,
+            animationSpec = tween(MalamuteMotion.durationMs(160, reduceMotion)),
+            label = "settingsTopBarHairline"
+        )
+
         var sampleKind by remember { mutableStateOf(WatchPreviewSample.TURN) }
+        var watchTipsExpanded by remember { mutableStateOf(false) }
+        var deskTestingExpanded by remember { mutableStateOf(false) }
+        var draftManifestUrl by remember(settings.manifestUrl) { mutableStateOf(settings.manifestUrl) }
+
         val isImperial = riderProfile.unitSystem == UnitSystem.IMPERIAL
         val sampleEvent = remember(sampleKind, isImperial) {
             buildPreviewCueEvent(sampleKind, isImperial)
         }
-        val formattedWatch = remember(sampleEvent, settings.watchFormat, gradingSystem, settings.watchTurnAlertsEnabled) {
+        val formattedWatch = remember(
+            sampleEvent,
+            settings.watchFormat,
+            gradingSystem,
+            settings.watchTurnAlertsEnabled
+        ) {
             if (!settings.watchTurnAlertsEnabled) {
                 null
             } else {
@@ -153,228 +196,246 @@ fun SettingsAndWatchScreen(
             color = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onBackground
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-            ) {
-                // Header bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Sticky Header Bar
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = topBarBg
                 ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(48.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Text(
+                                text = "Settings",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = topBarDividerAlpha)
                         )
                     }
-                    Text(
-                        text = "Watch, Packs & Settings",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp)
+                        .verticalScroll(scrollState)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
                         .navigationBarsPadding(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    // 1. Live Garmin Watch Preview & Controls Card
-                    GarminWatchPreviewCard(
-                        settings = settings,
-                        sampleKind = sampleKind,
-                        formattedAlert = formattedWatch,
-                        onSampleKindChange = { sampleKind = it },
-                        onWatchAlertsToggle = { enabled ->
-                            onSettingsChange(settings.copy(watchTurnAlertsEnabled = enabled))
-                        },
-                        onWatchFormatChange = { fmt ->
-                            onSettingsChange(settings.copy(watchFormat = fmt))
-                        },
-                        onOpenNotificationSettings = { openNotificationAndDndSettings(context) }
-                    )
+                    // Section 1: Notifications & Watch
+                    SettingsSection(title = "Notifications & Watch") {
+                        NotificationsAndWatchCard(
+                            settings = settings,
+                            sampleKind = sampleKind,
+                            formattedAlert = formattedWatch,
+                            watchTipsExpanded = watchTipsExpanded,
+                            reduceMotion = reduceMotion,
+                            onSampleKindChange = { sampleKind = it },
+                            onWatchAlertsToggle = { enabled ->
+                                onSettingsChange(settings.copy(watchTurnAlertsEnabled = enabled))
+                            },
+                            onWatchFormatChange = { fmt ->
+                                onSettingsChange(settings.copy(watchFormat = fmt))
+                            },
+                            onOpenNotificationSettings = { openNotificationAndDndSettings(context) },
+                            onToggleWatchTips = { watchTipsExpanded = !watchTipsExpanded }
+                        )
+                    }
 
-                    // 2. Navigation, Lock Screen, BT Media Button & Units Card
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    // Section 2: On-Mountain Controls
+                    SettingsSection(title = "On-Mountain Controls") {
+                        SettingsCard {
                             SettingsSwitchRow(
-                                title = "Allow Lock-Screen Nav",
-                                subtitle = "Show banner on lock screen (pan locked)",
+                                title = "Lock-Screen Navigation",
+                                subtitle = "Show turn banner while locked (map pan disabled)",
                                 checked = settings.allowLockScreenNav,
                                 onCheckedChange = { enabled ->
                                     onSettingsChange(settings.copy(allowLockScreenNav = enabled))
                                 }
                             )
-
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
                             SettingsSwitchRow(
-                                title = "Capture BT Media Button",
-                                subtitle = "Headset repeats/mutes cues (off keeps music)",
+                                title = "Bluetooth Media Button",
+                                subtitle = "Use headset button to repeat or mute cues (off keeps music)",
                                 checked = settings.captureBtMediaButton,
                                 onCheckedChange = { enabled ->
                                     onSettingsChange(settings.copy(captureBtMediaButton = enabled))
                                 }
                             )
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(IntrinsicSize.Max),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    SettingsSegmentPill(
-                                        label = "Metric (m, km)",
-                                        selected = riderProfile.unitSystem == UnitSystem.METRIC,
-                                        onClick = { onUnitSystemChange(UnitSystem.METRIC) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    )
-                                    SettingsSegmentPill(
-                                        label = "Imperial (ft, mi)",
-                                        selected = riderProfile.unitSystem == UnitSystem.IMPERIAL,
-                                        onClick = { onUnitSystemChange(UnitSystem.IMPERIAL) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    )
-                                }
-                                RiderProfileLinkRow(riderProfile = riderProfile, onClick = onOpenRiderProfile)
-                            }
                         }
                     }
 
-                    // 3. Route Preview & Simulation Card
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    // Section 3: Rider & Units
+                    SettingsSection(title = "Rider & Units") {
+                        SettingsCard {
+                            RiderProfileLinkRow(
+                                riderProfile = riderProfile,
+                                onClick = onOpenRiderProfile
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            MalamuteSegmentedControl(
+                                options = listOf(
+                                    SegmentedOption(UnitSystem.METRIC, "Metric (m, km)"),
+                                    SegmentedOption(UnitSystem.IMPERIAL, "Imperial (ft, mi)")
+                                ),
+                                selected = riderProfile.unitSystem,
+                                onSelect = onUnitSystemChange
+                            )
+                        }
+                    }
+
+                    // Section 4: Maps & Resort Packs
+                    SettingsSection(title = "Maps & Resort Packs") {
+                        SettingsCard {
+                            PackManagerSection(
+                                installedPacks = installedPacks,
+                                activePack = activePack,
+                                remoteCatalog = remoteCatalog,
+                                manifestUrl = settings.manifestUrl,
+                                isSyncingCatalog = isSyncingCatalog,
+                                downloadState = downloadState,
+                                importError = importError,
+                                onSelectPack = onSelectPack,
+                                onDownloadRemotePack = onDownloadRemotePack,
+                                onSyncCatalogClick = onSyncCatalogClick,
+                                onManifestUrlChange = { url ->
+                                    onSettingsChange(settings.copy(manifestUrl = url))
+                                },
+                                onImportClick = onImportClick,
+                                embeddedInCard = true,
+                                maxVisiblePacks = 3
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Out-of-Resort World Map",
+                                subtitle = "Stream roads, lakes, towns & relief outside resort packs",
+                                checked = settings.worldBasemapEnabled,
+                                onCheckedChange = { enabled ->
+                                    onSettingsChange(settings.copy(worldBasemapEnabled = enabled))
+                                }
+                            )
+                        }
+                    }
+
+                    // Section 5: Preview & Desk Testing
+                    SettingsSection(title = "Preview & Desk Testing") {
+                        SettingsCard {
                             Text(
                                 text = "Route Preview & Simulation",
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Max),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SettingsSegmentPill(
-                                    label = RoutePreviewMode.STEP_PREVIEW.label,
-                                    selected = settings.routePreviewMode == RoutePreviewMode.STEP_PREVIEW,
-                                    onClick = {
-                                        onSettingsChange(settings.copy(routePreviewMode = RoutePreviewMode.STEP_PREVIEW))
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                )
-                                SettingsSegmentPill(
-                                    label = RoutePreviewMode.HIGH_FIDELITY_SIM.label,
-                                    selected = settings.routePreviewMode == RoutePreviewMode.HIGH_FIDELITY_SIM,
-                                    onClick = {
-                                        onSettingsChange(settings.copy(routePreviewMode = RoutePreviewMode.HIGH_FIDELITY_SIM))
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                )
-                            }
+                            MalamuteSegmentedControl(
+                                options = listOf(
+                                    SegmentedOption(RoutePreviewMode.STEP_PREVIEW, RoutePreviewMode.STEP_PREVIEW.label),
+                                    SegmentedOption(RoutePreviewMode.HIGH_FIDELITY_SIM, RoutePreviewMode.HIGH_FIDELITY_SIM.label)
+                                ),
+                                selected = settings.routePreviewMode,
+                                onSelect = { mode ->
+                                    onSettingsChange(settings.copy(routePreviewMode = mode))
+                                }
+                            )
                             Text(
                                 text = when (settings.routePreviewMode) {
                                     RoutePreviewMode.STEP_PREVIEW ->
-                                        "Google Maps-style turn stepping, no GPS or audio"
+                                        "Step through turns manually — no GPS or audio"
                                     RoutePreviewMode.HIGH_FIDELITY_SIM ->
-                                        "Live GPS stream, audio cues & Garmin watch alerts"
+                                        "Simulated GPS movement, audio cues & watch alerts"
                                 },
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
 
-                            if (settings.routePreviewMode == RoutePreviewMode.HIGH_FIDELITY_SIM) {
-                                Text(
-                                    text = "Default Speed",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(IntrinsicSize.Max),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    for (speed in MalamuteSettings.SIM_SPEED_PRESETS) {
-                                        val isSelected = abs(
-                                            MalamuteSettings.normalizeSimSpeed(settings.defaultSimSpeed) - speed
-                                        ) < 0.01
-                                        SettingsSegmentPill(
-                                            label = "${speed.toInt()}x",
-                                            selected = isSelected,
-                                            onClick = {
-                                                onSettingsChange(settings.copy(defaultSimSpeed = speed))
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                        )
-                                    }
+                            AnimatedVisibility(
+                                visible = settings.routePreviewMode == RoutePreviewMode.HIGH_FIDELITY_SIM,
+                                enter = if (reduceMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                                exit = if (reduceMotion) ExitTransition.None else shrinkVertically() + fadeOut()
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Default Speed",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val normalizedSpeed = MalamuteSettings.normalizeSimSpeed(settings.defaultSimSpeed)
+                                    MalamuteSegmentedControl(
+                                        options = MalamuteSettings.SIM_SPEED_PRESETS.map { speed ->
+                                            SegmentedOption(speed, "${speed.toInt()}x")
+                                        },
+                                        selected = normalizedSpeed,
+                                        onSelect = { speed ->
+                                            onSettingsChange(settings.copy(defaultSimSpeed = speed))
+                                        }
+                                    )
                                 }
+                            }
 
-                                if (onReplayGpxClick != null) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                            SettingsDisclosureRow(
+                                title = "Desk Testing & Custom Feed",
+                                expanded = deskTestingExpanded,
+                                onClick = { deskTestingExpanded = !deskTestingExpanded }
+                            )
+
+                            AnimatedVisibility(
+                                visible = deskTestingExpanded,
+                                enter = if (reduceMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                                exit = if (reduceMotion) ExitTransition.None else shrinkVertically() + fadeOut()
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    val gpxEnabled = activePack != null && onReplayGpxClick != null
                                     Text(
                                         text = if (activePack != null) {
-                                            "Desk-test cues & watch alerts on ${activePack.manifest?.name ?: activePack.resortId} using a .gpx track."
+                                            "Replay a .gpx track on ${activePack.manifest?.name ?: activePack.resortId} to test cues & watch alerts."
                                         } else {
                                             "Load a resort pack first to replay a .gpx track."
                                         },
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     if (!gpxReplayError.isNullOrBlank()) {
                                         Text(
@@ -384,15 +445,15 @@ fun SettingsAndWatchScreen(
                                         )
                                     }
                                     OutlinedButton(
-                                        onClick = onReplayGpxClick,
-                                        enabled = activePack != null,
+                                        onClick = { onReplayGpxClick?.invoke() },
+                                        enabled = gpxEnabled,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 48.dp),
                                         shape = RoundedCornerShape(12.dp),
                                         border = BorderStroke(
                                             1.dp,
-                                            if (activePack != null) {
+                                            if (gpxEnabled) {
                                                 MaterialTheme.colorScheme.outline
                                             } else {
                                                 MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
@@ -407,7 +468,7 @@ fun SettingsAndWatchScreen(
                                         Icon(
                                             imageVector = Icons.Default.PlayArrow,
                                             contentDescription = null,
-                                            tint = if (activePack != null) {
+                                            tint = if (gpxEnabled) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 LocalContentColor.current
@@ -423,83 +484,60 @@ fun SettingsAndWatchScreen(
                                             )
                                         )
                                     }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                                    Text(
+                                        text = "Custom Pack Feed URL",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    ManifestUrlEditorCard(
+                                        draftUrl = draftManifestUrl,
+                                        onDraftUrlChange = { draftManifestUrl = it },
+                                        onReset = {
+                                            draftManifestUrl = MalamuteSettings.DEFAULT_MANIFEST_URL
+                                            onSettingsChange(settings.copy(manifestUrl = draftManifestUrl))
+                                        },
+                                        onSave = {
+                                            val cleaned = draftManifestUrl.trim()
+                                                .ifEmpty { MalamuteSettings.DEFAULT_MANIFEST_URL }
+                                            draftManifestUrl = cleaned
+                                            onSettingsChange(settings.copy(manifestUrl = cleaned))
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
 
-                    // 4. Resort Pack Manager & GitHub Releases Card
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    // Unboxed Attribution Footer
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        PackManagerSection(
-                            installedPacks = installedPacks,
-                            activePack = activePack,
-                            remoteCatalog = remoteCatalog,
-                            manifestUrl = settings.manifestUrl,
-                            isSyncingCatalog = isSyncingCatalog,
-                            downloadState = downloadState,
-                            importError = importError,
-                            onSelectPack = onSelectPack,
-                            onDownloadRemotePack = onDownloadRemotePack,
-                            onSyncCatalogClick = onSyncCatalogClick,
-                            onManifestUrlChange = { url ->
-                                onSettingsChange(settings.copy(manifestUrl = url))
-                            },
-                            onImportClick = onImportClick,
-                            modifier = Modifier.padding(14.dp)
+                        Text(
+                            text = "Map & Imagery Attribution",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Basemap: OpenFreeMap © OpenMapTiles · OSM · Terrain Tiles by Mapzen. Online Aerial View tiles: Esri, Maxar, Earthstar Geographics, and the GIS User Community. Offline ski trails, lifts, and routing: OpenStreetMap contributors.",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-
-                    // 5. Out-of-Resort World Map Toggle & Attribution
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SettingsSwitchRow(
-                                title = "Out-of-Resort World Map",
-                                subtitle = "Stream roads, lakes, towns & relief outside resort packs",
-                                checked = settings.worldBasemapEnabled,
-                                onCheckedChange = { enabled ->
-                                    onSettingsChange(settings.copy(worldBasemapEnabled = enabled))
-                                }
-                            )
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "Map & Imagery Attribution",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Basemap: OpenFreeMap © OpenMapTiles · OSM · Terrain Tiles by Mapzen. Online Aerial View tiles: Esri, Maxar, Earthstar Geographics, and the GIS User Community. Offline ski trails, lifts, and routing: OpenStreetMap contributors.",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
         }
@@ -507,155 +545,200 @@ fun SettingsAndWatchScreen(
 }
 
 @Composable
-private fun GarminWatchPreviewCard(
-    settings: MalamuteSettings,
-    sampleKind: WatchPreviewSample,
-    formattedAlert: com.malamute.ski.nav.FormattedWatchAlert?,
-    onSampleKindChange: (WatchPreviewSample) -> Unit,
-    onWatchAlertsToggle: (Boolean) -> Unit,
-    onWatchFormatChange: (WatchNotificationFormat) -> Unit,
-    onOpenNotificationSettings: () -> Unit
+private fun SettingsSection(
+    title: String,
+    content: @Composable () -> Unit
 ) {
-    val density = LocalDensity.current
-    val isDark = isSystemInDarkTheme()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.01.em
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        content()
+    }
+}
 
+@Composable
+private fun SettingsCard(
+    content: @Composable ColumnScope.() -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun NotificationsAndWatchCard(
+    settings: MalamuteSettings,
+    sampleKind: WatchPreviewSample,
+    formattedAlert: FormattedWatchAlert?,
+    watchTipsExpanded: Boolean,
+    reduceMotion: Boolean,
+    onSampleKindChange: (WatchPreviewSample) -> Unit,
+    onWatchAlertsToggle: (Boolean) -> Unit,
+    onWatchFormatChange: (WatchNotificationFormat) -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onToggleWatchTips: () -> Unit
+) {
+    val density = LocalDensity.current
+
+    SettingsCard {
+        SettingsSwitchRow(
+            title = "Watch Turn Alerts",
+            subtitle = "Smartwatch-friendly alerts for turns, lift unloads & reroutes",
+            checked = settings.watchTurnAlertsEnabled,
+            onCheckedChange = onWatchAlertsToggle
+        )
+
+        AnimatedVisibility(
+            visible = settings.watchTurnAlertsEnabled,
+            enter = if (reduceMotion) EnterTransition.None else expandVertically() + fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else shrinkVertically() + fadeOut()
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Watch Turn Alerts",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Garmin fēnix 7 buzz on Turns, Unload & Reroute",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Switch(
-                    checked = settings.watchTurnAlertsEnabled,
-                    onCheckedChange = onWatchAlertsToggle,
-                    colors = malamuteSwitchColors()
-                )
-            }
-
-            if (density.fontScale >= 1.2f) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Fenix7WatchBezelPreview(
-                        alertsEnabled = settings.watchTurnAlertsEnabled,
-                        formattedAlert = formattedAlert
-                    )
-                    WatchSampleAndFormatColumn(
-                        sampleKind = sampleKind,
-                        formattedAlert = formattedAlert,
-                        alertsEnabled = settings.watchTurnAlertsEnabled,
-                        watchFormat = settings.watchFormat,
-                        onSampleKindChange = onSampleKindChange,
-                        onWatchFormatChange = onWatchFormatChange
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Fenix7WatchBezelPreview(
-                        alertsEnabled = settings.watchTurnAlertsEnabled,
-                        formattedAlert = formattedAlert
-                    )
-                    WatchSampleAndFormatColumn(
-                        sampleKind = sampleKind,
-                        formattedAlert = formattedAlert,
-                        alertsEnabled = settings.watchTurnAlertsEnabled,
-                        watchFormat = settings.watchFormat,
-                        onSampleKindChange = onSampleKindChange,
-                        onWatchFormatChange = onWatchFormatChange,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // 2-line Fenix 7 Setup Checklist (matching DESIGN.md §5) + DND helper
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (isDark) MalamuteColors.NightSubbar else MalamuteColors.PorcelainSubbar
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Fenix 7: enable Smart Notifications > During Activity > Apps (not Calls & Texts only), and allow Malamute to bypass phone Do Not Disturb.",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 11.5.sp,
-                            lineHeight = 15.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = onOpenNotificationSettings,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (density.fontScale >= 1.2f) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
+                        WatchBezelPreview(
+                            alertsEnabled = settings.watchTurnAlertsEnabled,
+                            formattedAlert = formattedAlert
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Notification & DND Settings",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
+                        WatchSampleSegmentedControl(
+                            sampleKind = sampleKind,
+                            onSampleKindChange = onSampleKindChange,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        WatchBezelPreview(
+                            alertsEnabled = settings.watchTurnAlertsEnabled,
+                            formattedAlert = formattedAlert
+                        )
+                        WatchSampleSegmentedControl(
+                            sampleKind = sampleKind,
+                            onSampleKindChange = onSampleKindChange,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                SettingsSwitchRow(
+                    title = "Show Difficulty Symbols",
+                    subtitle = "Might not work on all watches",
+                    checked = settings.watchFormat == WatchNotificationFormat.EMOJI_DIFFICULTY,
+                    onCheckedChange = { enabled ->
+                        onWatchFormatChange(
+                            if (enabled) WatchNotificationFormat.EMOJI_DIFFICULTY else WatchNotificationFormat.CLEAN_TEXT
+                        )
+                    }
+                )
             }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onOpenNotificationSettings)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.NotificationsActive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "Notification & DND Settings",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        SettingsDisclosureRow(
+            title = "Watch setup tips",
+            expanded = watchTipsExpanded,
+            onClick = onToggleWatchTips
+        )
+
+        AnimatedVisibility(
+            visible = watchTipsExpanded,
+            enter = if (reduceMotion) EnterTransition.None else expandVertically() + fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else shrinkVertically() + fadeOut()
+        ) {
+            Text(
+                text = "Enable app notifications during activities in your watch or companion app (not calls & texts only), and allow Malamute to bypass Do Not Disturb.",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
 
 @Composable
-private fun Fenix7WatchBezelPreview(
+private fun WatchBezelPreview(
     alertsEnabled: Boolean,
-    formattedAlert: com.malamute.ski.nav.FormattedWatchAlert?
+    formattedAlert: FormattedWatchAlert?
 ) {
     val baseDensity = LocalDensity.current
+    val watchA11yDesc = if (!alertsEnabled || formattedAlert == null) {
+        "Watch preview: Alerts muted"
+    } else {
+        "Watch preview: ${formattedAlert.title}, ${formattedAlert.body}"
+    }
 
     CompositionLocalProvider(
         LocalDensity provides Density(
@@ -665,75 +748,78 @@ private fun Fenix7WatchBezelPreview(
     ) {
         Box(
             modifier = Modifier
-                .size(136.dp)
+                .size(112.dp)
                 .clip(CircleShape)
                 .background(MalamuteColors.WatchBezelOuter)
-                .border(2.dp, MalamuteColors.WatchBezelBorder, CircleShape),
+                .border(2.dp, MalamuteColors.WatchBezelBorder, CircleShape)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = watchA11yDesc
+                },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val rOuter = size.minDimension / 2f
-                val rInner = rOuter - 7.dp.toPx()
+                val rInner = rOuter - 5.5.dp.toPx()
                 drawCircle(
                     color = MalamuteColors.WatchBezelInner,
                     radius = rInner,
-                    style = Stroke(width = 3.5.dp.toPx())
+                    style = Stroke(width = 3.dp.toPx())
                 )
                 for (i in 0 until 12) {
                     val angle = Math.toRadians(i * 30.0)
                     val p1 = Offset(
-                        x = center.x + (rOuter - 2.5.dp.toPx()) * cos(angle).toFloat(),
-                        y = center.y + (rOuter - 2.5.dp.toPx()) * sin(angle).toFloat()
+                        x = center.x + (rOuter - 2.dp.toPx()) * cos(angle).toFloat(),
+                        y = center.y + (rOuter - 2.dp.toPx()) * sin(angle).toFloat()
                     )
                     val p2 = Offset(
-                        x = center.x + (rOuter - 7.dp.toPx()) * cos(angle).toFloat(),
-                        y = center.y + (rOuter - 7.dp.toPx()) * sin(angle).toFloat()
+                        x = center.x + (rOuter - 5.5.dp.toPx()) * cos(angle).toFloat(),
+                        y = center.y + (rOuter - 5.5.dp.toPx()) * sin(angle).toFloat()
                     )
                     drawLine(
                         color = if (i % 3 == 0) MalamuteColors.WatchTextMuted else MalamuteColors.WatchTickMuted,
                         start = p1,
                         end = p2,
-                        strokeWidth = if (i % 3 == 0) 2.dp.toPx() else 1.dp.toPx()
+                        strokeWidth = if (i % 3 == 0) 1.5.dp.toPx() else 1.dp.toPx()
                     )
                 }
             }
 
             Box(
                 modifier = Modifier
-                    .size(116.dp)
+                    .size(96.dp)
                     .clip(CircleShape)
                     .background(MalamuteColors.WatchMipScreen)
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (!alertsEnabled || formattedAlert == null) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "WATCH OFF",
                             color = MalamuteColors.WatchTextMuted,
-                            fontSize = 10.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.Center
                         )
                         Text(
                             text = "Alerts muted",
                             color = MalamuteColors.WatchTextDim,
-                            fontSize = 9.5.sp,
+                            fontSize = 8.5.sp,
                             textAlign = TextAlign.Center
                         )
                     }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "MALAMUTE",
                             color = MalamuteColors.AlpenglowNight,
-                            fontSize = 8.sp,
+                            fontSize = 7.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.08.em,
                             maxLines = 1
@@ -741,29 +827,31 @@ private fun Fenix7WatchBezelPreview(
                         Text(
                             text = formattedAlert.title,
                             color = Color.White,
-                            fontSize = 11.5.sp,
-                            lineHeight = 13.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             fontFamily = FontFamily.SansSerif,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 11.5.sp,
+                                fontSize = 10.sp,
+                                lineHeight = 11.5.sp,
                                 fontFeatureSettings = "tnum"
                             )
                         )
                         Text(
                             text = formattedAlert.body,
                             color = MalamuteColors.WatchTextSecondary,
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.5.sp,
+                            fontSize = 8.5.sp,
+                            lineHeight = 10.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 9.5.sp,
+                                fontSize = 8.5.sp,
+                                lineHeight = 10.sp,
                                 fontFeatureSettings = "tnum"
                             )
                         )
@@ -775,124 +863,18 @@ private fun Fenix7WatchBezelPreview(
 }
 
 @Composable
-private fun WatchSampleAndFormatColumn(
+private fun WatchSampleSegmentedControl(
     sampleKind: WatchPreviewSample,
-    formattedAlert: com.malamute.ski.nav.FormattedWatchAlert?,
-    alertsEnabled: Boolean,
-    watchFormat: WatchNotificationFormat,
     onSampleKindChange: (WatchPreviewSample) -> Unit,
-    onWatchFormatChange: (WatchNotificationFormat) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    MalamuteSegmentedControl(
+        options = WatchPreviewSample.entries.map { SegmentedOption(it, it.label) },
+        selected = sampleKind,
+        onSelect = onSampleKindChange,
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            for (sample in WatchPreviewSample.entries) {
-                val selected = sample == sampleKind
-                // 48dp touch envelope wrapping 36dp visual capsule
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clickable { onSampleKindChange(sample) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 36.dp),
-                        shape = CircleShape,
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background,
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        )
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = sample.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold
-                                ),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (fmt in WatchNotificationFormat.entries) {
-                val selected = watchFormat == fmt
-                Surface(
-                    onClick = { onWatchFormatChange(fmt) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    )
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = fmt.label,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
-        val countSummary = if (alertsEnabled && formattedAlert != null) {
-            "${formattedAlert.title.length}/26 title · ${formattedAlert.body.length}/55 body"
-        } else {
-            "Channel 2 suppressed"
-        }
-        Text(
-            text = countSummary,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum"
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+        compact = true
+    )
 }
 
 @Composable
@@ -900,54 +882,86 @@ private fun RiderProfileLinkRow(
     riderProfile: RiderProfile,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Icon(
+            imageVector = Icons.Default.Person,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Person,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+            Text(
+                text = "Rider Profile",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Rider Profile",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "${riderProfile.riderType.displayLabel} · Max ${riderProfile.maxDifficulty.displayLabel} · ${riderProfile.queueWaitPreset.shortLabel}",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 12.sp,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Open Rider Profile",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            Text(
+                text = "${riderProfile.riderType.displayLabel} · Max ${riderProfile.maxDifficulty.displayLabel} · ${riderProfile.queueWaitPreset.shortLabel}",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open Rider Profile",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun SettingsDisclosureRow(
+    title: String,
+    expanded: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -970,25 +984,25 @@ private fun SettingsSwitchRow(
             )
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.5.sp
+                    fontSize = 15.sp
                 ),
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -1000,46 +1014,6 @@ private fun SettingsSwitchRow(
             onCheckedChange = null,
             colors = malamuteSwitchColors()
         )
-    }
-}
-
-@Composable
-private fun SettingsSegmentPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        )
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 

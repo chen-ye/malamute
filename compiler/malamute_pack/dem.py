@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import math
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -72,47 +74,86 @@ def fetch_terrarium_tiles(
     zooms: list[int],
     cache_dir: Path,
     timeout_s: float = 30.0,
+    max_workers: int = 8,
 ) -> list[Path]:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    downloaded: list[Path] = []
-    with httpx.Client(timeout=timeout_s, follow_redirects=True) as client:
-        for z in zooms:
-            for _, x, y in tiles_for_bbox(bbox, z):
-                tile_path = cache_dir / str(z) / str(x) / f"{y}.png"
-                if tile_path.exists() and tile_path.stat().st_size > 0:
-                    downloaded.append(tile_path)
+    all_paths: list[Path] = []
+    missing_tasks: list[tuple[int, int, int, Path]] = []
+    seen_tiles: set[tuple[int, int, int]] = set()
+    for z in zooms:
+        for _, x, y in tiles_for_bbox(bbox, z):
+            tile_path = cache_dir / str(z) / str(x) / f"{y}.png"
+            all_paths.append(tile_path)
+            key = (z, x, y)
+            if key in seen_tiles:
+                continue
+            seen_tiles.add(key)
+            if not (tile_path.exists() and tile_path.stat().st_size > 0):
+                missing_tasks.append((z, x, y, tile_path))
+
+    if not missing_tasks:
+        return all_paths
+
+    for parent in {tile_path.parent for _, _, _, tile_path in missing_tasks}:
+        parent.mkdir(parents=True, exist_ok=True)
+
+    total_missing = len(missing_tasks)
+    completed = 0
+    progress_lock = threading.Lock()
+
+    def _download_one(client: httpx.Client, task: tuple[int, int, int, Path]) -> None:
+        nonlocal completed
+        z, x, y, tile_path = task
+        url = TERRARIUM_URL.format(z=z, x=x, y=y)
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = client.get(url)
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    last_err = httpx.HTTPStatusError(
+                        f"Terrarium tile {url} returned HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                    if attempt < 2:
+                        time.sleep(1.5 * (attempt + 1))
                     continue
-                tile_path.parent.mkdir(parents=True, exist_ok=True)
-                url = TERRARIUM_URL.format(z=z, x=x, y=y)
-                last_err: Exception | None = None
-                for attempt in range(3):
-                    try:
-                        resp = client.get(url)
-                        if resp.status_code in (429, 500, 502, 503, 504):
-                            last_err = httpx.HTTPStatusError(
-                                f"Terrarium tile {url} returned HTTP {resp.status_code}",
-                                request=resp.request,
-                                response=resp,
-                            )
-                            if attempt < 2:
-                                time.sleep(1.5 * (attempt + 1))
-                            continue
-                        resp.raise_for_status()
-                        tmp_path = tile_path.with_name(f".{tile_path.name}.tmp")
-                        tmp_path.write_bytes(resp.content)
-                        tmp_path.replace(tile_path)
-                        downloaded.append(tile_path)
-                        last_err = None
-                        break
-                    except httpx.HTTPStatusError as exc:
-                        raise exc
-                    except httpx.HTTPError as exc:
-                        last_err = exc
-                        if attempt < 2:
-                            time.sleep(1.5 * (attempt + 1))
-                if last_err is not None:
-                    raise last_err
-    return downloaded
+                resp.raise_for_status()
+                tmp_path = tile_path.with_name(f".{tile_path.name}.{threading.get_ident()}.tmp")
+                try:
+                    tmp_path.write_bytes(resp.content)
+                    tmp_path.replace(tile_path)
+                except BaseException:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+                last_err = None
+                break
+            except httpx.HTTPStatusError as exc:
+                raise exc
+            except httpx.HTTPError as exc:
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+        with progress_lock:
+            completed += 1
+            if completed == total_missing or completed % 25 == 0:
+                print(f"  DEM tiles: {completed}/{total_missing} downloaded", flush=True)
+
+    workers = max(1, min(max_workers, total_missing))
+    with httpx.Client(timeout=timeout_s, follow_redirects=True) as client:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_download_one, client, task) for task in missing_tasks]
+            try:
+                for fut in as_completed(futures):
+                    fut.result()
+            except BaseException:
+                for fut in futures:
+                    fut.cancel()
+                raise
+
+    return all_paths
 
 
 class ElevationSampler:
