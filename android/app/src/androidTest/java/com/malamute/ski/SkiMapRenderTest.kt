@@ -1,0 +1,898 @@
+package com.malamute.ski
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.malamute.ski.graph.DifficultyTier
+import com.malamute.ski.graph.EdgeKind
+import com.malamute.ski.graph.GraphOverlay
+import com.malamute.ski.graph.SkiGraphStore
+import com.malamute.ski.map.MapCameraMode
+import com.malamute.ski.map.MapLightingMode
+import com.malamute.ski.map.SkiMapView
+import com.malamute.ski.map.emptyPackStyleJson
+import com.malamute.ski.pack.PackExtractor
+import com.malamute.ski.routing.RiderProfile
+import com.malamute.ski.routing.RouteDestination
+import com.malamute.ski.routing.RouteOrigin
+import com.malamute.ski.routing.RouteStepBuilder
+import com.malamute.ski.routing.SkiRouter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@RunWith(AndroidJUnit4::class)
+class SkiMapRenderTest {
+
+    @Test
+    fun offlineMbtilesAndTerrariumHillshadeRenderWithPixelDiffs() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val packDir = PackExtractor.packDirectory(context.filesDir, "fixture-resort", "m1-test")
+        if (packDir.exists()) packDir.deleteRecursively()
+        packDir.mkdirs()
+
+        FixtureMbtilesBuilder.buildVectorMbtiles(File(packDir, "vector.mbtiles"))
+        FixtureMbtilesBuilder.buildDemMbtiles(File(packDir, "terrain_dem.mbtiles"))
+        val extracted = PackExtractor.finalizeStyles(context, "fixture-resort", "m1-test", packDir)
+        val aerialTemplate = context.assets.open("styles/style_aerial.json").bufferedReader().use { it.readText() }
+        val aerialStyleFile = File(packDir, "style_aerial.json").apply {
+            writeText(PackExtractor.renderStyleTemplate(aerialTemplate, packDir))
+        }
+
+        var styleUri by mutableStateOf(android.net.Uri.fromFile(extracted.daylightStyleFile).toString())
+        var lightingMode by mutableStateOf(MapLightingMode.DAYLIGHT)
+        var isNight by mutableStateOf(false)
+        var cameraMode by mutableStateOf(MapCameraMode.FOLLOW_NORTH_UP)
+        var zoom by mutableDoubleStateOf(13.0)
+        var courseBearing by mutableDoubleStateOf(0.0)
+        var hillshadeVisible by mutableStateOf(true)
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+        val failRef = AtomicReference<String?>(null)
+
+        try {
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        SkiMapView(
+                            styleUri = styleUri,
+                            cameraMode = cameraMode,
+                            center = LatLng(FixtureMbtilesBuilder.CENTER_LAT, FixtureMbtilesBuilder.CENTER_LON),
+                            zoom = zoom,
+                            courseBearing = courseBearing,
+                            hillshadeVisible = hillshadeVisible,
+                            isNight = isNight,
+                            lightingMode = lightingMode,
+                            onMapReady = { mv, map ->
+                                mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
+                                mapViewRef = mv
+                                mapRef = map
+                                mapReadyLatch.countDown()
+                            }
+                        )
+                    }
+                }
+
+            assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+            val mv = mapViewRef!!
+            val map = mapRef!!
+            waitForStyleLoaded(map)
+            waitForMapRender(mv, map)
+            assertNull("MapLibre failed loading map: ${failRef.get()}", failRef.get())
+
+            // 1. Daylight + Hillshade ON + North-Up at z13
+            val bmpDayHillshade = captureSnapshot(map)
+            val variance = computeLuminanceVariance(bmpDayHillshade)
+            assertTrue("Expected non-blank pixel variance on daylight map (variance=$variance)", variance > 1.0)
+            assertEquals(0.0, getCameraTilt(map), 0.01)
+
+            // 1b. Verify all 34 cartography layers, 22 sprite bitmaps, and Wave 2/5 overlay z-ordering load cleanly
+            val expectedBaseLayers = listOf(
+                "background",
+                "glacier-fill",
+                "glacier-edge",
+                "scree-fill",
+                "scree-edge",
+                "bare-rock-fill",
+                "bare-rock-edge",
+                "trees",
+                "trees-edge",
+                "runs-corridor",
+                "terrain-hillshade",
+                "bowls-fill",
+                "bowls-outline",
+                "contours-minor",
+                "contours",
+                "contours-labels",
+                "cliffs-casing",
+                "cliffs-line",
+                "cliffs-teeth",
+                "runs-halo",
+                "runs-stroke",
+                "runs-double-black-dash",
+                "lifts-casing",
+                "lifts-gondola",
+                "lifts",
+                "lifts-surface",
+                "lifts-arrows",
+                "bowls-labels",
+                "runs-badges",
+                "runs-labels",
+                "lifts-labels",
+                "pois-secondary-labels",
+                "pois-labels",
+                "peaks-labels"
+            )
+            assertEquals(34, expectedBaseLayers.size)
+            val expectedSprites = listOf(
+                "diff-na-green",
+                "diff-na-blue",
+                "diff-na-black",
+                "diff-na-double-black",
+                "diff-na-park",
+                "diff-eu-green",
+                "diff-eu-blue",
+                "diff-eu-red",
+                "diff-eu-black",
+                "diff-eu-park",
+                "lift-uphill-chevron",
+                "peak-triangle",
+                "lodge-marker",
+                "lifts-arrows-aerial",
+                "peak-triangle-aerial",
+                "lodge-marker-aerial",
+                "closed-pill-badge",
+                "avoided-pill-badge",
+                "route-chevron",
+                "dest-pin",
+                "origin-puck",
+                "origin-puck-dir"
+            )
+            assertEquals(22, expectedSprites.size)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val style = map.style!!
+                val layerIds = style.layers.map { it.id }
+                val baseIndices = expectedBaseLayers.map { id ->
+                    val idx = layerIds.indexOf(id)
+                    assertTrue("Missing base cartography layer '$id' in $layerIds", idx >= 0)
+                    idx
+                }
+                assertEquals("Base cartography layer order mismatch", baseIndices.sorted(), baseIndices)
+                for (spriteId in expectedSprites) {
+                    assertTrue("Missing sprite image '$spriteId'", style.getImage(spriteId) != null)
+                }
+                val activeCoreIdx = layerIds.indexOf("active-route-core")
+                val activeLiftCoreIdx = layerIds.indexOf("active-route-lift-core")
+                val activeCasingIdx = layerIds.indexOf("active-route-casing")
+                assertTrue(
+                    "active-route-casing must sit above lifts",
+                    activeCasingIdx > layerIds.indexOf("lifts")
+                )
+                assertTrue(
+                    "active-route-core must sit below bowls-labels",
+                    activeCoreIdx < layerIds.indexOf("bowls-labels")
+                )
+                assertTrue(
+                    "active-route-core must sit below runs-badges",
+                    activeCoreIdx < layerIds.indexOf("runs-badges")
+                )
+                assertTrue(
+                    "active-route-core must sit below runs-labels",
+                    activeCoreIdx < layerIds.indexOf("runs-labels")
+                )
+                assertTrue(
+                    "active-route-core must sit below lifts-labels",
+                    activeCoreIdx < layerIds.indexOf("lifts-labels")
+                )
+                assertTrue(
+                    "active-route-lift-core must sit below lifts-labels",
+                    activeLiftCoreIdx < layerIds.indexOf("lifts-labels")
+                )
+                assertTrue(
+                    "closed-edges-badge must sit above peaks-labels",
+                    layerIds.indexOf("closed-edges-badge") > layerIds.indexOf("peaks-labels")
+                )
+                assertTrue(
+                    "avoided-edges-badge must sit above peaks-labels",
+                    layerIds.indexOf("avoided-edges-badge") > layerIds.indexOf("peaks-labels")
+                )
+                assertTrue(
+                    "route-pins-layer must sit above peaks-labels",
+                    layerIds.indexOf("route-pins-layer") > layerIds.indexOf("peaks-labels")
+                )
+                assertTrue(
+                    "route-origin-dir-layer must sit above peaks-labels",
+                    layerIds.indexOf("route-origin-dir-layer") > layerIds.indexOf("peaks-labels")
+                )
+            }
+            val bmpWithLabels = captureSnapshot(map)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val style = map.style!!
+                for (lid in listOf("contours-labels", "runs-labels", "lifts-labels", "pois-labels")) {
+                    style.getLayer(lid)?.setProperties(PropertyFactory.visibility(Property.NONE))
+                }
+            }
+            waitForMapRender(mv, map)
+            val bmpNoLabels = captureSnapshot(map)
+            val labelsDiff = meanAbsPixelDiff(bmpWithLabels, bmpNoLabels)
+            assertTrue("Expected measurable diff from offline SDF map labels (diff=$labelsDiff)", labelsDiff > 0.1)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val style = map.style!!
+                for (lid in listOf("contours-labels", "runs-labels", "lifts-labels", "pois-labels")) {
+                    style.getLayer(lid)?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+                }
+            }
+            waitForMapRender(mv, map)
+
+            // 2. Toggle Hillshade OFF -> measurable pixel diff
+            hillshadeVisible = false
+            waitForMapRender(mv, map)
+            val bmpDayNoHillshade = captureSnapshot(map)
+            val hillshadeDiff = meanAbsPixelDiff(bmpDayHillshade, bmpDayNoHillshade)
+            assertTrue("Expected measurable diff when toggling hillshade (diff=$hillshadeDiff)", hillshadeDiff > 0.3)
+
+            // 3. Toggle Contours OFF -> measurable pixel diff
+            hillshadeVisible = true
+            waitForMapRender(mv, map)
+            val bmpWithContours = captureSnapshot(map)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                map.style?.getLayer("contours")?.setProperties(PropertyFactory.visibility(Property.NONE))
+            }
+            waitForMapRender(mv, map)
+            val bmpNoContours = captureSnapshot(map)
+            val contoursDiff = meanAbsPixelDiff(bmpWithContours, bmpNoContours)
+            assertTrue("Expected measurable diff when toggling contours (diff=$contoursDiff)", contoursDiff > 0.1)
+
+            // 4. Overview zoom z11.0 (Terrarium z10..z13) -> hillshade toggle still produces diff
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                map.style?.getLayer("contours")?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+            }
+            zoom = 11.0
+            waitForMapRender(mv, map)
+            val bmpZ11Hillshade = captureSnapshot(map)
+            hillshadeVisible = false
+            waitForMapRender(mv, map)
+            val bmpZ11NoHillshade = captureSnapshot(map)
+            val z11HillshadeDiff = meanAbsPixelDiff(bmpZ11Hillshade, bmpZ11NoHillshade)
+            assertTrue("Expected measurable hillshade diff at z11.0 (diff=$z11HillshadeDiff)", z11HillshadeDiff > 0.3)
+
+            // 5. Flat-Light/Night style -> measurable pixel diff
+            hillshadeVisible = true
+            zoom = 13.0
+            val prevDayStyle = getStyleInstance(map)
+            isNight = true
+            lightingMode = MapLightingMode.FLAT_LIGHT
+            styleUri = android.net.Uri.fromFile(extracted.flatlightStyleFile).toString()
+            waitForStyleLoaded(map, previousStyle = prevDayStyle)
+            waitForMapRender(mv, map)
+            val bmpNight = captureSnapshot(map)
+            val lightingDiff = meanAbsPixelDiff(bmpDayHillshade, bmpNight)
+            assertTrue("Expected measurable diff between daylight and flatlight (diff=$lightingDiff)", lightingDiff > 10.0)
+
+            // 6. Toggle FOLLOW_COURSE_UP (bearing 45.0) vs FOLLOW_NORTH_UP (bearing 0.0) with pitch == 0.0
+            courseBearing = 45.0
+            cameraMode = MapCameraMode.FOLLOW_COURSE_UP
+            waitForMapRender(mv, map)
+            assertEquals(0.0, getCameraTilt(map), 0.01)
+            val bmpCourseUp = captureSnapshot(map)
+            val bearingDiff = meanAbsPixelDiff(bmpNight, bmpCourseUp)
+            assertTrue("Expected measurable diff between North-Up and Course-Up (diff=$bearingDiff)", bearingDiff > 0.5)
+
+            // 7. Aerial style -> aerial-source & aerial-imagery above background, hillshade NONE, 34 layers + aerial sprites, pixel diff
+            val prevNightStyle = getStyleInstance(map)
+            cameraMode = MapCameraMode.FOLLOW_NORTH_UP
+            courseBearing = 0.0
+            isNight = false
+            lightingMode = MapLightingMode.AERIAL
+            styleUri = android.net.Uri.fromFile(aerialStyleFile).toString()
+            waitForStyleLoaded(map, previousStyle = prevNightStyle)
+            waitForStyleCondition(map) { style ->
+                style.getSource("aerial-source") != null && style.getLayer("aerial-imagery") != null
+            }
+            waitForMapRender(mv, map)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val style = map.style!!
+                val layerIds = style.layers.map { it.id }
+                assertTrue("Missing aerial-source", style.getSource("aerial-source") != null)
+                assertTrue("Missing aerial-imagery", style.getLayer("aerial-imagery") != null)
+                assertTrue(
+                    "aerial-imagery must sit above background",
+                    layerIds.indexOf("aerial-imagery") > layerIds.indexOf("background")
+                )
+                assertEquals(
+                    "terrain-hillshade must have visibility == NONE in Aerial mode",
+                    Property.NONE,
+                    style.getLayer("terrain-hillshade")?.visibility?.value
+                )
+                val aerialBaseIndices = expectedBaseLayers.map { id ->
+                    val idx = layerIds.indexOf(id)
+                    assertTrue("Missing base cartography layer '$id' in Aerial style", idx >= 0)
+                    idx
+                }
+                assertEquals("Aerial base cartography layer order mismatch", aerialBaseIndices.sorted(), aerialBaseIndices)
+                for (spriteId in expectedSprites) {
+                    assertTrue("Missing sprite image '$spriteId' in Aerial style", style.getImage(spriteId) != null)
+                }
+            }
+            val bmpAerial = captureSnapshot(map)
+            val aerialVsDayDiff = meanAbsPixelDiff(bmpDayHillshade, bmpAerial)
+            val aerialVsNightDiff = meanAbsPixelDiff(bmpNight, bmpAerial)
+            assertTrue("Expected measurable diff between Aerial and Daylight (diff=$aerialVsDayDiff)", aerialVsDayDiff > 10.0)
+            assertTrue("Expected measurable diff between Aerial and Night (diff=$aerialVsNightDiff)", aerialVsNightDiff > 1.0)
+            }
+        } finally {
+            packDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cameraPaddingResetsAcrossExplorePreviewAndCourseUpTransitions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val packDir = PackExtractor.packDirectory(context.filesDir, "fixture-resort", "m2-pad-test")
+        if (packDir.exists()) packDir.deleteRecursively()
+        packDir.mkdirs()
+
+        FixtureMbtilesBuilder.buildVectorMbtiles(File(packDir, "vector.mbtiles"))
+        FixtureMbtilesBuilder.buildDemMbtiles(File(packDir, "terrain_dem.mbtiles"))
+        val extracted = PackExtractor.finalizeStyles(context, "fixture-resort", "m2-pad-test", packDir)
+
+        val styleUri = android.net.Uri.fromFile(extracted.daylightStyleFile).toString()
+        var cameraMode by mutableStateOf(MapCameraMode.FOLLOW_NORTH_UP)
+        var isNavigating by mutableStateOf(false)
+        var previewBounds by mutableStateOf<LatLngBounds?>(null)
+        var inPlaceBearingTarget by mutableStateOf<Pair<Int, Double>?>(null)
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+
+        val routePreviewBounds = LatLngBounds.Builder()
+            .include(LatLng(FixtureMbtilesBuilder.CENTER_LAT - 0.01, FixtureMbtilesBuilder.CENTER_LON - 0.01))
+            .include(LatLng(FixtureMbtilesBuilder.CENTER_LAT + 0.01, FixtureMbtilesBuilder.CENTER_LON + 0.01))
+            .build()
+
+        try {
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        SkiMapView(
+                            styleUri = styleUri,
+                            cameraMode = cameraMode,
+                            center = LatLng(FixtureMbtilesBuilder.CENTER_LAT, FixtureMbtilesBuilder.CENTER_LON),
+                            zoom = 13.0,
+                            courseBearing = 0.0,
+                            isNavigating = isNavigating,
+                            previewBounds = previewBounds,
+                            topOverlayPaddingPx = 240,
+                            bottomOverlayPaddingPx = 180,
+                            previewTopPaddingPx = 180,
+                            previewBottomPaddingPx = 760,
+                            inPlaceBearingTarget = inPlaceBearingTarget,
+                            onMapReady = { mv, map ->
+                                mapViewRef = mv
+                                mapRef = map
+                                mapReadyLatch.countDown()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+                val mv = mapViewRef!!
+                val map = mapRef!!
+                waitForStyleLoaded(map)
+                waitForMapRender(mv, map)
+
+                var viewH = 0
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    viewH = mv.height
+                }
+                assertTrue("Expected positive MapView height (got $viewH)", viewH > 600)
+
+                // 1. Explore FOLLOW_NORTH_UP -> [0.0, 240.0, 0.0, 180.0]
+                waitForCameraCondition(map) { cam ->
+                    val pad = cam.padding
+                    pad != null &&
+                        abs(pad[0] - 0.0) < 0.5 &&
+                        abs(pad[1] - 240.0) < 0.5 &&
+                        abs(pad[2] - 0.0) < 0.5 &&
+                        abs(pad[3] - 180.0) < 0.5
+                }
+
+                // 2. Switch to RoutePreview (previewBounds != null) -> applies RoutePreview bounds padding cleanly
+                val density = context.resources.displayMetrics.density
+                val expectedPreviewLeft = (36f * density).roundToInt().toDouble()
+                val expectedPreviewRight = (68f * density).roundToInt().toDouble()
+                val expectedPreviewTop = maxOf(180 + (28f * density).roundToInt(), (64f * density).roundToInt()).toDouble()
+                val expectedPreviewBottom = maxOf(760 + (24f * density).roundToInt(), (64f * density).roundToInt()).toDouble()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    previewBounds = routePreviewBounds
+                }
+                waitForCameraCondition(map) { cam ->
+                    val pad = cam.padding
+                    pad != null &&
+                        abs(pad[0] - expectedPreviewLeft) < 1.5 &&
+                        abs(pad[1] - expectedPreviewTop) < 1.5 &&
+                        abs(pad[2] - expectedPreviewRight) < 1.5 &&
+                        abs(pad[3] - expectedPreviewBottom) < 1.5
+                }
+
+                // 3. Clear previewBounds, enter Active Nav FOLLOW_COURSE_UP -> top padding = 240 + round(0.36 * (viewH - 240 - 180))
+                val expectedCourseUpTop = 240.0 + (0.36 * (viewH - 240 - 180)).roundToInt().toDouble()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    previewBounds = null
+                    isNavigating = true
+                    cameraMode = MapCameraMode.FOLLOW_COURSE_UP
+                }
+                waitForCameraCondition(map) { cam ->
+                    val pad = cam.padding
+                    pad != null &&
+                        abs(pad[0] - 0.0) < 0.5 &&
+                        abs(pad[1] - expectedCourseUpTop) < 1.5 &&
+                        abs(pad[2] - 0.0) < 0.5 &&
+                        abs(pad[3] - 180.0) < 0.5
+                }
+
+                // 4. Trigger inPlaceBearingTarget (1 to 90.0) -> bearing changes to 90.0 while preserving padding
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    inPlaceBearingTarget = 1 to 90.0
+                }
+                waitForCameraCondition(map) { cam ->
+                    val pad = cam.padding
+                    abs(cam.bearing - 90.0) < 0.5 &&
+                        pad != null &&
+                        abs(pad[0] - 0.0) < 0.5 &&
+                        abs(pad[1] - expectedCourseUpTop) < 1.5 &&
+                        abs(pad[2] - 0.0) < 0.5 &&
+                        abs(pad[3] - 180.0) < 0.5
+                }
+
+                // 5. Exit Nav (isNavigating = false, cameraMode = FOLLOW_NORTH_UP) -> resets back to [0.0, 240.0, 0.0, 180.0]
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    inPlaceBearingTarget = null
+                    isNavigating = false
+                    cameraMode = MapCameraMode.FOLLOW_NORTH_UP
+                }
+                waitForCameraCondition(map) { cam ->
+                    val pad = cam.padding
+                    pad != null &&
+                        abs(pad[0] - 0.0) < 0.5 &&
+                        abs(pad[1] - 240.0) < 0.5 &&
+                        abs(pad[2] - 0.0) < 0.5 &&
+                        abs(pad[3] - 180.0) < 0.5
+                }
+            }
+        } finally {
+            packDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun realWhistlerFullMountainPreviewBoundsRendersWithExpandedPadding() {
+        val testCtx = InstrumentationRegistry.getInstrumentation().context
+        val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+        val packsRoot = File(targetCtx.filesDir, "packs")
+        val extracted = testCtx.assets.open("whistler.skipack").use { input ->
+            PackExtractor.extractSkipack(targetCtx, input, verifyContentHash = true)
+        }
+        val whistler = SkiGraphStore.load(extracted.rootDir)
+        val adagioStart = whistler.edges.first { it.edgeKind == EdgeKind.RUN && it.name == "Adagio - Lower" }.coords.first()
+        val lot3 = whistler.pois.first { it.name == "Lot 3" }
+        val route = SkiRouter.route(
+            whistler,
+            RouteOrigin.SurfacePoint(adagioStart.lat, adagioStart.lon),
+            RouteDestination.PoiTarget(lot3),
+            RiderProfile(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
+        ).routes.first()
+        val bounds = LatLngBounds.Builder().apply {
+            route.geometry.forEach { include(LatLng(it.lat, it.lon)) }
+        }.build()
+
+        val styleUri = android.net.Uri.fromFile(extracted.daylightStyleFile).toString()
+        val displayH = targetCtx.resources.displayMetrics.heightPixels
+        val expandedSheetPadPx = (displayH * 0.54f).roundToInt()
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+        val failRef = AtomicReference<String?>(null)
+
+        try {
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        SkiMapView(
+                            styleUri = styleUri,
+                            cameraMode = MapCameraMode.FOLLOW_BASE_DOWN,
+                            center = LatLng(whistler.manifest.centerLat, whistler.manifest.centerLon),
+                            zoom = 13.0,
+                            graph = whistler,
+                            candidateRoutes = listOf(route),
+                            selectedRouteIndex = 0,
+                            pinnedLocation = lot3.let { com.malamute.ski.graph.GeoPoint(it.lat, it.lon) },
+                            userLocation = adagioStart,
+                            previewBounds = bounds,
+                            previewTopPaddingPx = 220,
+                            previewBottomPaddingPx = expandedSheetPadPx,
+                            baseDownBearing = whistler.baseDownBearingDeg,
+                            previewBearing = whistler.baseDownBearingDeg,
+                            onMapReady = { mv, map ->
+                                mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
+                                mapViewRef = mv
+                                mapRef = map
+                                mapReadyLatch.countDown()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+                val mv = mapViewRef!!
+                val map = mapRef!!
+                waitForStyleLoaded(map)
+                waitForCameraCondition(map) { cam ->
+                    cam.zoom >= 8.5 && cam.padding != null && cam.padding!![3] > 200.0
+                }
+                waitForMapRender(mv, map)
+                assertNull("MapLibre failed loading real Whistler map: ${failRef.get()}", failRef.get())
+
+                val bmp = captureSnapshot(map)
+                val variance = computeLuminanceVariance(bmp)
+                assertTrue(
+                    "Expected full-mountain Whistler RoutePreview map to render terrain/trails (variance=$variance)",
+                    variance > 1.0
+                )
+            }
+        } finally {
+            packsRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun graphOverlayAvoidedAndLiveClosedRenderWithSourceUpdatesAndPixelDiffs() {
+        val testCtx = InstrumentationRegistry.getInstrumentation().context
+        val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+        val packsRoot = File(targetCtx.filesDir, "packs")
+        if (packsRoot.exists()) packsRoot.deleteRecursively()
+
+        val extracted = testCtx.assets.open("mammoth.skipack").use { input ->
+            PackExtractor.extractSkipack(targetCtx, input, verifyContentHash = true)
+        }
+        val mammoth = SkiGraphStore.load(extracted.rootDir)
+        val runCandidates = mammoth.edges
+            .filter {
+                it.edgeKind == EdgeKind.RUN &&
+                    it.lengthM >= 250.0 &&
+                    !RouteStepBuilder.isUnnamedEntity(it.name) &&
+                    it.coords.size >= 2
+            }
+            .distinctBy { it.logicalEntityId }
+        val targetRun = runCandidates.first()
+        val secondRun = runCandidates.first { it.logicalEntityId != targetRun.logicalEntityId }
+        val midPt = targetRun.coords[targetRun.coords.size / 2]
+
+        val styleUri = android.net.Uri.fromFile(extracted.daylightStyleFile).toString()
+        var overlay by mutableStateOf(GraphOverlay())
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+        val failRef = AtomicReference<String?>(null)
+
+        try {
+            ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        SkiMapView(
+                            styleUri = styleUri,
+                            cameraMode = MapCameraMode.FOLLOW_NORTH_UP,
+                            center = LatLng(midPt.lat, midPt.lon),
+                            zoom = 14.5,
+                            graph = mammoth,
+                            graphOverlay = overlay,
+                            onMapReady = { mv, map ->
+                                mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
+                                mapViewRef = mv
+                                mapRef = map
+                                mapReadyLatch.countDown()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+                val mv = mapViewRef!!
+                val map = mapRef!!
+                waitForStyleLoaded(map)
+                waitForStyleCondition(map) { style ->
+                    style.getSourceAs<GeoJsonSource>("avoided-edges-source") != null &&
+                        style.getSourceAs<GeoJsonSource>("closed-edges-source") != null
+                }
+                waitForMapRender(mv, map)
+                assertNull("MapLibre failed loading Mammoth map: ${failRef.get()}", failRef.get())
+
+                val bmpBaseline = captureSnapshot(map)
+
+                // 1. Apply session avoided entity -> avoided-edges-source updates and renders pixel diff
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    overlay = GraphOverlay(avoidedEntityIds = setOf(targetRun.logicalEntityId))
+                }
+                waitForStyleCondition(map) { style ->
+                    val avoided = style.getSourceAs<GeoJsonSource>("avoided-edges-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    val closed = style.getSourceAs<GeoJsonSource>("closed-edges-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    avoided.isNotEmpty() && closed.isEmpty()
+                }
+                waitForMapRender(mv, map)
+                val bmpAvoided = captureSnapshot(map)
+                val avoidedDiff = meanAbsPixelDiff(bmpBaseline, bmpAvoided)
+                assertTrue(
+                    "Expected measurable pixel diff for avoided-edges-source (diff=$avoidedDiff)",
+                    avoidedDiff > 0.02
+                )
+
+                // 2. Switch same entity to liveClosedEntityIds -> closed-edges-source updates and renders crimson diff
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    overlay = GraphOverlay(liveClosedEntityIds = setOf(targetRun.logicalEntityId))
+                }
+                waitForStyleCondition(map) { style ->
+                    val avoided = style.getSourceAs<GeoJsonSource>("avoided-edges-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    val closed = style.getSourceAs<GeoJsonSource>("closed-edges-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    avoided.isEmpty() && closed.isNotEmpty()
+                }
+                waitForMapRender(mv, map)
+                val bmpClosed = captureSnapshot(map)
+                val closedVsBaseline = meanAbsPixelDiff(bmpBaseline, bmpClosed)
+                val closedVsAvoided = meanAbsPixelDiff(bmpAvoided, bmpClosed)
+                assertTrue(
+                    "Expected measurable pixel diff for closed-edges-source vs baseline (diff=$closedVsBaseline)",
+                    closedVsBaseline > 0.02
+                )
+                assertTrue(
+                    "Expected measurable pixel diff between avoided and live-closed overlays (diff=$closedVsAvoided)",
+                    closedVsAvoided > 0.02
+                )
+
+                // 3. Both avoidedEntityIds and liveClosedEntityIds active simultaneously
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    overlay = GraphOverlay(
+                        avoidedEntityIds = setOf(secondRun.logicalEntityId),
+                        liveClosedEntityIds = setOf(targetRun.logicalEntityId)
+                    )
+                }
+                waitForStyleCondition(map) { style ->
+                    val avoided = style.getSourceAs<GeoJsonSource>("avoided-edges-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    val closed = style.getSourceAs<GeoJsonSource>("closed-edges-source")
+                        ?.querySourceFeatures(null).orEmpty()
+                    avoided.isNotEmpty() && closed.isNotEmpty()
+                }
+            }
+        } finally {
+            packsRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun emptyPackColdStartDayAndAerialLoadWithoutMbtilesErrors() {
+        var lightingMode by mutableStateOf(MapLightingMode.DAYLIGHT)
+        var styleUri by mutableStateOf(emptyPackStyleJson(MapLightingMode.DAYLIGHT))
+        var mapViewRef: MapView? = null
+        var mapRef: MapLibreMap? = null
+        val mapReadyLatch = CountDownLatch(1)
+        val failRef = AtomicReference<String?>(null)
+
+        ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    SkiMapView(
+                        styleUri = styleUri,
+                        cameraMode = MapCameraMode.FOLLOW_NORTH_UP,
+                        center = LatLng(37.6308, -119.0326),
+                        zoom = 13.0,
+                        isNight = lightingMode == MapLightingMode.FLAT_LIGHT,
+                        lightingMode = lightingMode,
+                        onMapReady = { mv, map ->
+                            mv.addOnDidFailLoadingMapListener { err -> failRef.compareAndSet(null, err) }
+                            mapViewRef = mv
+                            mapRef = map
+                            mapReadyLatch.countDown()
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            assertTrue("Timed out waiting for MapLibreMap", mapReadyLatch.await(15, TimeUnit.SECONDS))
+            val mv = mapViewRef!!
+            val map = mapRef!!
+            waitForStyleLoaded(map)
+            waitForMapRender(mv, map)
+            assertNull("Clean empty-pack Daylight must not fail map load: ${failRef.get()}", failRef.get())
+
+            val prevStyle = getStyleInstance(map)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                lightingMode = MapLightingMode.AERIAL
+                styleUri = emptyPackStyleJson(MapLightingMode.AERIAL)
+            }
+            waitForStyleLoaded(map, previousStyle = prevStyle)
+            waitForStyleCondition(map) { style ->
+                style.getSource("aerial-source") != null && style.getLayer("aerial-imagery") != null
+            }
+            waitForMapRender(mv, map)
+            assertNull("Clean empty-pack Aerial must not fail map load: ${failRef.get()}", failRef.get())
+        }
+    }
+
+    private fun waitForStyleCondition(
+        map: MapLibreMap,
+        timeoutMs: Long = 5_000L,
+        predicate: (org.maplibre.android.maps.Style) -> Boolean
+    ) {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            var matched = false
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val style = map.style
+                matched = style != null && style.isFullyLoaded && predicate(style)
+            }
+            if (matched) return
+            Thread.sleep(50)
+        }
+        org.junit.Assert.fail("Timed out waiting for MapLibre style condition")
+    }
+
+    private fun waitForCameraCondition(
+        map: MapLibreMap,
+        timeoutMs: Long = 5_000L,
+        predicate: (org.maplibre.android.camera.CameraPosition) -> Boolean
+    ) {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var lastCam: org.maplibre.android.camera.CameraPosition? = null
+        while (System.currentTimeMillis() < deadline) {
+            var matched = false
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val cam = map.cameraPosition
+                lastCam = cam
+                matched = predicate(cam)
+            }
+            if (matched) return
+            Thread.sleep(50)
+        }
+        org.junit.Assert.fail(
+            "Timed out waiting for camera condition; last bearing=${lastCam?.bearing}, padding=${lastCam?.padding?.contentToString()}"
+        )
+    }
+
+    private fun getStyleInstance(map: MapLibreMap): org.maplibre.android.maps.Style? {
+        var style: org.maplibre.android.maps.Style? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            style = map.style
+        }
+        return style
+    }
+
+    private fun waitForStyleLoaded(
+        map: MapLibreMap,
+        previousStyle: org.maplibre.android.maps.Style? = null
+    ) {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            var loaded = false
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val cur = map.style
+                loaded = cur != null && cur !== previousStyle && cur.isFullyLoaded
+            }
+            if (loaded) return
+            Thread.sleep(100)
+        }
+        org.junit.Assert.fail("Timed out waiting for MapLibre style to load")
+    }
+
+    private fun waitForMapRender(mapView: MapView, map: MapLibreMap) {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        val latch = CountDownLatch(1)
+        val listener = MapView.OnDidFinishRenderingFrameListener { fully, _, _ ->
+            if (fully) latch.countDown()
+        }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            mapView.addOnDidFinishRenderingFrameListener(listener)
+            map.triggerRepaint()
+        }
+        assertTrue("Timed out waiting for MapView frame render", latch.await(5, TimeUnit.SECONDS))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            mapView.removeOnDidFinishRenderingFrameListener(listener)
+        }
+    }
+
+    private fun getCameraTilt(map: MapLibreMap): Double {
+        var tilt = -1.0
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            tilt = map.cameraPosition.tilt
+        }
+        return tilt
+    }
+
+    private fun captureSnapshot(map: MapLibreMap): Bitmap {
+        val latch = CountDownLatch(1)
+        var bitmap: Bitmap? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            map.snapshot { bmp ->
+                bitmap = bmp
+                latch.countDown()
+            }
+        }
+        assertTrue("Timed out waiting for MapLibreMap.snapshot()", latch.await(10, TimeUnit.SECONDS))
+        return bitmap!!
+    }
+
+    private fun computeLuminanceVariance(bmp: Bitmap): Double {
+        val w = bmp.width
+        val h = bmp.height
+        val step = 4
+        var sum = 0.0
+        var sumSq = 0.0
+        var count = 0
+        for (y in 0 until h step step) {
+            for (x in 0 until w step step) {
+                val p = bmp.getPixel(x, y)
+                val lum = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
+                sum += lum
+                sumSq += lum * lum
+                count++
+            }
+        }
+        val mean = sum / count
+        return (sumSq / count) - (mean * mean)
+    }
+
+    private fun meanAbsPixelDiff(a: Bitmap, b: Bitmap): Double {
+        val w = minOf(a.width, b.width)
+        val h = minOf(a.height, b.height)
+        val step = 4
+        var diffSum = 0.0
+        var count = 0
+        for (y in 0 until h step step) {
+            for (x in 0 until w step step) {
+                val pa = a.getPixel(x, y)
+                val pb = b.getPixel(x, y)
+                diffSum += abs(Color.red(pa) - Color.red(pb)) +
+                    abs(Color.green(pa) - Color.green(pb)) +
+                    abs(Color.blue(pa) - Color.blue(pb))
+                count += 3
+            }
+        }
+        return diffSum / count
+    }
+}

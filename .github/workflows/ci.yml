@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build-and-test:
+    name: Compiler, Unit Tests, Lint, and Debug APK
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          working-directory: compiler
+
+      - name: Cache geospatial CLI tools (tippecanoe, tile-join, pmtiles)
+        id: geo-tools-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/malamute-geo-tools
+          key: geo-tools-ubuntu-24.04-tippecanoe-2.79.0-pmtiles-v1.31.2
+
+      - name: Install geospatial CLI tools if cache missed
+        if: steps.geo-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libsqlite3-dev zlib1g-dev
+          tool_prefix="$HOME/.cache/malamute-geo-tools"
+          mkdir -p "$tool_prefix/bin"
+
+          tmpdir="$(mktemp -d)"
+          curl -fsSL https://github.com/felt/tippecanoe/archive/refs/tags/2.79.0.tar.gz -o "$tmpdir/tippecanoe.tar.gz"
+          printf '%s  %s\n' "b0fd9df49b6efc988288ea48774822c6de19eb48428017f27ee0b3b01d44f05d" "$tmpdir/tippecanoe.tar.gz" | sha256sum -c -
+          tar -xzf "$tmpdir/tippecanoe.tar.gz" -C "$tmpdir"
+          make -C "$tmpdir/tippecanoe-2.79.0" -j"$(nproc)"
+          make -C "$tmpdir/tippecanoe-2.79.0" PREFIX="$tool_prefix" install
+
+          curl -fsSL https://github.com/protomaps/go-pmtiles/releases/download/v1.31.2/go-pmtiles_1.31.2_Linux_x86_64.tar.gz -o "$tmpdir/pmtiles.tar.gz"
+          printf '%s  %s\n' "3ed7dbf4ec2e6dfe5e25b6f70d1ffc932729f93c86db353bf514dd71010a312f" "$tmpdir/pmtiles.tar.gz" | sha256sum -c -
+          tar -xzf "$tmpdir/pmtiles.tar.gz" -C "$tmpdir"
+          install -m 0755 "$tmpdir/pmtiles" "$tool_prefix/bin/pmtiles"
+          rm -rf "$tmpdir"
+
+      - name: Expose geospatial CLI tools on PATH
+        run: |
+          echo "$HOME/.cache/malamute-geo-tools/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cache/malamute-geo-tools/bin:$PATH"
+          command -v tippecanoe tile-join tippecanoe-decode pmtiles
+          tippecanoe -v
+          pmtiles version
+
+      - name: Install compiler dependencies and run pytest
+        working-directory: compiler
+        run: |
+          uv sync --extra dev --frozen
+          uv run pytest -v
+
+      - name: Cache Terrarium DEM tiles
+        uses: actions/cache@v6
+        with:
+          path: compiler/cache/dem
+          key: ${{ runner.os }}-dem-v1-${{ hashFiles('compiler/malamute_pack/resorts.py') }}
+          restore-keys: |
+            ${{ runner.os }}-dem-v1-
+
+      - name: Seed pinned OSM XMLs, fetch missing DEM tiles, and build .skipack bundles
+        working-directory: compiler
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import gzip
+          from pathlib import Path
+          Path("cache/osm").mkdir(parents=True, exist_ok=True)
+          for rid in ("mammoth", "palisades", "whistler"):
+              gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
+              Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
+          '
+          for rid in mammoth palisades whistler; do
+            uv run malamute-pack fetch "$rid" --cache-dir cache
+            uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build --patches "patches/${rid}.yaml"
+            uv run malamute-pack validate "build/${rid}.skipack"
+          done
+          uv run malamute-pack manifest --build-dir build --out build/manifest.json
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run unit tests, lint, and assemble debug APK
+        working-directory: android
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: malamute-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-and-lint-reports
+          path: |
+            android/app/build/reports/tests/testDebugUnitTest/
+            android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/lint-results-debug.xml
+          retention-days: 14
+          if-no-files-found: warn

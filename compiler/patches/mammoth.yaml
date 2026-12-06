@@ -1,0 +1,12 @@
+patches:
+  mammoth_saint_moritz_ref:
+    osm_safe: true
+    osm_type: way
+    osm_id: 87096639
+    expected_version: 4
+    endpoint_coords:
+      - [37.6469224, -119.03083]
+      - [37.6504543, -119.0359209]
+    tag_deltas:
+      "piste:ref": "SM"
+    note: "Verify Saint Moritz piste:ref tag"

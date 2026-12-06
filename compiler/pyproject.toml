@@ -1,0 +1,32 @@
+[project]
+name = "malamute-pack"
+version = "0.1.0"
+description = "Offline .skipack compiler and curation pipeline for Malamute"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "shapely==2.2.0",
+    "pygeoops==0.6.0",
+    "rustworkx==0.18.1",
+    "contourpy>=1.3.0",
+    "pyyaml>=6.0.2",
+    "numpy>=2.0.0",
+    "pillow>=10.4.0",
+    "click>=8.1.7",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+malamute-pack = "malamute_pack.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

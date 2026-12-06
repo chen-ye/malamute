@@ -1,0 +1,785 @@
+package com.malamute.ski.routing
+
+import com.malamute.ski.graph.BowlPolygon
+import com.malamute.ski.graph.EdgeKind
+import com.malamute.ski.graph.GeoPoint
+import com.malamute.ski.graph.GraphEdge
+import com.malamute.ski.graph.GraphNode
+import com.malamute.ski.graph.GraphOverlay
+import com.malamute.ski.graph.NodeKind
+import com.malamute.ski.graph.RawDifficulty
+import com.malamute.ski.graph.SkiGraph
+import kotlin.math.max
+import kotlin.math.min
+
+data class SnapCandidate(
+    val edge: GraphEdge,
+    val fractionT: Double,
+    val projectedPoint: GeoPoint,
+    val projectedEleM: Double,
+    val perpDistanceM: Double,
+    val segmentBearingDeg: Double,
+    val reversalAngleDeg: Double?,
+    val reversalPenaltyM: Double,
+    val uphillPenaltyM: Double,
+    val scoreM: Double,
+    val snapPenaltyCostS: Double
+)
+
+data class OutgoingVirtualEdge(
+    val toNodeIndex: Int,
+    val baseEdge: GraphEdge,
+    val isBowlInteriorShortcut: Boolean,
+    val tStart: Double,
+    val tEnd: Double,
+    val geometry: List<GeoPoint>,
+    val lengthM: Double,
+    val durationS: Double,
+    val eleDeltaM: Double,
+    val snapPenaltyCostS: Double,
+    val isMidLiftRoot: Boolean = false
+)
+
+data class IncomingVirtualEdge(
+    val fromNodeIndex: Int,
+    val baseEdge: GraphEdge,
+    val isBowlInteriorShortcut: Boolean,
+    val tStart: Double,
+    val tEnd: Double,
+    val geometry: List<GeoPoint>,
+    val lengthM: Double,
+    val durationS: Double,
+    val eleDeltaM: Double
+)
+
+data class DirectVirtualEdge(
+    val baseEdge: GraphEdge,
+    val isBowlInteriorDirect: Boolean,
+    val tStart: Double,
+    val tEnd: Double,
+    val geometry: List<GeoPoint>,
+    val lengthM: Double,
+    val durationS: Double,
+    val eleDeltaM: Double,
+    val snapPenaltyCostS: Double
+)
+
+data class SplitGraphQuery(
+    val originPoint: GeoPoint,
+    val destPoint: GeoPoint,
+    val originLabel: String,
+    val destLabel: String,
+    val originNodeIndexExact: Int? = null,
+    val destNodeIndexExact: Int? = null,
+    val outgoingFromOrigin: List<OutgoingVirtualEdge> = emptyList(),
+    val incomingToDest: List<IncomingVirtualEdge> = emptyList(),
+    val directEdges: List<DirectVirtualEdge> = emptyList(),
+    val originSnaps: List<SnapCandidate> = emptyList(),
+    val destSnaps: List<SnapCandidate> = emptyList(),
+    val forcedMidLiftCabinNodeIdx: Int? = null,
+    val forcedMidLiftEntityIds: Set<String> = emptySet(),
+    val failureReason: String? = null
+)
+
+object VirtualEdgeSplitter {
+    const val PISTE_MAX_SNAP_M = 50.0
+    const val WALK_MAX_SNAP_M = 200.0
+    private const val BOWL_UPHILL_MAX_M = 2.0
+    private const val BOWL_UPHILL_PENALTY = 8.0
+    private const val REVERSAL_ANGLE_THRESHOLD_DEG = 100.0
+    private const val REVERSAL_PENALTY_M = 150.0
+    private const val UPHILL_ELE_TOLERANCE_M = 1.5
+    private const val UPHILL_BASE_PENALTY_M = 120.0
+    private const val MAX_BOWL_CONNECTIONS = 12
+    private const val MAX_SURFACE_SNAPS = 12
+
+    fun snapSurfaceCandidates(
+        graph: SkiGraph,
+        lat: Double,
+        lon: Double,
+        overlay: GraphOverlay,
+        bearingDeg: Double? = null,
+        eleM: Double? = null,
+        isActiveDescent: Boolean = false
+    ): List<SnapCandidate> {
+        val degLatPad = 0.0023 // ~255 m
+        val degLonPad = 0.0040 // ~255 m even at 55 deg latitude
+        val rawCandidates = ArrayList<SnapCandidate>()
+
+        for (ei in graph.surfaceEdgeIndices) {
+            if (lat < graph.edgeMinLat[ei] - degLatPad ||
+                lat > graph.edgeMaxLat[ei] + degLatPad ||
+                lon < graph.edgeMinLon[ei] - degLonPad ||
+                lon > graph.edgeMaxLon[ei] + degLonPad
+            ) {
+                continue
+            }
+            val e = graph.edges[ei]
+            // Hard invariant: surface edges ONLY, never lift gadget edges, never poi_walk:
+            if (!e.edgeKind.isSurface || e.isPoiWalk) continue
+            if (overlay.isBlocked(e.logicalEntityId)) continue
+
+            val proj = GeoMath.projectPointOntoPolyline(lat, lon, e.coords)
+            val maxDist = if (e.edgeKind == EdgeKind.WALK_CONNECTOR) WALK_MAX_SNAP_M else PISTE_MAX_SNAP_M
+            if (proj.distanceM > maxDist) continue
+
+            val fromEle = graph.nodes.getOrNull(e.fromIndex)?.eleM ?: 0.0
+            val toEle = graph.nodes.getOrNull(e.toIndex)?.eleM ?: 0.0
+            val projEle = fromEle + proj.fractionT * (toEle - fromEle)
+
+            var reversalAngle: Double? = null
+            var reversalPenaltyM = 0.0
+            var uphillPenaltyM = 0.0
+            if (isActiveDescent) {
+                if (bearingDeg != null) {
+                    val diff = GeoMath.absAngleDiffDegrees(bearingDeg, proj.segmentBearingDeg)
+                    reversalAngle = diff
+                    if (diff > REVERSAL_ANGLE_THRESHOLD_DEG) {
+                        reversalPenaltyM = REVERSAL_PENALTY_M
+                    }
+                }
+                if (eleM != null && projEle > eleM + UPHILL_ELE_TOLERANCE_M) {
+                    uphillPenaltyM = UPHILL_BASE_PENALTY_M + (projEle - eleM) * 30.0
+                } else if (e.eleDeltaM > UPHILL_ELE_TOLERANCE_M) {
+                    uphillPenaltyM = UPHILL_BASE_PENALTY_M
+                }
+            }
+
+            val walkFallbackPenalty = if (e.edgeKind == EdgeKind.WALK_CONNECTOR && proj.distanceM > PISTE_MAX_SNAP_M) {
+                55.0
+            } else {
+                0.0
+            }
+
+            val scoreM = proj.distanceM + reversalPenaltyM + uphillPenaltyM + walkFallbackPenalty
+            val penaltyCostS = (reversalPenaltyM + uphillPenaltyM) / 5.0
+
+            rawCandidates.add(
+                SnapCandidate(
+                    edge = e,
+                    fractionT = proj.fractionT,
+                    projectedPoint = proj.projectedPoint,
+                    projectedEleM = projEle,
+                    perpDistanceM = proj.distanceM,
+                    segmentBearingDeg = proj.segmentBearingDeg,
+                    reversalAngleDeg = reversalAngle,
+                    reversalPenaltyM = reversalPenaltyM,
+                    uphillPenaltyM = uphillPenaltyM,
+                    scoreM = scoreM,
+                    snapPenaltyCostS = penaltyCostS
+                )
+            )
+        }
+
+        if (rawCandidates.isEmpty()) return emptyList()
+        rawCandidates.sortBy { it.scoreM }
+        val minScore = rawCandidates.first().scoreM
+        val threshold = minScore + 25.0
+
+        val selected = ArrayList<SnapCandidate>()
+        val seenEdgeIds = HashSet<Long>()
+        val bucketCounts = HashMap<Int, Int>()
+
+        // Pass 1: Keep top candidates within minScore + 25m
+        for (cand in rawCandidates) {
+            if (cand.scoreM <= threshold && selected.size < MAX_SURFACE_SNAPS) {
+                if (seenEdgeIds.add(cand.edge.edgeId)) {
+                    selected.add(cand)
+                    val rank = cand.edge.difficulty.severityRank
+                    bucketCounts[rank] = (bucketCounts[rank] ?: 0) + 1
+                }
+            }
+        }
+
+        // Pass 2: Also retain the best candidate(s) per difficulty severity bucket within snap limits
+        // so an adjacent Black edge never prunes an easier Green/Blue/Walk edge 26-50m away.
+        for (cand in rawCandidates) {
+            val rank = cand.edge.difficulty.severityRank
+            val countInBucket = bucketCounts[rank] ?: 0
+            if (countInBucket < 2 && seenEdgeIds.add(cand.edge.edgeId)) {
+                selected.add(cand)
+                bucketCounts[rank] = countInBucket + 1
+            }
+        }
+
+        // Ensure bidirectional walk/bowl twins are included when not active-descent penalized
+        if (!isActiveDescent) {
+            val twins = ArrayList<SnapCandidate>()
+            for (cand in selected) {
+                val rev = graph.findReverseSurfaceEdge(cand.edge) ?: continue
+                if (!overlay.isBlocked(rev.logicalEntityId) && seenEdgeIds.add(rev.edgeId)) {
+                    val revProj = GeoMath.projectPointOntoPolyline(lat, lon, rev.coords)
+                    val fromEle = graph.nodes.getOrNull(rev.fromIndex)?.eleM ?: 0.0
+                    val toEle = graph.nodes.getOrNull(rev.toIndex)?.eleM ?: 0.0
+                    twins.add(
+                        SnapCandidate(
+                            edge = rev,
+                            fractionT = revProj.fractionT,
+                            projectedPoint = revProj.projectedPoint,
+                            projectedEleM = fromEle + revProj.fractionT * (toEle - fromEle),
+                            perpDistanceM = revProj.distanceM,
+                            segmentBearingDeg = revProj.segmentBearingDeg,
+                            reversalAngleDeg = null,
+                            reversalPenaltyM = 0.0,
+                            uphillPenaltyM = 0.0,
+                            scoreM = cand.scoreM,
+                            snapPenaltyCostS = cand.snapPenaltyCostS
+                        )
+                    )
+                }
+            }
+            selected.addAll(twins)
+        }
+
+        return selected
+    }
+
+    fun prepareSplitQuery(
+        graph: SkiGraph,
+        origin: RouteOrigin,
+        destination: RouteDestination,
+        overlay: GraphOverlay
+    ): SplitGraphQuery {
+        // 1. Resolve Origin
+        var originPt = GeoPoint(graph.manifest.centerLat, graph.manifest.centerLon)
+        var originLabel = "Origin"
+        var originNodeExact: Int? = null
+        var originSnaps: List<SnapCandidate> = emptyList()
+        val outgoingFromOrigin = ArrayList<OutgoingVirtualEdge>()
+        var forcedMidLiftCabinIdx: Int? = null
+        var forcedMidLiftEntityIds: Set<String> = emptySet()
+        var originBowlMatches: List<Pair<BowlPolygon, Double>> = emptyList()
+
+        when (origin) {
+            is RouteOrigin.GraphNodeOrigin -> {
+                val idx = graph.nodeIndexById[origin.nodeId]
+                    ?: return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = "",
+                        failureReason = "Origin node ${origin.nodeId} not found in graph"
+                    )
+                val node = graph.nodes[idx]
+                originPt = GeoPoint(node.lat, node.lon)
+                originNodeExact = idx
+            }
+
+            is RouteOrigin.MidLift -> {
+                val rideEdge = resolveMidLiftEdge(graph, origin)
+                    ?: return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = "",
+                        failureReason = "Active lift ${origin.liftEntityId} not found in graph"
+                    )
+                val t0 = if (origin.lat != null && origin.lon != null) {
+                    GeoMath.projectPointOntoPolyline(origin.lat, origin.lon, rideEdge.coords).fractionT
+                } else {
+                    0.2
+                }
+                val rem = (1.0 - t0).coerceIn(0.02, 1.0)
+                val sliced = GeoMath.slicePolyline(rideEdge.coords, t0, 1.0)
+                originPt = sliced.firstOrNull() ?: GeoPoint(
+                    graph.nodes[rideEdge.fromIndex].lat,
+                    graph.nodes[rideEdge.fromIndex].lon
+                )
+                originLabel = rideEdge.name
+                forcedMidLiftCabinIdx = rideEdge.toIndex
+                forcedMidLiftEntityIds = (listOf(origin.liftEntityId, rideEdge.logicalEntityId) + origin.liftEntityIds).toSet()
+                outgoingFromOrigin.add(
+                    OutgoingVirtualEdge(
+                        toNodeIndex = rideEdge.toIndex,
+                        baseEdge = rideEdge,
+                        isBowlInteriorShortcut = false,
+                        tStart = t0,
+                        tEnd = 1.0,
+                        geometry = sliced,
+                        lengthM = rem * rideEdge.lengthM,
+                        durationS = max(1.0, rem * rideEdge.baseDurationS),
+                        eleDeltaM = rem * rideEdge.eleDeltaM,
+                        snapPenaltyCostS = 0.0,
+                        isMidLiftRoot = true
+                    )
+                )
+            }
+
+            is RouteOrigin.SurfacePoint -> {
+                originPt = GeoPoint(origin.lat, origin.lon)
+                originSnaps = snapSurfaceCandidates(
+                    graph = graph,
+                    lat = origin.lat,
+                    lon = origin.lon,
+                    overlay = overlay,
+                    bearingDeg = origin.bearingDeg,
+                    eleM = origin.eleM,
+                    isActiveDescent = origin.isActiveDescent
+                )
+                for (snap in originSnaps) {
+                    val e = snap.edge
+                    if (e.toIndex < 0) continue
+                    val rem = (1.0 - snap.fractionT).coerceIn(0.0, 1.0)
+                    val geom = GeoMath.slicePolyline(e.coords, snap.fractionT, 1.0)
+                    outgoingFromOrigin.add(
+                        OutgoingVirtualEdge(
+                            toNodeIndex = e.toIndex,
+                            baseEdge = e,
+                            isBowlInteriorShortcut = false,
+                            tStart = snap.fractionT,
+                            tEnd = 1.0,
+                            geometry = geom,
+                            lengthM = rem * e.lengthM,
+                            durationS = max(0.5, rem * e.baseDurationS),
+                            eleDeltaM = rem * e.eleDeltaM,
+                            snapPenaltyCostS = snap.snapPenaltyCostS
+                        )
+                    )
+                }
+
+                // Bowl interior containment check (holes strictly excluded)
+                val (bowlEdges, bowlMatches) = buildBowlVirtualConnectionsForOrigin(graph, originPt, overlay)
+                outgoingFromOrigin.addAll(bowlEdges)
+                originBowlMatches = bowlMatches
+
+                if (outgoingFromOrigin.isEmpty()) {
+                    return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = "",
+                        failureReason = "Origin is outside open runs, bowls, or resort walk connectors"
+                    )
+                }
+            }
+        }
+
+        // 2. Resolve Destination
+        var destPt = originPt
+        var destLabel = "Destination"
+        var destNodeExact: Int? = null
+        var destSnaps: List<SnapCandidate> = emptyList()
+        val incomingToDest = ArrayList<IncomingVirtualEdge>()
+        var destBowlMatches: List<Pair<BowlPolygon, Double>> = emptyList()
+
+        when (destination) {
+            is RouteDestination.PoiTarget -> {
+                val poi = destination.poi
+                destLabel = poi.name
+                val anchorIdx = graph.nodeIndexById[poi.anchorNodeId]
+                    ?: return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = GeoPoint(poi.lat, poi.lon),
+                        originLabel = originLabel,
+                        destLabel = destLabel,
+                        failureReason = "POI anchor node ${poi.anchorNodeId} not found"
+                    )
+                val anchorNode = graph.nodes[anchorIdx]
+                destPt = GeoPoint(anchorNode.lat, anchorNode.lon)
+                destNodeExact = anchorIdx
+            }
+
+            is RouteDestination.LogicalEntityTarget -> {
+                destLabel = destination.label
+                if (overlay.isBlocked(destination.logicalEntityId)) {
+                    val reason = if (overlay.isLiveClosed(destination.logicalEntityId)) {
+                        "${destination.label} is closed by resort"
+                    } else {
+                        "${destination.label} is currently avoided"
+                    }
+                    return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = destLabel,
+                        failureReason = reason
+                    )
+                }
+                val targetNodeIdx = resolveEntityTargetNodeIndex(graph, destination)
+                    ?: return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = destLabel,
+                        failureReason = "Destination ${destination.label} has no routable graph node"
+                    )
+                val targetNode = graph.nodes[targetNodeIdx]
+                destPt = GeoPoint(targetNode.lat, targetNode.lon)
+                destNodeExact = targetNodeIdx
+            }
+
+            is RouteDestination.SurfacePoint -> {
+                destPt = GeoPoint(destination.lat, destination.lon)
+                destLabel = destination.label
+                destSnaps = snapSurfaceCandidates(
+                    graph = graph,
+                    lat = destination.lat,
+                    lon = destination.lon,
+                    overlay = overlay
+                )
+                for (snap in destSnaps) {
+                    val e = snap.edge
+                    if (e.fromIndex < 0) continue
+                    val prefixFrac = snap.fractionT.coerceIn(0.0, 1.0)
+                    val geom = GeoMath.slicePolyline(e.coords, 0.0, snap.fractionT)
+                    incomingToDest.add(
+                        IncomingVirtualEdge(
+                            fromNodeIndex = e.fromIndex,
+                            baseEdge = e,
+                            isBowlInteriorShortcut = false,
+                            tStart = 0.0,
+                            tEnd = snap.fractionT,
+                            geometry = geom,
+                            lengthM = prefixFrac * e.lengthM,
+                            durationS = max(0.5, prefixFrac * e.baseDurationS),
+                            eleDeltaM = prefixFrac * e.eleDeltaM
+                        )
+                    )
+                }
+
+                val (bowlInEdges, bowlMatches) = buildBowlVirtualConnectionsForDest(graph, destPt, overlay)
+                incomingToDest.addAll(bowlInEdges)
+                destBowlMatches = bowlMatches
+
+                if (incomingToDest.isEmpty()) {
+                    return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = destPt,
+                        originLabel = originLabel,
+                        destLabel = destLabel,
+                        failureReason = "Destination is outside open runs, bowls, or resort walk connectors"
+                    )
+                }
+            }
+        }
+
+        // 3. Direct same-edge (t_o <= t_d) & same-bowl edges
+        val directEdges = ArrayList<DirectVirtualEdge>()
+        if (originSnaps.isNotEmpty() && destSnaps.isNotEmpty()) {
+            for (os in originSnaps) {
+                for (ds in destSnaps) {
+                    if (os.edge.edgeId == ds.edge.edgeId && os.fractionT <= ds.fractionT + 1e-6) {
+                        val tStart = os.fractionT.coerceIn(0.0, 1.0)
+                        val tEnd = ds.fractionT.coerceIn(tStart, 1.0)
+                        val frac = tEnd - tStart
+                        val geom = GeoMath.slicePolyline(os.edge.coords, tStart, tEnd)
+                        directEdges.add(
+                            DirectVirtualEdge(
+                                baseEdge = os.edge,
+                                isBowlInteriorDirect = false,
+                                tStart = tStart,
+                                tEnd = tEnd,
+                                geometry = geom,
+                                lengthM = frac * os.edge.lengthM,
+                                durationS = max(0.5, frac * os.edge.baseDurationS),
+                                eleDeltaM = frac * os.edge.eleDeltaM,
+                                snapPenaltyCostS = os.snapPenaltyCostS
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (originBowlMatches.isNotEmpty() && destBowlMatches.isNotEmpty()) {
+            for ((oBowl, oEle) in originBowlMatches) {
+                val matchDest = destBowlMatches.firstOrNull { it.first.logicalEntityId == oBowl.logicalEntityId }
+                    ?: continue
+                val dEle = matchDest.second
+                if (oBowl.canConnectDirectly(originPt, destPt)) {
+                    val deltaEle = dEle - oEle
+                    if (deltaEle <= BOWL_UPHILL_MAX_M) {
+                        val dist = max(0.5, GeoMath.haversineMeters(originPt.lat, originPt.lon, destPt.lat, destPt.lon))
+                        val spd = pisteSpeedMps(oBowl.difficulty)
+                        val baseTime = dist / spd
+                        val dur = if (deltaEle > 0.0) baseTime * BOWL_UPHILL_PENALTY else baseTime
+                        directEdges.add(
+                            DirectVirtualEdge(
+                                baseEdge = syntheticBowlEdge(graph, oBowl, -1, -2, listOf(originPt, destPt), dist, dur, deltaEle),
+                                isBowlInteriorDirect = true,
+                                tStart = 0.0,
+                                tEnd = 1.0,
+                                geometry = listOf(originPt, destPt),
+                                lengthM = dist,
+                                durationS = dur,
+                                eleDeltaM = deltaEle,
+                                snapPenaltyCostS = 0.0
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return SplitGraphQuery(
+            originPoint = originPt,
+            destPoint = destPt,
+            originLabel = originLabel,
+            destLabel = destLabel,
+            originNodeIndexExact = originNodeExact,
+            destNodeIndexExact = destNodeExact,
+            outgoingFromOrigin = outgoingFromOrigin,
+            incomingToDest = incomingToDest,
+            directEdges = directEdges,
+            originSnaps = originSnaps,
+            destSnaps = destSnaps,
+            forcedMidLiftCabinNodeIdx = forcedMidLiftCabinIdx,
+            forcedMidLiftEntityIds = forcedMidLiftEntityIds
+        )
+    }
+
+    private fun resolveMidLiftEdge(graph: SkiGraph, origin: RouteOrigin.MidLift): GraphEdge? {
+        val entityIds = (listOf(origin.liftEntityId) + origin.liftEntityIds).distinct()
+        val rideEdges = entityIds.flatMap { eid ->
+            graph.edgesByLogicalEntityId[eid]?.map { graph.edges[it] }.orEmpty()
+        }.filter { it.edgeKind == EdgeKind.LIFT_RIDE }
+        if (rideEdges.isEmpty()) return null
+        if (origin.rideEdgeId != null) {
+            rideEdges.firstOrNull { it.edgeId == origin.rideEdgeId }?.let { return it }
+        }
+        if (origin.lat != null && origin.lon != null) {
+            return rideEdges.minByOrNull { e ->
+                val dist = GeoMath.projectPointOntoPolyline(origin.lat, origin.lon, e.coords).distanceM
+                val downloadTieBreak = if (e.eleDeltaM < -5.0) 5.0 else 0.0
+                dist + downloadTieBreak
+            }
+        }
+        return rideEdges.minByOrNull { graph.nodes[it.fromIndex].eleM }
+    }
+
+    private fun resolveEntityTargetNodeIndex(
+        graph: SkiGraph,
+        target: RouteDestination.LogicalEntityTarget
+    ): Int? {
+        val edgeIndices = graph.edgesByLogicalEntityId[target.logicalEntityId] ?: return null
+        val edges = edgeIndices.map { graph.edges[it] }
+        if (edges.isEmpty()) return null
+
+        if (target.logicalEntityId.startsWith("lift:")) {
+            if (target.preferTop) {
+                edges.filter { it.edgeKind == EdgeKind.LIFT_ALIGHT && it.toIndex >= 0 }
+                    .map { it.toIndex }
+                    .maxByOrNull { graph.nodes[it].eleM }
+                    ?.let { return it }
+                edges.filter { it.edgeKind == EdgeKind.LIFT_RIDE && it.eleDeltaM >= 0.0 && it.toIndex >= 0 }
+                    .map { it.toIndex }
+                    .maxByOrNull { graph.nodes[it].eleM }
+                    ?.let { return it }
+                edges.filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
+                    .map { it.fromIndex }
+                    .maxByOrNull { graph.nodes[it].eleM }
+                    ?.let { return it }
+                return edges.map { it.toIndex }.filter { it >= 0 }.maxByOrNull { graph.nodes[it].eleM }
+            }
+            // Route to lowest GROUND_STATION for lift boarding
+            val groundIndices = edges
+                .filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
+                .map { it.fromIndex }
+            if (groundIndices.isNotEmpty()) {
+                return groundIndices.minByOrNull { graph.nodes[it].eleM }
+            }
+            return edges.firstOrNull { it.fromIndex >= 0 }?.fromIndex
+        }
+
+        // For runs or bowls: highest entry node (preferTop) or lowest exit node
+        val surfaceEdges = edges.filter { it.edgeKind == EdgeKind.RUN || it.edgeKind == EdgeKind.BOWL_EDGE }
+        val pool = if (surfaceEdges.isNotEmpty()) surfaceEdges else edges
+        return if (target.preferTop) {
+            pool.map { it.fromIndex }.filter { it >= 0 }.maxByOrNull { graph.nodes[it].eleM }
+        } else {
+            pool.map { it.toIndex }.filter { it >= 0 }.minByOrNull { graph.nodes[it].eleM }
+        }
+    }
+
+    private fun buildBowlVirtualConnectionsForOrigin(
+        graph: SkiGraph,
+        pt: GeoPoint,
+        overlay: GraphOverlay
+    ): Pair<List<OutgoingVirtualEdge>, List<Pair<BowlPolygon, Double>>> {
+        val virtualEdges = ArrayList<OutgoingVirtualEdge>()
+        val matchedBowls = ArrayList<Pair<BowlPolygon, Double>>()
+
+        for (bowl in graph.bowls) {
+            if (overlay.isBlocked(bowl.logicalEntityId)) continue
+            if (!bowl.contains(pt.lat, pt.lon)) continue
+
+            val bowlNodes = collectBowlNodeIndices(graph, bowl.logicalEntityId)
+            if (bowlNodes.isEmpty()) continue
+
+            val rankedNodes = bowlNodes
+                .map { idx ->
+                    val n = graph.nodes[idx]
+                    idx to GeoMath.haversineMeters(pt.lat, pt.lon, n.lat, n.lon)
+                }
+                .sortedBy { it.second }
+
+            val virtualEle = interpolateEle(graph, rankedNodes)
+            matchedBowls.add(bowl to virtualEle)
+            val spd = pisteSpeedMps(bowl.difficulty)
+
+            var emitted = 0
+            for ((nodeIdx, distRaw) in rankedNodes) {
+                if (emitted >= MAX_BOWL_CONNECTIONS) break
+                val node = graph.nodes[nodeIdx]
+                val nodePt = GeoPoint(node.lat, node.lon)
+                if (!bowl.canConnectDirectly(pt, nodePt)) continue
+
+                val deltaEle = node.eleM - virtualEle
+                if (deltaEle > BOWL_UPHILL_MAX_M) continue
+
+                val dist = max(0.5, distRaw)
+                val baseTime = dist / spd
+                val dur = if (deltaEle > 0.0) baseTime * BOWL_UPHILL_PENALTY else baseTime
+                val geom = listOf(pt, nodePt)
+                val synth = syntheticBowlEdge(graph, bowl, -1, nodeIdx, geom, dist, dur, deltaEle)
+                virtualEdges.add(
+                    OutgoingVirtualEdge(
+                        toNodeIndex = nodeIdx,
+                        baseEdge = synth,
+                        isBowlInteriorShortcut = true,
+                        tStart = 0.0,
+                        tEnd = 1.0,
+                        geometry = geom,
+                        lengthM = dist,
+                        durationS = dur,
+                        eleDeltaM = deltaEle,
+                        snapPenaltyCostS = 0.0
+                    )
+                )
+                emitted++
+            }
+        }
+        return virtualEdges to matchedBowls
+    }
+
+    private fun buildBowlVirtualConnectionsForDest(
+        graph: SkiGraph,
+        pt: GeoPoint,
+        overlay: GraphOverlay
+    ): Pair<List<IncomingVirtualEdge>, List<Pair<BowlPolygon, Double>>> {
+        val virtualEdges = ArrayList<IncomingVirtualEdge>()
+        val matchedBowls = ArrayList<Pair<BowlPolygon, Double>>()
+
+        for (bowl in graph.bowls) {
+            if (overlay.isBlocked(bowl.logicalEntityId)) continue
+            if (!bowl.contains(pt.lat, pt.lon)) continue
+
+            val bowlNodes = collectBowlNodeIndices(graph, bowl.logicalEntityId)
+            if (bowlNodes.isEmpty()) continue
+
+            val rankedNodes = bowlNodes
+                .map { idx ->
+                    val n = graph.nodes[idx]
+                    idx to GeoMath.haversineMeters(pt.lat, pt.lon, n.lat, n.lon)
+                }
+                .sortedBy { it.second }
+
+            val virtualEle = interpolateEle(graph, rankedNodes)
+            matchedBowls.add(bowl to virtualEle)
+            val spd = pisteSpeedMps(bowl.difficulty)
+
+            var emitted = 0
+            for ((nodeIdx, distRaw) in rankedNodes) {
+                if (emitted >= MAX_BOWL_CONNECTIONS) break
+                val node = graph.nodes[nodeIdx]
+                val nodePt = GeoPoint(node.lat, node.lon)
+                if (!bowl.canConnectDirectly(nodePt, pt)) continue
+
+                val deltaEle = virtualEle - node.eleM
+                if (deltaEle > BOWL_UPHILL_MAX_M) continue
+
+                val dist = max(0.5, distRaw)
+                val baseTime = dist / spd
+                val dur = if (deltaEle > 0.0) baseTime * BOWL_UPHILL_PENALTY else baseTime
+                val geom = listOf(nodePt, pt)
+                val synth = syntheticBowlEdge(graph, bowl, nodeIdx, -2, geom, dist, dur, deltaEle)
+                virtualEdges.add(
+                    IncomingVirtualEdge(
+                        fromNodeIndex = nodeIdx,
+                        baseEdge = synth,
+                        isBowlInteriorShortcut = true,
+                        tStart = 0.0,
+                        tEnd = 1.0,
+                        geometry = geom,
+                        lengthM = dist,
+                        durationS = dur,
+                        eleDeltaM = deltaEle
+                    )
+                )
+                emitted++
+            }
+        }
+        return virtualEdges to matchedBowls
+    }
+
+    private fun collectBowlNodeIndices(graph: SkiGraph, logicalEntityId: String): Set<Int> {
+        val edgeIndices = graph.edgesByLogicalEntityId[logicalEntityId] ?: return emptySet()
+        val set = LinkedHashSet<Int>()
+        for (ei in edgeIndices) {
+            val e = graph.edges[ei]
+            if (e.fromIndex >= 0) {
+                val k = graph.nodes[e.fromIndex].kind
+                if (k == NodeKind.BOWL_PORTAL || k == NodeKind.BOWL_INTERIOR) set.add(e.fromIndex)
+            }
+            if (e.toIndex >= 0) {
+                val k = graph.nodes[e.toIndex].kind
+                if (k == NodeKind.BOWL_PORTAL || k == NodeKind.BOWL_INTERIOR) set.add(e.toIndex)
+            }
+        }
+        return set
+    }
+
+    private fun interpolateEle(graph: SkiGraph, rankedNodes: List<Pair<Int, Double>>): Double {
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        val count = min(3, rankedNodes.size)
+        for (i in 0 until count) {
+            val (idx, dist) = rankedNodes[i]
+            val ele = graph.nodes[idx].eleM
+            if (dist < 0.5) return ele
+            val w = 1.0 / (dist * dist)
+            weightedSum += w * ele
+            totalWeight += w
+        }
+        return if (totalWeight > 0.0) weightedSum / totalWeight else graph.nodes[rankedNodes[0].first].eleM
+    }
+
+    private fun pisteSpeedMps(difficulty: RawDifficulty): Double = when (difficulty) {
+        RawDifficulty.GREEN -> 6.5
+        RawDifficulty.BLUE -> 9.0
+        RawDifficulty.RED -> 10.5
+        RawDifficulty.BLACK -> 11.5
+        RawDifficulty.DOUBLE_BLACK -> 10.0
+        else -> 8.5
+    }
+
+    private fun syntheticBowlEdge(
+        graph: SkiGraph,
+        bowl: BowlPolygon,
+        fromIdx: Int,
+        toIdx: Int,
+        geom: List<GeoPoint>,
+        distM: Double,
+        durS: Double,
+        eleDeltaM: Double
+    ): GraphEdge = GraphEdge(
+        edgeId = -1L - bowl.bowlId,
+        fromNode = if (fromIdx >= 0) graph.nodes[fromIdx].nodeId else -1L,
+        toNode = if (toIdx >= 0) graph.nodes[toIdx].nodeId else -2L,
+        fromIndex = fromIdx,
+        toIndex = toIdx,
+        logicalEntityId = bowl.logicalEntityId,
+        edgeKind = EdgeKind.BOWL_EDGE,
+        name = bowl.name,
+        pisteRef = "",
+        difficulty = bowl.difficulty,
+        baseDurationS = durS,
+        lengthM = distM,
+        eleDeltaM = eleDeltaM,
+        avgGrade = eleDeltaM / max(distM, 1.0),
+        isCatwalk = false,
+        isSurfaceLift = false,
+        allowDownload = false,
+        coords = geom
+    )
+}

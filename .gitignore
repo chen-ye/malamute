@@ -1,0 +1,48 @@
+# macOS
+.DS_Store
+._*
+
+# Android / Gradle
+local.properties
+android/local.properties
+keystore.properties
+android/keystore.properties
+android/.gradle/
+android/build/
+android/*/build/
+android/.idea/
+.idea/
+.gradle/
+.kotlin/
+captures/
+.cxx/
+*.iml
+*.hprof
+
+# Secrets & signing
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+.env*
+!.env.example
+
+# Release / build outputs
+dist/
+
+# Editor / AI tool state
+.opencode/
+.omo/
+.claude/
+.cursor/
+.impeccable/
+
+# Python / Compiler (ignored cleanly)
+__pycache__/
+*.pyc
+*.py[cod]
+.venv/
+.pytest_cache/
+compiler/build/
+compiler/cache/

@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="40dp"
+    android:viewportWidth="32"
+    android:viewportHeight="40">
+    <!-- Exact 1.75x scaled Material LocationOn pin body with evenOdd center cutout dot (tinted at draw time) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M16,2.5C9.23,2.5 3.75,7.98 3.75,14.75c0,9.19 12.25,22.75 12.25,22.75s12.25,-13.56 12.25,-22.75c0,-6.77 -5.48,-12.25 -12.25,-12.25zM16,19.125c-2.415,0 -4.375,-1.96 -4.375,-4.375s1.96,-4.375 4.375,-4.375 4.375,1.96 4.375,4.375 -1.96,4.375 -4.375,4.375z" />
+</vector>

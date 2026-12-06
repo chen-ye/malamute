@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Cartographic North pointer above geometric N: North-Up (N-UP) orientation -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2.5L16.8,11.2L12,9.3L7.2,11.2Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.2,21.5V13.5h1.95l3.7,5.2V13.5h1.95v8h-1.95l-3.7,-5.2V21.5Z" />
+</vector>

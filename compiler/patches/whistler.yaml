@@ -1,0 +1,12 @@
+patches:
+  whistler_ego_bowl_ref:
+    osm_safe: true
+    osm_type: way
+    osm_id: 29166969
+    expected_version: 13
+    endpoint_coords:
+      - [50.0689945, -122.9459133]
+      - [50.0836102, -122.9409726]
+    tag_deltas:
+      "piste:ref": "EB"
+    note: "Verify Ego Bowl piste:ref tag"

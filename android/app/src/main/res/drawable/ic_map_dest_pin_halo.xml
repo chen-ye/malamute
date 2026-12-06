@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="40dp"
+    android:viewportWidth="32"
+    android:viewportHeight="40">
+    <!-- Uniform 2dp outward white keyline halo around exact 1.75x scaled Material LocationOn path (tip at y=39.5) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M16,2.5C9.23,2.5 3.75,7.98 3.75,14.75c0,9.19 12.25,22.75 12.25,22.75s12.25,-13.56 12.25,-22.75c0,-6.77 -5.48,-12.25 -12.25,-12.25z" />
+</vector>

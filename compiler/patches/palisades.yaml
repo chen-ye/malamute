@@ -1,0 +1,24 @@
+patches:
+  palisades_high_voltage_ref:
+    osm_safe: true
+    osm_type: way
+    osm_id: 248605728
+    expected_version: 2
+    endpoint_coords:
+      - [39.1962233, -120.2823162]
+      - [39.198308, -120.2765523]
+    tag_deltas:
+      "piste:ref": "HV"
+    note: "Verify High Voltage piste:ref tag"
+  palisades_base_to_base:
+    osm_safe: true
+    osm_type: way
+    osm_id: 847810336
+    expected_version: 8
+    endpoint_coords:
+      - [39.1956628, -120.234792]
+      - [39.163923, -120.2380657]
+    tag_deltas:
+      "oneway": "no"
+    allow_download: true
+    note: "Base-to-Base Gondola bidirectional"

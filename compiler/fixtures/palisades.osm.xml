@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-fixture">
+  <!-- Palisades Tahoe: Olympic Valley Base <-> Alpine Meadows Base via Base-to-Base Gondola -->
+  <node id="2001" lat="39.1965" lon="-120.2360" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="amenity" v="parking"/>
+    <tag k="name" v="Olympic Valley Base"/>
+  </node>
+  <node id="2002" lat="39.1645" lon="-120.2385" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="amenity" v="parking"/>
+    <tag k="name" v="Alpine Meadows Base"/>
+  </node>
+  <node id="2003" lat="39.1805" lon="-120.2550" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="aerialway" v="station"/>
+    <tag k="name" v="KT-22 Summit"/>
+  </node>
+  <node id="2010" lat="39.1806" lon="-120.2548" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="2011" lat="39.1963" lon="-120.2362" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+
+  <!-- Base-to-Base Gondola (bidirectional oneway=no) -->
+  <way id="4001" version="3" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="2001"/>
+    <nd ref="2002"/>
+    <tag k="aerialway" v="gondola"/>
+    <tag k="name" v="Base to Base Gondola"/>
+    <tag k="oneway" v="no"/>
+  </way>
+  <!-- KT-22 Express (uphill only) -->
+  <way id="4002" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="2001"/>
+    <nd ref="2003"/>
+    <tag k="aerialway" v="chair_lift"/>
+    <tag k="name" v="KT-22 Express"/>
+    <tag k="oneway" v="yes"/>
+  </way>
+  <!-- Saddle Run -->
+  <way id="5001" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="2010"/>
+    <nd ref="2011"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="piste:ref" v="22"/>
+    <tag k="name" v="Saddle"/>
+  </way>
+</osm>

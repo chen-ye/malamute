@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-fixture">
+  <!-- Whistler Blackcomb: Whistler Base, Blackcomb Base, Peak-to-Peak Gondola, area=yes Bowl + natural=cliff -->
+  <node id="3001" lat="50.1145" lon="-122.9485" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="amenity" v="parking"/>
+    <tag k="name" v="Whistler Village Base"/>
+  </node>
+  <node id="3002" lat="50.0680" lon="-122.9520" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="aerialway" v="station"/>
+    <tag k="name" v="Roundhouse Lodge"/>
+  </node>
+  <node id="3003" lat="50.0920" lon="-122.9050" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="aerialway" v="station"/>
+    <tag k="name" v="Rendezvous Lodge"/>
+  </node>
+  <!-- Bowl polygon nodes (area=yes) -->
+  <node id="3010" lat="50.0682" lon="-122.9518" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="3011" lat="50.0720" lon="-122.9530" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="3012" lat="50.0720" lon="-122.9480" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="3013" lat="50.0682" lon="-122.9480" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <!-- Cliff nodes inside bowl -->
+  <node id="3020" lat="50.0700" lon="-122.9510" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="3021" lat="50.0700" lon="-122.9495" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <!-- Return run to base -->
+  <node id="3030" lat="50.0720" lon="-122.9481" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="3031" lat="50.1143" lon="-122.9483" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+
+  <!-- Whistler Village Gondola -->
+  <way id="6001" version="3" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="3001"/>
+    <nd ref="3002"/>
+    <tag k="aerialway" v="gondola"/>
+    <tag k="name" v="Whistler Village Gondola"/>
+    <tag k="oneway" v="yes"/>
+  </way>
+  <!-- Peak 2 Peak Gondola (bidirectional oneway=no) -->
+  <way id="6002" version="4" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="3002"/>
+    <nd ref="3003"/>
+    <tag k="aerialway" v="gondola"/>
+    <tag k="name" v="Peak 2 Peak Gondola"/>
+    <tag k="oneway" v="no"/>
+  </way>
+  <!-- Harmony Bowl (area=yes) -->
+  <way id="7001" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="3010"/>
+    <nd ref="3011"/>
+    <nd ref="3012"/>
+    <nd ref="3013"/>
+    <nd ref="3010"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="advanced"/>
+    <tag k="area" v="yes"/>
+    <tag k="name" v="Harmony Bowl"/>
+  </way>
+  <!-- Cliff hazard -->
+  <way id="7002" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="3020"/>
+    <nd ref="3021"/>
+    <tag k="natural" v="cliff"/>
+  </way>
+  <!-- Olympic Run to base -->
+  <way id="7003" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="3030"/>
+    <nd ref="3031"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="easy"/>
+    <tag k="piste:ref" v="10"/>
+    <tag k="name" v="Olympic Run"/>
+  </way>
+</osm>

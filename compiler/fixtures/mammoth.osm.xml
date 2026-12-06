@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-fixture">
+  <!-- Mammoth Mountain: Main Lodge Base (2700m) -> McCoy Mid-Station (2950m) -> Summit (3369m) -->
+  <node id="1001" lat="37.6510" lon="-119.0365" version="3" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="amenity" v="parking"/>
+    <tag k="name" v="Main Lodge Plaza"/>
+  </node>
+  <node id="1002" lat="37.6410" lon="-119.0340" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="aerialway" v="station"/>
+    <tag k="name" v="McCoy Station"/>
+  </node>
+  <node id="1003" lat="37.6305" lon="-119.0325" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <tag k="aerialway" v="station"/>
+    <tag k="name" v="Mammoth Summit"/>
+  </node>
+  <!-- Piste nodes -->
+  <node id="1010" lat="37.6307" lon="-119.0324" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="1011" lat="37.6408" lon="-119.0338" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="1012" lat="37.6508" lon="-119.0363" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <!-- Bridge crossing nodes -->
+  <node id="1020" lat="37.6375" lon="-119.0355" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+  <node id="1021" lat="37.6390" lon="-119.0320" version="1" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute"/>
+
+  <!-- Panorama Gondola (multi-leg with McCoy mid-station) -->
+  <way id="2001" version="5" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="1001"/>
+    <nd ref="1002"/>
+    <nd ref="1003"/>
+    <tag k="aerialway" v="gondola"/>
+    <tag k="name" v="Panorama Gondola"/>
+    <tag k="oneway" v="yes"/>
+  </way>
+  <!-- Broadway Express (uphill-only chair) -->
+  <way id="2002" version="4" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="1001"/>
+    <nd ref="1002"/>
+    <tag k="aerialway" v="chair_lift"/>
+    <tag k="name" v="Broadway Express"/>
+    <tag k="oneway" v="yes"/>
+  </way>
+  <!-- Cornice Bowl -> Broadway -->
+  <way id="3001" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="1010"/>
+    <nd ref="1011"/>
+    <nd ref="1012"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="easy"/>
+    <tag k="piste:ref" v="1"/>
+    <tag k="name" v="Broadway"/>
+  </way>
+  <!-- Non-planar bridge piste -->
+  <way id="3002" version="2" timestamp="2025-12-01T00:00:00Z" changeset="1" uid="1" user="malamute">
+    <nd ref="1020"/>
+    <nd ref="1021"/>
+    <tag k="piste:type" v="downhill"/>
+    <tag k="piste:difficulty" v="novice"/>
+    <tag k="bridge" v="yes"/>
+    <tag k="layer" v="1"/>
+    <tag k="name" v="Bridge Catwalk"/>
+  </way>
+</osm>

@@ -1,0 +1,289 @@
+"""AWS Terrarium DEM tile fetching, sampling, MBTiles packaging, and contourpy extraction."""
+
+from __future__ import annotations
+
+import io
+import math
+import sqlite3
+import time
+from pathlib import Path
+
+import contourpy
+import httpx
+import numpy as np
+from PIL import Image
+
+TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+
+
+def deg2num(lat_deg: float, lon_deg: float, zoom: int) -> tuple[int, int]:
+    lat_rad = math.radians(lat_deg)
+    n = 1 << zoom
+    xtile = int((lon_deg + 180.0) / 360.0 * n)
+    ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    return xtile, ytile
+
+
+def deg2num_frac(lat_deg: float, lon_deg: float, zoom: int) -> tuple[float, float]:
+    lat_rad = math.radians(lat_deg)
+    n = 1 << zoom
+    x = (lon_deg + 180.0) / 360.0 * n
+    y = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+    return x, y
+
+
+def num2deg(xtile: float, ytile: float, zoom: int) -> tuple[float, float]:
+    n = 1 << zoom
+    lon_deg = xtile / n * 360.0 - 180.0
+    lat_rad = math.atan(math.sinh(math.pi * (1.0 - 2.0 * ytile / n)))
+    lat_deg = math.degrees(lat_rad)
+    return lat_deg, lon_deg
+
+
+def tiles_for_bbox(bbox: tuple[float, float, float, float], zoom: int) -> list[tuple[int, int, int]]:
+    min_lon, min_lat, max_lon, max_lat = bbox
+    x0, y1 = deg2num(min_lat, min_lon, zoom)
+    x1, y0 = deg2num(max_lat, max_lon, zoom)
+    tiles = []
+    for x in range(min(x0, x1), max(x0, x1) + 1):
+        for y in range(min(y0, y1), max(y0, y1) + 1):
+            tiles.append((zoom, x, y))
+    return tiles
+
+
+def decode_terrarium_array(rgb: np.ndarray) -> np.ndarray:
+    r = rgb[:, :, 0].astype(np.float64)
+    g = rgb[:, :, 1].astype(np.float64)
+    b = rgb[:, :, 2].astype(np.float64)
+    return (r * 256.0 + g + b / 256.0) - 32768.0
+
+
+def encode_terrarium_rgb(ele_m: np.ndarray) -> np.ndarray:
+    val = np.clip(ele_m + 32768.0, 0.0, 65535.996)
+    r = np.floor(val / 256.0).astype(np.uint8)
+    rem = val - r.astype(np.float64) * 256.0
+    g = np.floor(rem).astype(np.uint8)
+    b = np.clip(np.round((rem - g.astype(np.float64)) * 256.0), 0, 255).astype(np.uint8)
+    return np.stack([r, g, b], axis=-1)
+
+
+def fetch_terrarium_tiles(
+    bbox: tuple[float, float, float, float],
+    zooms: list[int],
+    cache_dir: Path,
+    timeout_s: float = 30.0,
+) -> list[Path]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    downloaded: list[Path] = []
+    with httpx.Client(timeout=timeout_s, follow_redirects=True) as client:
+        for z in zooms:
+            for _, x, y in tiles_for_bbox(bbox, z):
+                tile_path = cache_dir / str(z) / str(x) / f"{y}.png"
+                if tile_path.exists() and tile_path.stat().st_size > 0:
+                    downloaded.append(tile_path)
+                    continue
+                tile_path.parent.mkdir(parents=True, exist_ok=True)
+                url = TERRARIUM_URL.format(z=z, x=x, y=y)
+                last_err: Exception | None = None
+                for attempt in range(3):
+                    try:
+                        resp = client.get(url)
+                        if resp.status_code in (429, 500, 502, 503, 504):
+                            last_err = httpx.HTTPStatusError(
+                                f"Terrarium tile {url} returned HTTP {resp.status_code}",
+                                request=resp.request,
+                                response=resp,
+                            )
+                            if attempt < 2:
+                                time.sleep(1.5 * (attempt + 1))
+                            continue
+                        resp.raise_for_status()
+                        tmp_path = tile_path.with_name(f".{tile_path.name}.tmp")
+                        tmp_path.write_bytes(resp.content)
+                        tmp_path.replace(tile_path)
+                        downloaded.append(tile_path)
+                        last_err = None
+                        break
+                    except httpx.HTTPStatusError as exc:
+                        raise exc
+                    except httpx.HTTPError as exc:
+                        last_err = exc
+                        if attempt < 2:
+                            time.sleep(1.5 * (attempt + 1))
+                if last_err is not None:
+                    raise last_err
+    return downloaded
+
+
+class ElevationSampler:
+    """Samples elevation in meters from cached Terrarium PNG tiles (prefers z14, falls back to z13..z8)."""
+
+    def __init__(self, cache_dir: Path, fallback_ele_fn=None) -> None:
+        self.cache_dir = cache_dir
+        self.fallback_ele_fn = fallback_ele_fn
+        self._tile_cache: dict[tuple[int, int, int], np.ndarray] = {}
+
+    def _load_tile(self, z: int, x: int, y: int) -> np.ndarray | None:
+        key = (z, x, y)
+        if key in self._tile_cache:
+            return self._tile_cache[key]
+        path = self.cache_dir / str(z) / str(x) / f"{y}.png"
+        if not path.exists():
+            return None
+        with Image.open(path) as img:
+            rgb = np.array(img.convert("RGB"))
+        ele = decode_terrarium_array(rgb)
+        self._tile_cache[key] = ele
+        return ele
+
+    def sample(self, lat: float, lon: float) -> float:
+        for z in (14, 13, 12, 11, 10, 9, 8):
+            fx, fy = deg2num_frac(lat, lon, z)
+            tx, ty = int(math.floor(fx)), int(math.floor(fy))
+            ele = self._load_tile(z, tx, ty)
+            if ele is None:
+                continue
+            px = min(max((fx - tx) * 256.0, 0.0), 255.0)
+            py = min(max((fy - ty) * 256.0, 0.0), 255.0)
+            x0, y0 = int(math.floor(px)), int(math.floor(py))
+            x1, y1 = min(x0 + 1, 255), min(y0 + 1, 255)
+            dx, dy = px - x0, py - y0
+            v00 = ele[y0, x0]
+            v10 = ele[y0, x1]
+            v01 = ele[y1, x0]
+            v11 = ele[y1, x1]
+            return float(
+                v00 * (1 - dx) * (1 - dy)
+                + v10 * dx * (1 - dy)
+                + v01 * (1 - dx) * dy
+                + v11 * dx * dy
+            )
+        if self.fallback_ele_fn is not None:
+            return float(self.fallback_ele_fn(lat, lon))
+        return 2000.0
+
+
+def build_terrain_dem_mbtiles(
+    bbox: tuple[float, float, float, float],
+    cache_dir: Path,
+    out_mbtiles: Path,
+    zooms: tuple[int, ...] = (8, 9, 10, 11, 12, 13),
+    fallback_ele_fn=None,
+) -> Path:
+    """Package z8..z13 Terrarium PNG tiles (tileSize=256) into terrain_dem.mbtiles."""
+    if out_mbtiles.exists():
+        out_mbtiles.unlink()
+    out_mbtiles.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(out_mbtiles)
+    try:
+        conn.execute("CREATE TABLE metadata (name TEXT, value TEXT)")
+        conn.execute(
+            "CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row)"
+        )
+        min_lon, min_lat, max_lon, max_lat = bbox
+        meta = [
+            ("name", "terrain_dem"),
+            ("format", "png"),
+            ("bounds", f"{min_lon},{min_lat},{max_lon},{max_lat}"),
+            ("minzoom", str(min(zooms))),
+            ("maxzoom", str(max(zooms))),
+            ("type", "baselayer"),
+            ("encoding", "terrarium"),
+            ("tileSize", "256"),
+        ]
+        conn.executemany("INSERT INTO metadata (name, value) VALUES (?, ?)", meta)
+
+        rows = []
+        for z in zooms:
+            n = 1 << z
+            for _, x, y in tiles_for_bbox(bbox, z):
+                tile_path = cache_dir / str(z) / str(x) / f"{y}.png"
+                if tile_path.exists():
+                    data = tile_path.read_bytes()
+                else:
+                    # Synthesize 256x256 Terrarium tile from fallback_ele_fn if offline/fixture
+                    xs = np.linspace(x, x + 1, 256, endpoint=False) + 0.5 / 256.0
+                    ys = np.linspace(y, y + 1, 256, endpoint=False) + 0.5 / 256.0
+                    ele_grid = np.zeros((256, 256), dtype=np.float64)
+                    for r_idx, yy in enumerate(ys):
+                        lat, _ = num2deg(x, yy, z)
+                        for c_idx, xx in enumerate(xs):
+                            _, lon = num2deg(xx, y, z)
+                            ele_grid[r_idx, c_idx] = (
+                                fallback_ele_fn(lat, lon) if fallback_ele_fn else 2000.0
+                            )
+                    rgb = encode_terrarium_rgb(ele_grid)
+                    buf = io.BytesIO()
+                    Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", optimize=True)
+                    data = buf.getvalue()
+
+                tms_y = (n - 1) - y
+                rows.append((z, x, tms_y, data))
+
+        conn.executemany(
+            "INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return out_mbtiles
+
+
+def extract_contours_geojson(
+    bbox: tuple[float, float, float, float],
+    sampler: ElevationSampler,
+    interval_m: float = 10.0,
+    grid_size: int | None = None,
+) -> dict:
+    """Extract z14-derived elevation contours using contourpy."""
+    min_lon, min_lat, max_lon, max_lat = bbox
+    if grid_size is None:
+        mid_lat = (min_lat + max_lat) / 2.0
+        w_m = abs(max_lon - min_lon) * 111320.0 * math.cos(math.radians(mid_lat))
+        h_m = abs(max_lat - min_lat) * 110540.0
+        nx = max(160, min(480, int(w_m / 20.0)))
+        ny = max(160, min(480, int(h_m / 20.0)))
+    else:
+        nx = ny = grid_size
+    lons = np.linspace(min_lon, max_lon, nx)
+    lats = np.linspace(min_lat, max_lat, ny)
+    z_grid = np.zeros((ny, nx), dtype=np.float64)
+    for i, lat in enumerate(lats):
+        for j, lon in enumerate(lons):
+            z_grid[i, j] = sampler.sample(float(lat), float(lon))
+
+    z_min = math.floor(float(np.min(z_grid)) / interval_m) * interval_m
+    z_max = math.ceil(float(np.max(z_grid)) / interval_m) * interval_m
+    if z_max <= z_min:
+        return {"type": "FeatureCollection", "features": []}
+
+    cg = contourpy.contour_generator(x=lons, y=lats, z=z_grid)
+    features = []
+    level = z_min
+    while level <= z_max:
+        lines = cg.lines(level)
+        is_major = int(round(level)) % 50 == 0
+        for line in lines:
+            if len(line) < 2:
+                continue
+            coords = [[round(float(pt[0]), 6), round(float(pt[1]), 6)] for pt in line]
+            features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "ele": int(round(level)),
+                        "is_major": is_major,
+                    },
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": coords,
+                    },
+                }
+            )
+        level += interval_m
+    return {"type": "FeatureCollection", "features": features}

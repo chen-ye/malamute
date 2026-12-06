@@ -1,0 +1,1242 @@
+"""Offline 3-resort topology & curation patch test suite."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import sqlite3
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+from shapely import wkb
+from shapely.geometry import LineString
+
+from malamute_pack.cli import build_pack_for_resort
+from malamute_pack.osm import build_overpass_query, parse_osm_xml
+from malamute_pack.patches import (
+    LocalOnlyPatchExportError,
+    PatchWaySplitError,
+    StalePatchError,
+    export_osc,
+    load_patches,
+    validate_patches,
+)
+from malamute_pack.styles import (
+    EXPECTED_LAYER_IDS,
+    write_all_styles,
+    write_android_styles,
+)
+from malamute_pack.validator import validate_skipack
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+PATCHES = Path(__file__).resolve().parent.parent / "patches"
+
+
+def _mammoth_ele(lat: float, lon: float) -> float:
+    # Base ~2700m at lat 37.6510 -> Summit ~3369m at lat 37.6305
+    return 2700.0 + (37.6510 - lat) * 32600.0
+
+
+def _palisades_ele(lat: float, lon: float) -> float:
+    # Base ~1890m at lat 39.1965 -> Summit ~2500m at lat 39.1805
+    return 1890.0 + abs(39.1965 - lat) * 38000.0
+
+
+def _whistler_ele(lat: float, lon: float) -> float:
+    # Base ~675m at lat 50.1145 -> Roundhouse ~1850m at lat 50.0680
+    return 675.0 + (50.1145 - lat) * 25200.0
+
+
+@pytest.mark.parametrize(
+    "resort_id,ele_fn,max_bytes",
+    [
+        ("mammoth", _mammoth_ele, 8 * 1024 * 1024),
+        ("palisades", _palisades_ele, 8 * 1024 * 1024),
+        ("whistler", _whistler_ele, 12 * 1024 * 1024),
+    ],
+)
+def test_build_and_validate_resort_skipack(
+    tmp_path: Path, resort_id: str, ele_fn, max_bytes: int
+) -> None:
+    osm_xml = FIXTURES / f"{resort_id}.osm.xml.gz"
+    patch_yaml = PATCHES / f"{resort_id}.yaml"
+    dem_cache = tmp_path / "dem_cache"
+    out_dir = tmp_path / "out"
+
+    skipack = build_pack_for_resort(
+        resort_id,
+        osm_xml,
+        dem_cache,
+        out_dir,
+        patch_file=patch_yaml,
+        fallback_ele_fn=ele_fn,
+    )
+    assert skipack.exists()
+    assert skipack.stat().st_size <= max_bytes
+
+    # Extract cliff geoms if any
+    osm_data = parse_osm_xml(osm_xml)
+    cliff_geoms = [
+        LineString([(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in w.nd_refs])
+        for w in osm_data.ways.values()
+        if w.tags.get("natural") == "cliff"
+    ]
+    res = validate_skipack(skipack, cliff_geoms=cliff_geoms)
+    assert res["status"] == "VALID"
+
+    with zipfile.ZipFile(skipack, "r") as zf:
+        mb_path = tmp_path / f"{resort_id}_vector.mbtiles"
+        mb_path.write_bytes(zf.read("vector.mbtiles"))
+        dem_path = tmp_path / f"{resort_id}_terrain_dem.mbtiles"
+        dem_path.write_bytes(zf.read("terrain_dem.mbtiles"))
+        day_style = json.loads(zf.read("style_daylight.json").decode("utf-8"))
+        night_style = json.loads(zf.read("style_flatlight.json").decode("utf-8"))
+
+    for style_doc in (day_style, night_style):
+        assert [l["id"] for l in style_doc["layers"]] == EXPECTED_LAYER_IDS
+        assert style_doc["sources"]["terrain-dem"]["minzoom"] <= 8
+        serialized_meta = json.dumps(
+            {
+                "sources": style_doc.get("sources"),
+                "glyphs": style_doc.get("glyphs"),
+                "sprite": style_doc.get("sprite"),
+            }
+        ).lower()
+        assert "http://" not in serialized_meta
+        assert "https://" not in serialized_meta
+
+    for check_mb in (mb_path, dem_path):
+        mb_conn = sqlite3.connect(check_mb)
+        try:
+            mb_meta = dict(mb_conn.execute("SELECT name, value FROM metadata").fetchall())
+            assert float(mb_meta["minzoom"]) <= 8
+            assert mb_conn.execute("SELECT MIN(zoom_level) FROM tiles").fetchone()[0] <= 8
+        finally:
+            mb_conn.close()
+
+    conn = sqlite3.connect(mb_path)
+    try:
+        meta = dict(conn.execute("SELECT name, value FROM metadata").fetchall())
+        vlayers = {l["id"]: l["fields"] for l in json.loads(meta["json"])["vector_layers"]}
+        assert {"trees", "landcover", "cliffs", "runs", "lifts", "pois", "contours"}.issubset(vlayers.keys())
+        if resort_id in ("palisades", "whistler"):
+            assert "bowls" in vlayers
+        assert {"poi_tier", "kind", "ele"}.issubset(vlayers["pois"].keys())
+        assert "kind" in vlayers["landcover"]
+    finally:
+        conn.close()
+
+
+def test_mammoth_midstation_and_bridge_isolation(tmp_path: Path) -> None:
+    skipack = build_pack_for_resort(
+        "mammoth",
+        FIXTURES / "mammoth.osm.xml",
+        tmp_path / "dem",
+        tmp_path / "out",
+        patch_file=None,
+        fallback_ele_fn=_mammoth_ele,
+    )
+    with zipfile.ZipFile(skipack, "r") as zf:
+        zf.extract("graph.sqlite", tmp_path)
+
+    conn = sqlite3.connect(tmp_path / "graph.sqlite")
+    try:
+        stay_on = conn.execute(
+            "SELECT base_duration_s FROM edges WHERE edge_kind='LIFT_STAY_ON'"
+        ).fetchall()
+        assert len(stay_on) >= 1
+        assert all(d[0] == 15.0 for d in stay_on)
+
+        # Bridge Catwalk must have its own isolated PISTE nodes (not shared with Broadway)
+        bridge_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='Bridge Catwalk'"
+        ).fetchall()
+        broadway_nodes = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='Broadway'"
+        ).fetchall()
+        assert len(bridge_edges) == 1
+        assert len(broadway_nodes) == 2
+        broadway_set = {n for pair in broadway_nodes for n in pair}
+        bridge_set = {n for pair in bridge_edges for n in pair}
+        assert bridge_set.isdisjoint(broadway_set)
+    finally:
+        conn.close()
+
+
+def test_planar_piste_crossing_splits_and_reuses_endpoints(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+
+    # 1. Strip bridge=yes & layer=1 from way 3002 in mammoth.osm.xml -> positive planar crossing
+    planar_xml = tmp_path / "mammoth_planar.osm.xml"
+    raw = (FIXTURES / "mammoth.osm.xml").read_text(encoding="utf-8")
+    raw = raw.replace('    <tag k="bridge" v="yes"/>\n', "").replace('    <tag k="layer" v="1"/>\n', "")
+    planar_xml.write_text(raw, encoding="utf-8")
+
+    osm_data = parse_osm_xml(planar_xml)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+    out_db = tmp_path / "planar.sqlite"
+    build_graph_sqlite(osm_data, sampler, out_db)
+
+    conn = sqlite3.connect(out_db)
+    try:
+        broadway_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='Broadway' AND edge_kind='RUN'"
+        ).fetchall()
+        catwalk_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='Bridge Catwalk' AND edge_kind='RUN'"
+        ).fetchall()
+        # Both runs must split into 3 and 2 segments respectively at a shared junction node
+        assert len(broadway_edges) == 3
+        assert len(catwalk_edges) == 2
+        broadway_set = {n for pair in broadway_edges for n in pair}
+        catwalk_set = {n for pair in catwalk_edges for n in pair}
+        shared = broadway_set & catwalk_set
+        assert len(shared) == 1
+    finally:
+        conn.close()
+
+    # 2. Endpoint planar crossing (fa <= 0.01 and fa >= 0.99) reuses ea.from_node / ea.to_node
+    ep_xml = tmp_path / "endpoint_crossing.osm.xml"
+    ep_xml.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.6400" lon="-119.0340"/>
+  <node id="2" lat="37.6420" lon="-119.0340"/>
+  <node id="3" lat="37.6400" lon="-119.0350"/>
+  <node id="4" lat="37.6400" lon="-119.0330"/>
+  <node id="5" lat="37.64199" lon="-119.0350"/>
+  <node id="6" lat="37.64199" lon="-119.0330"/>
+  <way id="101">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Main"/>
+  </way>
+  <way id="102">
+    <nd ref="3"/><nd ref="4"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="CrossStart"/>
+  </way>
+  <way id="103">
+    <nd ref="5"/><nd ref="6"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="CrossEnd"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+    ep_osm = parse_osm_xml(ep_xml)
+    ep_db = tmp_path / "ep.sqlite"
+    build_graph_sqlite(ep_osm, sampler, ep_db)
+
+    conn = sqlite3.connect(ep_db)
+    try:
+        main_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='Main' AND edge_kind='RUN'"
+        ).fetchall()
+        cs_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='CrossStart' AND edge_kind='RUN'"
+        ).fetchall()
+        ce_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='CrossEnd' AND edge_kind='RUN'"
+        ).fetchall()
+        assert len(main_edges) == 1
+        main_from, main_to = main_edges[0]
+        assert len(cs_edges) == 2
+        assert main_from in {n for pair in cs_edges for n in pair}
+        assert len(ce_edges) == 2
+        assert main_to in {n for pair in ce_edges for n in pair}
+        # Exactly 6 PISTE nodes (no duplicate junction nodes created at Main endpoints)
+        piste_cnt = conn.execute("SELECT COUNT(*) FROM nodes WHERE node_kind='PISTE'").fetchone()[0]
+        assert piste_cnt == 6
+    finally:
+        conn.close()
+
+
+def test_palisades_base_to_base_bidirectional(tmp_path: Path) -> None:
+    skipack = build_pack_for_resort(
+        "palisades",
+        FIXTURES / "palisades.osm.xml",
+        tmp_path / "dem",
+        tmp_path / "out",
+        patch_file=None,
+        fallback_ele_fn=_palisades_ele,
+    )
+    with zipfile.ZipFile(skipack, "r") as zf:
+        zf.extract("graph.sqlite", tmp_path)
+
+    conn = sqlite3.connect(tmp_path / "graph.sqlite")
+    try:
+        b2b = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE name='Base to Base Gondola' AND edge_kind='LIFT_RIDE'"
+        ).fetchall()
+        assert len(b2b) == 2
+        assert {b2b[0][0], b2b[0][1]} == {b2b[1][0], b2b[1][1]}
+    finally:
+        conn.close()
+
+
+def test_whistler_bowl_cdt_and_cliff_exclusion(tmp_path: Path) -> None:
+    skipack = build_pack_for_resort(
+        "whistler",
+        FIXTURES / "whistler.osm.xml",
+        tmp_path / "dem",
+        tmp_path / "out",
+        patch_file=None,
+        fallback_ele_fn=_whistler_ele,
+    )
+    with zipfile.ZipFile(skipack, "r") as zf:
+        zf.extract("graph.sqlite", tmp_path)
+
+    conn = sqlite3.connect(tmp_path / "graph.sqlite")
+    try:
+        bowl_edges = conn.execute(
+            "SELECT geom_wkb FROM edges WHERE edge_kind='BOWL_EDGE'"
+        ).fetchall()
+        assert len(bowl_edges) > 0
+        cliff_line = LineString([(-122.9510, 50.0700), (-122.9495, 50.0700)])
+        for (gwkb,) in bowl_edges:
+            assert not wkb.loads(gwkb).intersects(cliff_line)
+    finally:
+        conn.close()
+
+
+def test_patch_way_split_error(tmp_path: Path) -> None:
+    osm_data = parse_osm_xml(FIXTURES / "mammoth.osm.xml.gz")
+    bad_yaml = tmp_path / "bad_split.yaml"
+    bad_yaml.write_text(
+        """patches:
+  split_way:
+    osm_safe: true
+    osm_type: way
+    osm_id: 999999999
+    endpoint_coords:
+      - [37.6469224, -119.03083]
+""",
+        encoding="utf-8",
+    )
+    patches = load_patches(bad_yaml)
+    with pytest.raises(PatchWaySplitError):
+        validate_patches(patches, osm_data)
+
+
+def test_stale_patch_error(tmp_path: Path) -> None:
+    osm_data = parse_osm_xml(FIXTURES / "mammoth.osm.xml.gz")
+    stale_yaml = tmp_path / "stale.yaml"
+    stale_yaml.write_text(
+        """patches:
+  stale_way:
+    osm_safe: true
+    osm_type: way
+    osm_id: 87096639
+    expected_version: 4
+    endpoint_coords:
+      - [37.6550, -119.03083]
+      - [37.6504543, -119.0359209]
+""",
+        encoding="utf-8",
+    )
+    patches = load_patches(stale_yaml)
+    with pytest.raises(StalePatchError):
+        validate_patches(patches, osm_data)
+
+
+def test_export_osc_blocks_local_only(tmp_path: Path) -> None:
+    local_yaml = tmp_path / "local.yaml"
+    local_yaml.write_text(
+        """patches:
+  local_override:
+    local_only: true
+    osm_type: way
+    osm_id: 87096639
+    tag_deltas:
+      "piste:ref": "LOCAL"
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(LocalOnlyPatchExportError):
+        export_osc(FIXTURES / "mammoth.osm.xml.gz", local_yaml, tmp_path / "out.osc")
+
+
+def test_export_osc_full_element_roundtrip(tmp_path: Path) -> None:
+    out_osc = tmp_path / "mammoth.osc"
+    export_osc(FIXTURES / "mammoth.osm.xml.gz", PATCHES / "mammoth.yaml", out_osc)
+    assert out_osc.exists()
+    tree = ET.parse(out_osc)
+    root = tree.getroot()
+    assert root.tag == "osmChange"
+    way = root.find("./modify/way")
+    assert way is not None
+    assert way.attrib["id"] == "87096639"
+    assert way.attrib["version"] == "4"
+    nds = [nd.attrib["ref"] for nd in way.findall("nd")]
+    assert len(nds) >= 2
+    tags = {t.attrib["k"]: t.attrib["v"] for t in way.findall("tag")}
+    assert tags["piste:ref"] == "SM"
+    assert tags["name"] == "Saint Moritz"
+
+
+def test_pmtiles_basemap_merge_and_style_contract(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    from malamute_pack.styles import write_styles
+    from malamute_pack.tiles import build_vector_mbtiles
+
+    # Create a tiny fixture .mbtiles and convert to .pmtiles
+    gj = tmp_path / "basemap_land.geojson"
+    gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"name": "Test Land"},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [[
+                                [-119.05, 37.62],
+                                [-119.01, 37.62],
+                                [-119.01, 37.65],
+                                [-119.05, 37.65],
+                                [-119.05, 37.62],
+                            ]],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bm_mb = tmp_path / "bm.mbtiles"
+    bm_pm = tmp_path / "bm.pmtiles"
+    subprocess.run(
+        ["tippecanoe", "-o", str(bm_mb), "-f", "-Z10", "-z14", "-l", "land", str(gj)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["pmtiles", "convert", str(bm_mb), str(bm_pm)], check=True, capture_output=True)
+
+    out_mb = tmp_path / "vector.mbtiles"
+    build_vector_mbtiles(
+        (-119.070, 37.610, -118.990, 37.665),
+        [
+            {
+                "type": "Feature",
+                "properties": {"layer_type": "runs", "logical_entity_id": "piste:1", "difficulty": "blue"},
+                "geometry": {"type": "LineString", "coordinates": [[-119.04, 37.63], [-119.03, 37.64]]},
+            }
+        ],
+        {"type": "FeatureCollection", "features": []},
+        tmp_path / "work",
+        out_mb,
+        pmtiles_source=str(bm_pm),
+    )
+    conn = sqlite3.connect(out_mb)
+    try:
+        meta = dict(conn.execute("SELECT name, value FROM metadata").fetchall())
+        json_meta = json.loads(meta["json"])
+        layer_ids = {l["id"] for l in json_meta["vector_layers"]}
+        assert "runs" in layer_ids
+        assert "land" in layer_ids
+    finally:
+        conn.close()
+
+    day_p, night_p, aerial_p = write_all_styles(tmp_path / "styles", "NA")
+    day = json.loads(day_p.read_text(encoding="utf-8"))
+    night = json.loads(night_p.read_text(encoding="utf-8"))
+    aerial = json.loads(aerial_p.read_text(encoding="utf-8"))
+
+    def _layer(style_doc: dict, layer_id: str) -> dict:
+        return next(l for l in style_doc["layers"] if l["id"] == layer_id)
+
+    def _match_colors(style_doc: dict, layer_id: str, prop: str) -> dict[str, str]:
+        layer = _layer(style_doc, layer_id)
+        expr = layer["paint"][prop]
+        pairs = expr[2:-1]
+        return {pairs[i]: pairs[i + 1] for i in range(0, len(pairs), 2)}
+
+    # Hillshade source maxzoom=13 retained, minzoom=8 overview floor, layer maxzoom removed on all styles
+    for doc in (day, night, aerial):
+        assert doc["sources"]["terrain-dem"]["url"] == "mbtiles:///__DEM_MBTILES__"
+        assert doc["sources"]["terrain-dem"]["minzoom"] == 8
+        assert doc["sources"]["terrain-dem"]["maxzoom"] == 13
+        assert doc["sources"]["ski-vector"]["url"] == "mbtiles:///__VECTOR_MBTILES__"
+        hs = _layer(doc, "terrain-hillshade")
+        assert hs["minzoom"] == 8
+        assert "maxzoom" not in hs
+        assert _layer(doc, "trees")["minzoom"] == 8
+        assert _layer(doc, "glacier-fill")["minzoom"] == 8
+        assert int(hs["paint"]["hillshade-highlight-color"][1:], 16) > int(
+            hs["paint"]["hillshade-shadow-color"][1:], 16
+        )
+
+    # Daylight hillshade & deepened landcover/cliff contrast
+    day_hs = _layer(day, "terrain-hillshade")["paint"]
+    assert day_hs["hillshade-highlight-color"] == "#FFFFFF"
+    assert day_hs["hillshade-shadow-color"] == "#B4C4D4"
+    assert day_hs["hillshade-accent-color"] == "#7E94AA"
+    assert day_hs["hillshade-exaggeration"] == 0.58
+    assert _layer(day, "trees")["paint"]["fill-color"] == "#C6DBC9"
+    assert _layer(day, "bare-rock-fill")["paint"]["fill-color"] == "#D2D7DC"
+    assert _layer(day, "bare-rock-edge")["paint"]["line-color"] == "#A3AEBA"
+    assert _layer(day, "glacier-fill")["paint"]["fill-color"] == "#D6ECF9"
+    assert _layer(day, "cliffs-line")["paint"]["line-color"] == "#6E564D"
+    assert _layer(day, "lifts")["paint"]["line-color"] == "#4A5968"
+
+    # Night hillshade & 3-way silver-grey collapse fix
+    night_hs = _layer(night, "terrain-hillshade")["paint"]
+    assert night_hs["hillshade-highlight-color"] == "#2C3E52"
+    assert night_hs["hillshade-shadow-color"] == "#06090E"
+    assert night_hs["hillshade-accent-color"] == "#0A1018"
+    assert night_hs["hillshade-exaggeration"] == 0.65
+    assert _match_colors(night, "runs-stroke", "line-color")["black"] == "#F1F5F9"
+    assert _match_colors(night, "runs-stroke", "line-color")["double_black"] == "#F1F5F9"
+    assert _layer(night, "runs-halo")["paint"]["line-color"] == "#0B1017"
+    assert _layer(night, "lifts")["paint"]["line-color"] == "#6B8CAE"
+    assert _layer(night, "lifts-labels")["paint"]["text-color"] == "#A8C4E0"
+    assert _layer(night, "cliffs-line")["paint"]["line-color"] == "#A87B6C"
+    assert _layer(night, "trees")["paint"]["fill-color"] == "#193129"
+    assert _layer(night, "trees-edge")["paint"]["line-color"] == "#2D5245"
+    assert _layer(night, "bare-rock-fill")["paint"]["fill-color"] == "#263040"
+    assert _layer(night, "glacier-fill")["paint"]["fill-color"] == "#18344B"
+
+    # Contour clutter ramp across styles
+    for doc in (day, night):
+        c_maj = _layer(doc, "contours")
+        c_min = _layer(doc, "contours-minor")
+        assert c_maj["minzoom"] == 12
+        assert c_maj["paint"]["line-width"] == 1.2
+        assert c_maj["paint"]["line-opacity"] == ["interpolate", ["linear"], ["zoom"], 12.0, 0.45, 13.5, 0.65, 15.0, 0.75]
+        assert c_min["minzoom"] == 13.2
+        assert c_min["paint"]["line-width"] == 0.6
+        assert c_min["paint"]["line-opacity"] == ["interpolate", ["linear"], ["zoom"], 13.2, 0.0, 14.0, 0.35, 15.5, 0.52]
+
+    # Glyphs + exact layer ordering parity across all 3 styles
+    for doc in (day, night, aerial):
+        assert doc["glyphs"] == "asset://glyphs/{fontstack}/{range}.pbf"
+        ids = [l["id"] for l in doc["layers"]]
+        assert ids == EXPECTED_LAYER_IDS
+        assert len(ids) == len(EXPECTED_LAYER_IDS)
+        assert ids.index("peaks-labels") > ids.index("pois-labels")
+        for sym_id in (
+            "contours-labels",
+            "bowls-labels",
+            "runs-labels",
+            "lifts-labels",
+            "pois-secondary-labels",
+            "peaks-labels",
+            "pois-labels",
+        ):
+            sym = _layer(doc, sym_id)
+            assert sym["type"] == "symbol"
+            assert len(sym["layout"]["text-font"]) == 1
+            assert sym["layout"]["text-font"][0] in ("Roboto Regular", "Roboto Medium", "Roboto Bold")
+        assert _layer(doc, "pois-secondary-labels")["minzoom"] == 14.2
+        assert _layer(doc, "lifts-labels")["layout"]["text-offset"] == [0, -1.35]
+        assert _layer(doc, "lifts-labels")["layout"]["text-padding"] == 10
+        assert _layer(doc, "runs-labels")["layout"]["text-padding"] == 10
+        assert _layer(doc, "runs-double-black-dash")["filter"] == ["==", ["get", "difficulty"], "double_black"]
+        assert _layer(doc, "runs-double-black-dash")["paint"]["line-width"] == 1.2
+        assert _layer(doc, "runs-double-black-dash")["paint"]["line-dasharray"] == [2.0, 2.5]
+        assert "line-dasharray" not in _layer(doc, "lifts-gondola")["paint"]
+        assert _layer(doc, "lifts")["paint"]["line-dasharray"] == [3.2, 2.2]
+        assert _layer(doc, "lifts-surface")["paint"]["line-opacity"] < 0.85
+        badges = _layer(doc, "runs-badges")
+        assert badges["minzoom"] == 13.0
+        assert badges["layout"]["symbol-placement"] == "line"
+        assert badges["layout"]["symbol-spacing"] == 360
+        assert badges["layout"]["icon-padding"] == 14
+        assert badges["layout"]["icon-allow-overlap"] is False
+        assert badges["layout"]["icon-rotation-alignment"] == "viewport"
+        assert set(_match_colors_or_vals := {
+            badges["layout"]["icon-image"][i]: badges["layout"]["icon-image"][i + 1]
+            for i in range(2, len(badges["layout"]["icon-image"]) - 1, 2)
+        }.values()) == {
+            "diff-na-green",
+            "diff-na-blue",
+            "diff-na-black",
+            "diff-na-double-black",
+            "diff-na-park",
+        }
+        pois_lbl = _layer(doc, "pois-labels")
+        assert '"!in"' not in json.dumps(pois_lbl["filter"])
+        assert "ele" in json.dumps(_layer(doc, "peaks-labels")["layout"]["text-field"])
+        assert '"Run "' in json.dumps(_layer(doc, "runs-labels")["layout"]["text-field"])
+
+    # Daylight & Flatlight sprite IDs + double-black dash colors
+    for doc in (day, night):
+        assert _layer(doc, "lifts-arrows")["layout"]["icon-image"] == "lift-uphill-chevron"
+        assert _layer(doc, "peaks-labels")["layout"]["icon-image"] == "peak-triangle"
+        assert _layer(doc, "pois-labels")["layout"]["icon-image"] == "lodge-marker"
+    assert _layer(day, "runs-double-black-dash")["paint"]["line-color"] == "#FFFFFF"
+    assert _layer(night, "runs-double-black-dash")["paint"]["line-color"] == "#F59E0B"
+
+    # Aerial style contract assertions
+    assert _layer(aerial, "background")["paint"]["background-color"] == "#121922"
+    for hidden_id in (
+        "glacier-fill",
+        "scree-fill",
+        "bare-rock-fill",
+        "trees",
+        "trees-edge",
+        "runs-corridor",
+        "terrain-hillshade",
+    ):
+        assert _layer(aerial, hidden_id)["layout"]["visibility"] == "none"
+    glacier_edge = _layer(aerial, "glacier-edge")
+    assert glacier_edge.get("layout", {}).get("visibility", "visible") != "none"
+    assert glacier_edge["paint"]["line-color"] == "#93D5FA"
+    assert glacier_edge["paint"]["line-opacity"] == 0.55
+    assert _layer(aerial, "runs-halo")["paint"]["line-color"] == "#FFFFFF"
+    assert _layer(aerial, "runs-double-black-dash")["paint"]["line-color"] == "#F59E0B"
+    aerial_strokes = _match_colors(aerial, "runs-stroke", "line-color")
+    assert aerial_strokes["green"] == "#2EE07D"
+    assert aerial_strokes["blue"] == "#3B82F6"
+    assert aerial_strokes["black"] == "#141B24"
+    assert aerial_strokes["snow_park"] == "#FF8533"
+    assert _layer(aerial, "lifts-casing")["paint"]["line-color"] == "#0B1017"
+    assert _layer(aerial, "lifts-casing")["paint"]["line-opacity"] == 0.88
+    assert _layer(aerial, "lifts-gondola")["paint"]["line-color"] == "#7DD3FC"
+    assert _layer(aerial, "lifts")["paint"]["line-color"] == "#E8EEF5"
+    assert _layer(aerial, "lifts-arrows")["layout"]["icon-image"] == "lifts-arrows-aerial"
+    assert _layer(aerial, "cliffs-casing")["layout"].get("visibility", "visible") != "none"
+    assert _layer(aerial, "cliffs-casing")["paint"]["line-color"] == "#0B1017"
+    assert _layer(aerial, "cliffs-line")["paint"]["line-color"] == "#F8FAFC"
+    assert _layer(aerial, "cliffs-teeth")["paint"]["line-color"] == "#F8FAFC"
+    assert _layer(aerial, "peaks-labels")["layout"]["icon-image"] == "peak-triangle-aerial"
+    assert _layer(aerial, "pois-labels")["layout"]["icon-image"] == "lodge-marker-aerial"
+    for sym_id in ("bowls-labels", "runs-labels", "lifts-labels", "pois-secondary-labels", "pois-labels", "peaks-labels"):
+        p = _layer(aerial, sym_id)["paint"]
+        assert p["text-halo-color"] == "#0B1017"
+        assert p["text-halo-width"] == 2.8
+        assert p["text-halo-blur"] == 0.35
+
+    # NA intermediate ("red") renders Trail Blue; EU "red" renders Crimson Red (both stroke & labels)
+    assert _match_colors(day, "runs-stroke", "line-color")["red"] == "#0E63E5"
+    assert _match_colors(night, "runs-stroke", "line-color")["red"] == "#4E9AFF"
+    assert _match_colors(aerial, "runs-stroke", "line-color")["red"] == "#3B82F6"
+    assert _match_colors(day, "runs-labels", "text-color")["red"] == "#0E63E5"
+    assert _match_colors(night, "runs-labels", "text-color")["red"] == "#4E9AFF"
+
+    eu_day_p, eu_night_p, eu_aerial_p = write_all_styles(tmp_path / "styles_eu", "EU")
+    eu_day = json.loads(eu_day_p.read_text(encoding="utf-8"))
+    eu_night = json.loads(eu_night_p.read_text(encoding="utf-8"))
+    eu_aerial = json.loads(eu_aerial_p.read_text(encoding="utf-8"))
+    assert _match_colors(eu_day, "runs-stroke", "line-color")["red"] == "#D92626"
+    assert _match_colors(eu_night, "runs-stroke", "line-color")["red"] == "#F25A5A"
+    assert _match_colors(eu_aerial, "runs-stroke", "line-color")["red"] == "#FF4D4D"
+    assert _match_colors(eu_day, "runs-labels", "text-color")["red"] == "#D92626"
+    assert _match_colors(eu_night, "runs-labels", "text-color")["red"] == "#F25A5A"
+    for eu_doc in (eu_day, eu_night, eu_aerial):
+        eu_badge_expr = _layer(eu_doc, "runs-badges")["layout"]["icon-image"]
+        eu_sprites = {eu_badge_expr[i + 1] for i in range(2, len(eu_badge_expr) - 1, 2)}
+        assert eu_sprites == {
+            "diff-eu-green",
+            "diff-eu-blue",
+            "diff-eu-red",
+            "diff-eu-black",
+            "diff-eu-park",
+        }
+
+    # Bundled Android style assets stay synced with styles.py (all 4 files including EU Aerial)
+    android_out = write_android_styles(tmp_path / "android_out")
+    assert len(android_out) == 4
+    android_styles = Path(__file__).resolve().parent.parent.parent / "android" / "app" / "src" / "main" / "assets" / "styles"
+    if android_styles.exists():
+        assert json.loads((android_styles / "style_daylight.json").read_text(encoding="utf-8")) == day
+        assert json.loads((android_styles / "style_flatlight.json").read_text(encoding="utf-8")) == night
+        assert json.loads((android_styles / "style_aerial.json").read_text(encoding="utf-8")) == aerial
+        eu_aerial_asset = json.loads((android_styles / "style_aerial_eu.json").read_text(encoding="utf-8"))
+        assert eu_aerial_asset == eu_aerial
+        assert eu_aerial_asset == json.loads(android_out[3].read_text(encoding="utf-8"))
+        assert eu_aerial_asset["metadata"]["malamute:grading_system"] == "EU"
+        assert _match_colors(eu_aerial_asset, "runs-stroke", "line-color")["red"] == "#FF4D4D"
+        eu_asset_badge_expr = _layer(eu_aerial_asset, "runs-badges")["layout"]["icon-image"]
+        assert {
+            eu_asset_badge_expr[i + 1] for i in range(2, len(eu_asset_badge_expr) - 1, 2)
+        } == {
+            "diff-eu-green",
+            "diff-eu-blue",
+            "diff-eu-red",
+            "diff-eu-black",
+            "diff-eu-park",
+        }
+
+
+def test_high_lat_snapping_patched_footway_and_directional_split_lift(tmp_path: Path) -> None:
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+    from malamute_pack.patches import CurationPatch
+
+    xml_path = tmp_path / "polish.osm.xml"
+    # At lat 70.0 deg (~cos=0.342), delta_lon=0.00084 deg is ~31.9m east-west (<35m)
+    # Also includes a split uphill-only lift (201/202) and a patched footway (301).
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="70.0020" lon="20.0000"/>
+  <node id="2" lat="70.0000" lon="20.0000"/>
+  <node id="3" lat="70.0000" lon="20.00084"/>
+  <node id="4" lat="69.9980" lon="20.00084"/>
+  <node id="10" lat="69.9980" lon="20.0000"><tag k="amenity" v="parking"/><tag k="name" v="Base"/></node>
+  <node id="11" lat="70.0000" lon="20.0004"><tag k="aerialway" v="station"/><tag k="name" v="Mid"/></node>
+  <node id="12" lat="70.0020" lon="20.0000"><tag k="aerialway" v="station"/><tag k="name" v="Summit"/></node>
+  <node id="20" lat="69.9980" lon="20.0000"/>
+  <node id="21" lat="69.9980" lon="20.00084"/>
+  <way id="101">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="intermediate"/><tag k="name" v="Upper"/>
+  </way>
+  <way id="102">
+    <nd ref="3"/><nd ref="4"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Lower"/>
+  </way>
+  <way id="201">
+    <nd ref="10"/><nd ref="11"/>
+    <tag k="aerialway" v="gondola"/><tag k="name" v="Peak Gondola Lower"/><tag k="oneway" v="yes"/>
+  </way>
+  <way id="202">
+    <nd ref="11"/><nd ref="12"/>
+    <tag k="aerialway" v="gondola"/><tag k="name" v="Peak Gondola Upper"/><tag k="oneway" v="yes"/>
+  </way>
+  <way id="301">
+    <nd ref="20"/><nd ref="21"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    def _ele(lat: float, _lon: float) -> float:
+        return 500.0 + (lat - 69.9980) * 100000.0
+
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_ele)
+    patches = [
+        CurationPatch(
+            patch_id="patch_footway",
+            osm_type="way",
+            osm_id=301,
+            osm_safe=False,
+            local_only=True,
+            tag_deltas={"highway": "footway"},
+        )
+    ]
+    db_path = tmp_path / "polish.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path, patches=patches)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        # 1. High-latitude ~32m east-west piste endpoint snap succeeded (between lat=70.0 nodes)
+        snap_edges = conn.execute(
+            """
+            SELECT e.edge_id
+            FROM edges e
+            JOIN nodes n1 ON e.from_node = n1.node_id
+            JOIN nodes n2 ON e.to_node = n2.node_id
+            WHERE e.logical_entity_id LIKE 'snap:%'
+              AND ABS(n1.lat - 70.0) < 1e-6
+              AND ABS(n2.lat - 70.0) < 1e-6
+            """
+        ).fetchall()
+        assert len(snap_edges) == 2
+
+        # 2. Patched highway=footway ingested as WALK_CONNECTOR
+        fw_edges = conn.execute(
+            "SELECT edge_id FROM edges WHERE logical_entity_id='footway:301' AND edge_kind='WALK_CONNECTOR'"
+        ).fetchall()
+        assert len(fw_edges) == 2
+
+        # 3. Cross-way LIFT_STAY_ON is strictly directional (Lower -> Upper only) on uphill-only split lifts
+        stay_edges = conn.execute(
+            "SELECT from_node, to_node FROM edges WHERE logical_entity_id='lift_stay:11' AND edge_kind='LIFT_STAY_ON'"
+        ).fetchall()
+        assert len(stay_edges) == 1
+        lower_ride_to = conn.execute(
+            "SELECT to_node FROM edges WHERE logical_entity_id='lift:201' AND edge_kind='LIFT_RIDE'"
+        ).fetchone()[0]
+        upper_ride_from = conn.execute(
+            "SELECT from_node FROM edges WHERE logical_entity_id='lift:202' AND edge_kind='LIFT_RIDE'"
+        ).fetchone()[0]
+        assert stay_edges[0] == (lower_ride_to, upper_ride_from)
+    finally:
+        conn.close()
+
+
+def test_validator_zero_pois_still_checks_reachability(tmp_path: Path) -> None:
+    from malamute_pack.validator import ValidationError
+
+    # Strip all amenity/tourism/aerialway=station POI tags from mammoth.osm.xml -> 0 POIs
+    no_poi_xml = tmp_path / "mammoth_no_poi.osm.xml"
+    raw = (FIXTURES / "mammoth.osm.xml").read_text(encoding="utf-8")
+    raw = (
+        raw.replace('    <tag k="amenity" v="parking"/>\n', "")
+        .replace('    <tag k="aerialway" v="station"/>\n', "")
+    )
+    no_poi_xml.write_text(raw, encoding="utf-8")
+
+    skipack = build_pack_for_resort(
+        "mammoth",
+        no_poi_xml,
+        tmp_path / "dem",
+        tmp_path / "out",
+        patch_file=None,
+        fallback_ele_fn=_mammoth_ele,
+    )
+    res = validate_skipack(skipack)
+    assert res["status"] == "VALID"
+    assert res["stats"]["pois"] == 0
+
+    # Break return path in graph.sqlite (delete all RUN edges) while pois is empty -> must fail reachability
+    import hashlib
+    broken_sp = tmp_path / "broken.skipack"
+    extract_dir = tmp_path / "extracted"
+    with zipfile.ZipFile(skipack, "r") as zf:
+        zf.extractall(extract_dir)
+    conn = sqlite3.connect(extract_dir / "graph.sqlite")
+    try:
+        conn.execute("DELETE FROM edges WHERE edge_kind='RUN'")
+        conn.commit()
+    finally:
+        conn.close()
+    h = hashlib.sha256()
+    for payload in ("graph.sqlite", "vector.mbtiles", "terrain_dem.mbtiles", "style_daylight.json", "style_flatlight.json"):
+        h.update((extract_dir / payload).read_bytes())
+    m = json.loads((extract_dir / "manifest.json").read_text(encoding="utf-8"))
+    m["pack_hash"] = h.hexdigest()[:12]
+    (extract_dir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    with zipfile.ZipFile(broken_sp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in extract_dir.iterdir():
+            zf.write(p, arcname=p.name)
+
+    with pytest.raises(ValidationError, match="Main SCC|No directed path"):
+        validate_skipack(broken_sp)
+
+
+def test_overpass_query_and_relation_parsing(tmp_path: Path) -> None:
+    q = build_overpass_query((-119.07, 37.61, -118.99, 37.665))
+    for needle in (
+        'way["natural"~"wood|bare_rock|scree|glacier"]',
+        'relation["natural"~"wood|bare_rock|scree|glacier"]["type"="multipolygon"]',
+        'way["landuse"="forest"]',
+        'relation["landuse"="forest"]["type"="multipolygon"]',
+        'node["natural"="peak"]',
+        'way["aerialway"="station"]',
+        'way["amenity"~"restaurant|cafe|parking"]',
+        'way["tourism"~"alpine_hut|information|chalet"]',
+        'way["building"]["name"]',
+    ):
+        assert needle in q
+
+    xml_str = """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="37.64" lon="-119.03"/>
+  <node id="2" lat="37.65" lon="-119.03"/>
+  <node id="3" lat="37.65" lon="-119.02"/>
+  <node id="4" lat="37.64" lon="-119.02"/>
+  <way id="10" version="2">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+  </way>
+  <relation id="99" version="3">
+    <member type="way" ref="10" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="landuse" v="forest"/>
+  </relation>
+</osm>
+"""
+    xml_path = tmp_path / "rel.osm.xml"
+    gz_path = tmp_path / "rel.osm.xml.gz"
+    xml_path.write_text(xml_str, encoding="utf-8")
+    with gzip.open(gz_path, "wb") as f:
+        f.write(xml_str.encode("utf-8"))
+
+    for p in (xml_path, gz_path):
+        parsed = parse_osm_xml(p)
+        assert 99 in parsed.relations
+        rel = parsed.relations[99]
+        assert rel.version == 3
+        assert rel.tags["landuse"] == "forest"
+        assert len(rel.members) == 1
+        assert rel.members[0].member_type == "way"
+        assert rel.members[0].ref == 10
+        assert rel.members[0].role == "outer"
+
+
+def test_trees_landcover_cliffs_and_tiered_pois(tmp_path: Path) -> None:
+    import subprocess
+    from shapely.geometry import shape
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+    from malamute_pack.tiles import build_vector_mbtiles
+
+    bbox = (-119.05, 37.62, -119.01, 37.65)
+    xml_path = tmp_path / "carto.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <!-- Lift & run backbone -->
+  <node id="1" lat="37.645" lon="-119.035"><tag k="aerialway" v="station"/><tag k="name" v="Main Station"/></node>
+  <node id="2" lat="37.630" lon="-119.035"><tag k="aerialway" v="station"/><tag k="name" v=""/></node>
+  <node id="3" lat="37.6302" lon="-119.0348"/>
+  <node id="4" lat="37.6448" lon="-119.0348"/>
+  <way id="10">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="aerialway" v="chair_lift"/><tag k="name" v="Summit Express"/>
+  </way>
+  <way id="11">
+    <nd ref="3"/><nd ref="4"/>
+    <tag k="piste:type" v="downhill"/><tag k="piste:difficulty" v="easy"/><tag k="name" v="Broadway"/>
+  </way>
+
+  <!-- Cliff with explicit direction (west -> east) and a peak sharing a cliff vertex -->
+  <node id="20" lat="37.635" lon="-119.038"/>
+  <node id="22" lat="37.635" lon="-119.037"><tag k="natural" v="peak"/><tag k="name" v="Cliff Peak"/></node>
+  <node id="21" lat="37.635" lon="-119.036"/>
+  <way id="200">
+    <nd ref="20"/><nd ref="22"/><nd ref="21"/>
+    <tag k="natural" v="cliff"/>
+  </way>
+
+  <!-- Peaks & POIs (node + way deduplication + generic + secondary + lodge) -->
+  <node id="30" lat="37.629" lon="-119.035"><tag k="natural" v="peak"/><tag k="name" v="Lincoln Peak"/><tag k="ele" v="3369"/></node>
+  <node id="31" lat="37.631" lon="-119.035"><tag k="natural" v="peak"/><tag k="name" v="DEM Peak"/></node>
+  <node id="32" lat="37.645" lon="-119.034"><tag k="amenity" v="toilets"/></node>
+  <node id="33" lat="37.644" lon="-119.033"><tag k="amenity" v="cafe"/><tag k="name" v="Slope Coffee"/></node>
+  <node id="34" lat="37.643" lon="-119.033"><tag k="amenity" v="restaurant"/><tag k="name" v="Canyon Lodge"/></node>
+  <node id="35" lat="37.750" lon="-119.033"><tag k="amenity" v="restaurant"/><tag k="name" v="Far Off Resort Cafe"/></node>
+
+  <!-- Same-name way building within 60m of node 34 (should deduplicate, not double-insert) -->
+  <node id="40" lat="37.6430" lon="-119.0331"/>
+  <node id="41" lat="37.6432" lon="-119.0331"/>
+  <node id="42" lat="37.6432" lon="-119.0329"/>
+  <node id="43" lat="37.6430" lon="-119.0329"/>
+  <way id="400">
+    <nd ref="40"/><nd ref="41"/><nd ref="42"/><nd ref="43"/><nd ref="40"/>
+    <tag k="building" v="yes"/><tag k="name" v="Canyon Lodge"/>
+  </way>
+
+  <!-- Large restaurant polygon >= 250m2 without lodge keyword -> promoted to poi_tier=1 kind=lodge -->
+  <node id="50" lat="37.6400" lon="-119.0320"/>
+  <node id="51" lat="37.6403" lon="-119.0320"/>
+  <node id="52" lat="37.6403" lon="-119.0316"/>
+  <node id="53" lat="37.6400" lon="-119.0316"/>
+  <way id="500">
+    <nd ref="50"/><nd ref="51"/><nd ref="52"/><nd ref="53"/><nd ref="50"/>
+    <tag k="amenity" v="restaurant"/><tag k="name" v="Mid Bistro"/>
+  </way>
+
+  <!-- Oversized forest multipolygon extending far outside bbox + inner clearing + dangling unclosed ring -->
+  <node id="60" lat="37.50" lon="-119.20"/>
+  <node id="61" lat="37.80" lon="-119.20"/>
+  <node id="62" lat="37.80" lon="-118.80"/>
+  <node id="63" lat="37.50" lon="-118.80"/>
+  <node id="64" lat="37.632" lon="-119.040"/>
+  <node id="65" lat="37.638" lon="-119.040"/>
+  <node id="66" lat="37.638" lon="-119.030"/>
+  <node id="67" lat="37.632" lon="-119.030"/>
+  <node id="68" lat="37.641" lon="-119.041"/>
+  <node id="69" lat="37.642" lon="-119.041"/>
+  <way id="600"><nd ref="60"/><nd ref="61"/><nd ref="62"/><nd ref="63"/><nd ref="60"/></way>
+  <way id="601"><nd ref="64"/><nd ref="65"/><nd ref="66"/><nd ref="67"/><nd ref="64"/></way>
+  <way id="602"><nd ref="68"/><nd ref="69"/></way>
+  <relation id="700">
+    <member type="way" ref="600" role="outer"/>
+    <member type="way" ref="601" role="inner"/>
+    <member type="way" ref="602" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="landuse" v="forest"/>
+  </relation>
+
+  <!-- Landcover glacier & bare_rock closed ways -->
+  <node id="70" lat="37.622" lon="-119.045"/>
+  <node id="71" lat="37.625" lon="-119.045"/>
+  <node id="72" lat="37.625" lon="-119.041"/>
+  <node id="73" lat="37.622" lon="-119.041"/>
+  <way id="701">
+    <nd ref="70"/><nd ref="71"/><nd ref="72"/><nd ref="73"/><nd ref="70"/>
+    <tag k="natural" v="glacier"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=_mammoth_ele)
+    db_path = tmp_path / "carto.sqlite"
+    res = build_graph_sqlite(osm_data, sampler, db_path, bbox=bbox)
+    feats = res["ski_features"]
+
+    # Cliffs preserve OSM way direction
+    cliffs = [f for f in feats if f["properties"]["layer_type"] == "cliffs"]
+    assert len(cliffs) == 1
+    assert cliffs[0]["geometry"]["coordinates"] == [[-119.038, 37.635], [-119.037, 37.635], [-119.036, 37.635]]
+
+    # Trees clipped strictly to bbox and preserve inner hole
+    trees = [f for f in feats if f["properties"]["layer_type"] == "trees"]
+    assert len(trees) == 1
+    tree_geom = shape(trees[0]["geometry"])
+    minx, miny, maxx, maxy = tree_geom.bounds
+    assert minx >= bbox[0] - 1e-6 and miny >= bbox[1] - 1e-6
+    assert maxx <= bbox[2] + 1e-6 and maxy <= bbox[3] + 1e-6
+    assert len(tree_geom.interiors) == 1
+
+    # Landcover emits glacier
+    landcover = [f for f in feats if f["properties"]["layer_type"] == "landcover"]
+    assert len(landcover) == 1
+    assert landcover[0]["properties"]["kind"] == "glacier"
+
+    # POIs classification & deduplication
+    pois = [f for f in feats if f["properties"]["layer_type"] == "pois"]
+    by_name = {f["properties"]["name"]: f["properties"] for f in pois}
+    assert by_name["Lincoln Peak"]["poi_tier"] == 1
+    assert by_name["Lincoln Peak"]["kind"] == "peak"
+    assert by_name["Lincoln Peak"]["ele"] == 3369
+    assert by_name["DEM Peak"]["kind"] == "peak"
+    assert isinstance(by_name["DEM Peak"]["ele"], int)
+    assert by_name["Main Station"]["poi_tier"] == 1
+    assert by_name["Main Station"]["kind"] == "lodge"
+    assert by_name["Mid Bistro"]["poi_tier"] == 1
+    assert by_name["Mid Bistro"]["kind"] == "lodge"
+    assert by_name["Canyon Lodge"]["poi_tier"] == 1
+    assert by_name["Slope Coffee"]["poi_tier"] == 2
+    assert by_name["Toilets"]["poi_tier"] == 3
+    assert by_name[""]["poi_tier"] == 3
+    assert "Far Off Resort Cafe" not in by_name
+    assert sum(1 for f in pois if f["properties"]["name"] == "Canyon Lodge") == 1
+
+    # Generic POIs still exist in graph.sqlite, and cliff-vertex peaks anchor without crossing cliffs
+    cliff_line = LineString(cliffs[0]["geometry"]["coordinates"])
+    conn = sqlite3.connect(db_path)
+    try:
+        db_poi_names = {r[0] for r in conn.execute("SELECT name FROM pois").fetchall()}
+        assert {"Toilets", "Station", "Lincoln Peak", "Cliff Peak", "Mid Bistro", "Canyon Lodge"}.issubset(db_poi_names)
+        for (gwkb,) in conn.execute("SELECT geom_wkb FROM edges WHERE edge_kind='WALK_CONNECTOR'").fetchall():
+            assert not wkb.loads(gwkb).intersects(cliff_line)
+    finally:
+        conn.close()
+
+    # Vector MBTiles includes all layers and decodes cleanly
+    vec_mb = tmp_path / "vector.mbtiles"
+    build_vector_mbtiles(bbox, feats, {"type": "FeatureCollection", "features": []}, tmp_path / "tiles", vec_mb)
+    dec = subprocess.run(["tippecanoe-decode", str(vec_mb), "12", "693", "1585"], capture_output=True, text=True, check=True)
+    decoded = json.loads(dec.stdout)
+    decoded_layers = {lyr["properties"]["layer"] for lyr in decoded["features"]}
+    assert {"trees", "landcover", "cliffs", "runs", "lifts", "pois"}.issubset(decoded_layers)
+
+
+def test_manifest_sha256_pack_hash_validation_and_osm_cache_skip(tmp_path: Path, monkeypatch) -> None:
+    from click.testing import CliRunner
+    from malamute_pack.cli import main as cli_main
+    from malamute_pack.osm import fetch_osm_xml
+    from malamute_pack.validator import ValidationError
+
+    build_dir = tmp_path / "build"
+    sp = build_pack_for_resort(
+        "mammoth",
+        FIXTURES / "mammoth.osm.xml",
+        tmp_path / "dem",
+        build_dir,
+        patch_file=None,
+        fallback_ele_fn=_mammoth_ele,
+    )
+    manifest_out = build_dir / "manifest.json"
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["manifest", "--build-dir", str(build_dir), "--out", str(manifest_out)])
+    assert res.exit_code == 0, res.output
+    manifest_doc = json.loads(manifest_out.read_text(encoding="utf-8"))
+    assert len(manifest_doc["packs"]) == 1
+    entry = manifest_doc["packs"][0]
+    assert entry["file"] == "mammoth.skipack"
+    assert entry["size_bytes"] == sp.stat().st_size
+    assert len(entry["sha256"]) == 64
+
+    # Tampered pack_hash must fail validate_skipack
+    tampered = tmp_path / "tampered.skipack"
+    ext = tmp_path / "ext"
+    with zipfile.ZipFile(sp, "r") as zf:
+        zf.extractall(ext)
+    m = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
+    m["pack_hash"] = "000000000000"
+    (ext / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    with zipfile.ZipFile(tampered, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in ext.iterdir():
+            zf.write(p, arcname=p.name)
+    with pytest.raises(ValidationError, match="pack_hash mismatch"):
+        validate_skipack(tampered)
+
+    # Cached OSM file with <osm skips network
+    cached_osm = tmp_path / "cached.osm.xml"
+    cached_osm.write_text('<?xml version="1.0"?><osm version="0.6"></osm>', encoding="utf-8")
+    monkeypatch.setattr("httpx.Client", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not fetch")))
+    assert fetch_osm_xml((-119.07, 37.61, -118.99, 37.665), cached_osm) == cached_osm
+
+
+def test_footway_interior_nodes_no_snap_chords_and_component_bridging(tmp_path: Path) -> None:
+    import rustworkx as rx
+    from malamute_pack.dem import ElevationSampler
+    from malamute_pack.graph_builder import build_graph_sqlite
+
+    # Curved U-bend footway 1 (nodes 1-2-3-4-5, all <= 25m apart) plus disconnected
+    # footway 2 (nodes 10-11) starting 15m from node 5.
+    xml_path = tmp_path / "footway_chords.osm.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="malamute-test">
+  <node id="1" lat="50.11400" lon="-122.95500"/>
+  <node id="2" lat="50.11412" lon="-122.95492"/>
+  <node id="3" lat="50.11416" lon="-122.95480"/>
+  <node id="4" lat="50.11410" lon="-122.95472"/>
+  <node id="5" lat="50.11400" lon="-122.95476"/>
+  <node id="10" lat="50.11400" lon="-122.95455"/>
+  <node id="11" lat="50.11400" lon="-122.95420"/>
+  <way id="1001">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="5"/>
+    <tag k="highway" v="footway"/>
+  </way>
+  <way id="1002">
+    <nd ref="10"/><nd ref="11"/>
+    <tag k="highway" v="footway"/>
+  </way>
+</osm>
+""",
+        encoding="utf-8",
+    )
+
+    osm_data = parse_osm_xml(xml_path)
+    sampler = ElevationSampler(tmp_path / "dem", fallback_ele_fn=lambda _lat, _lon: 675.0)
+    db_path = tmp_path / "fw.sqlite"
+    build_graph_sqlite(osm_data, sampler, db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        edges = conn.execute(
+            "SELECT from_node, to_node, logical_entity_id, length_m, base_duration_s FROM edges"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    fw1_nodes = {u for u, v, lid, _, _ in edges if lid == "footway:1001"} | {
+        v for u, v, lid, _, _ in edges if lid == "footway:1001"
+    }
+    fw2_nodes = {u for u, v, lid, _, _ in edges if lid == "footway:1002"} | {
+        v for u, v, lid, _, _ in edges if lid == "footway:1002"
+    }
+    assert len(fw1_nodes) == 5
+    assert len(fw2_nodes) == 2
+
+    # 1. Zero snap:* chords inside the same footway component
+    same_comp_snaps = [
+        (u, v, lid)
+        for u, v, lid, _, _ in edges
+        if lid.startswith("snap:") and u in fw1_nodes and v in fw1_nodes
+    ]
+    assert same_comp_snaps == []
+
+    # 2. Disconnected footway component bridges via snap:* priced strictly slower than footway:* (<= 1.0 m/s)
+    bridge_snaps = [
+        (u, v, lid, length_m, dur_s)
+        for u, v, lid, length_m, dur_s in edges
+        if lid.startswith("snap:")
+        and ((u in fw1_nodes and v in fw2_nodes) or (u in fw2_nodes and v in fw1_nodes))
+    ]
+    assert len(bridge_snaps) >= 2
+    for _, _, _, length_m, dur_s in bridge_snaps:
+        assert dur_s >= round(max(1.0, length_m / 1.0), 2) - 1e-6
+
+    # 3. Shortest path across curved footway 1 uses footway:1001 exclusively (0 snap:* shortcuts)
+    g = rx.PyDiGraph()
+    n2i = {nid: g.add_node(nid) for nid in fw1_nodes | fw2_nodes}
+    for u, v, lid, _, dur_s in edges:
+        g.add_edge(n2i[u], n2i[v], (dur_s, lid))
+    # Find endpoints of footway 1 (degree 1 in footway:1001)
+    fw1_deg = {nid: 0 for nid in fw1_nodes}
+    for u, v, lid, _, _ in edges:
+        if lid == "footway:1001":
+            fw1_deg[u] += 1
+    end_a, end_b = [nid for nid, deg in fw1_deg.items() if deg == 1]
+    path = rx.dijkstra_shortest_paths(g, n2i[end_a], n2i[end_b], weight_fn=lambda d: d[0])[n2i[end_b]]
+    for a, b in zip(path, path[1:]):
+        best = min([d for _, v, d in g.out_edges(a) if v == b], key=lambda x: x[0])
+        assert best[1] == "footway:1001"
+
+
+def test_validator_enforces_minzoom_8_and_offline_style_urls(tmp_path: Path) -> None:
+    import hashlib
+    from malamute_pack.validator import ValidationError
+
+    sp = build_pack_for_resort(
+        "mammoth",
+        FIXTURES / "mammoth.osm.xml",
+        tmp_path / "dem",
+        tmp_path / "out",
+        patch_file=None,
+        fallback_ele_fn=_mammoth_ele,
+    )
+    assert validate_skipack(sp)["status"] == "VALID"
+
+    def _repack_mutated(mutate_fn, out_name: str) -> Path:
+        ext = tmp_path / f"ext_{out_name}"
+        with zipfile.ZipFile(sp, "r") as zf:
+            zf.extractall(ext)
+        mutate_fn(ext)
+        h = hashlib.sha256()
+        for payload in (
+            "graph.sqlite",
+            "vector.mbtiles",
+            "terrain_dem.mbtiles",
+            "style_daylight.json",
+            "style_flatlight.json",
+        ):
+            h.update((ext / payload).read_bytes())
+        m = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
+        m["pack_hash"] = h.hexdigest()[:12]
+        (ext / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        out_sp = tmp_path / f"{out_name}.skipack"
+        with zipfile.ZipFile(out_sp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in ext.iterdir():
+                zf.write(p, arcname=p.name)
+        return out_sp
+
+    # 1. Inject remote https:// URL into style_flatlight.json sprite -> rejected
+    def _add_remote_sprite(ext: Path) -> None:
+        doc = json.loads((ext / "style_flatlight.json").read_text(encoding="utf-8"))
+        doc["sprite"] = "https://example.com/sprite"
+        (ext / "style_flatlight.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    with pytest.raises(ValidationError, match="disallowed remote URL"):
+        validate_skipack(_repack_mutated(_add_remote_sprite, "remote_sprite"))
+
+    # 2. Inject remote http:// URL into style_daylight.json source -> rejected
+    def _add_remote_source(ext: Path) -> None:
+        doc = json.loads((ext / "style_daylight.json").read_text(encoding="utf-8"))
+        doc["sources"]["aerial-remote"] = {"type": "raster", "tiles": ["http://example.com/{z}/{x}/{y}.png"]}
+        (ext / "style_daylight.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    with pytest.raises(ValidationError, match="disallowed remote URL"):
+        validate_skipack(_repack_mutated(_add_remote_source, "remote_source"))
+
+    # 3. Raise terrain_dem.mbtiles minzoom to 10 -> rejected
+    def _raise_dem_minzoom(ext: Path) -> None:
+        conn = sqlite3.connect(ext / "terrain_dem.mbtiles")
+        try:
+            conn.execute("UPDATE metadata SET value='10' WHERE name='minzoom'")
+            conn.commit()
+        finally:
+            conn.close()
+
+    with pytest.raises(ValidationError, match="minzoom"):
+        validate_skipack(_repack_mutated(_raise_dem_minzoom, "dem_min10"))
+
+    # 4. Raise vector.mbtiles minzoom to 10 -> rejected
+    def _raise_vec_minzoom(ext: Path) -> None:
+        conn = sqlite3.connect(ext / "vector.mbtiles")
+        try:
+            conn.execute("UPDATE metadata SET value='10' WHERE name='minzoom'")
+            conn.commit()
+        finally:
+            conn.close()
+
+    with pytest.raises(ValidationError, match="minzoom"):
+        validate_skipack(_repack_mutated(_raise_vec_minzoom, "vec_min10"))

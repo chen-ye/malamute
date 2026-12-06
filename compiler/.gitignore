@@ -1,0 +1,16 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+
+# Build & cache artifacts (large binaries stay out of git)
+build/
+cache/
+*.skipack
+*.mbtiles
+*.sqlite
+!fixtures/**

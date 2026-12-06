@@ -1,0 +1,1699 @@
+{
+  "version": 8,
+  "name": "Malamute Aerial",
+  "metadata": {
+    "malamute:grading_system": "EU"
+  },
+  "glyphs": "asset://glyphs/{fontstack}/{range}.pbf",
+  "sources": {
+    "terrain-dem": {
+      "type": "raster-dem",
+      "url": "mbtiles:///__DEM_MBTILES__",
+      "encoding": "terrarium",
+      "tileSize": 256,
+      "minzoom": 8,
+      "maxzoom": 13
+    },
+    "ski-vector": {
+      "type": "vector",
+      "url": "mbtiles:///__VECTOR_MBTILES__"
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#121922"
+      }
+    },
+    {
+      "id": "glacier-fill",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "landcover",
+      "minzoom": 8,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "glacier"
+      ],
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "fill-color": "#D6ECF9",
+        "fill-opacity": 0.85
+      }
+    },
+    {
+      "id": "glacier-edge",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "landcover",
+      "minzoom": 12.0,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "glacier"
+      ],
+      "paint": {
+        "line-color": "#93D5FA",
+        "line-width": 1.0,
+        "line-dasharray": [
+          4,
+          2
+        ],
+        "line-opacity": 0.55
+      }
+    },
+    {
+      "id": "scree-fill",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "landcover",
+      "minzoom": 10.5,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "scree"
+      ],
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "fill-color": "#E7EBEE",
+        "fill-opacity": 0.8
+      }
+    },
+    {
+      "id": "scree-edge",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "landcover",
+      "minzoom": 12.5,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "scree"
+      ],
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "line-color": "#C8D0D8",
+        "line-width": 0.7,
+        "line-dasharray": [
+          1.5,
+          2.5
+        ],
+        "line-opacity": 0.55
+      }
+    },
+    {
+      "id": "bare-rock-fill",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "landcover",
+      "minzoom": 10.5,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "bare_rock"
+      ],
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "fill-color": "#D2D7DC",
+        "fill-opacity": 0.85
+      }
+    },
+    {
+      "id": "bare-rock-edge",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "landcover",
+      "minzoom": 12.0,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "bare_rock"
+      ],
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "line-color": "#A3AEBA",
+        "line-width": 0.9,
+        "line-opacity": 0.72
+      }
+    },
+    {
+      "id": "trees",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "trees",
+      "minzoom": 8,
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "fill-color": "#C6DBC9",
+        "fill-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          10,
+          0.74,
+          12,
+          0.89,
+          15,
+          0.93
+        ]
+      }
+    },
+    {
+      "id": "trees-edge",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "trees",
+      "minzoom": 12.0,
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "line-color": "#A4BEAF",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          0.6,
+          15,
+          1.1
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          0.48,
+          14,
+          0.78
+        ]
+      }
+    },
+    {
+      "id": "runs-corridor",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 11.5,
+      "layout": {
+        "visibility": "none",
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#121922",
+        "line-width": [
+          "interpolate",
+          [
+            "exponential",
+            1.5
+          ],
+          [
+            "zoom"
+          ],
+          11.5,
+          4.5,
+          13,
+          8.5,
+          14.5,
+          14.0,
+          16,
+          22.0
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.5,
+          0.55,
+          13,
+          0.85,
+          15,
+          0.92
+        ],
+        "line-blur": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.5,
+          0.5,
+          14,
+          1.5,
+          16,
+          2.5
+        ]
+      }
+    },
+    {
+      "id": "terrain-hillshade",
+      "type": "hillshade",
+      "source": "terrain-dem",
+      "minzoom": 8,
+      "layout": {
+        "visibility": "none"
+      },
+      "paint": {
+        "hillshade-highlight-color": "#2C3E52",
+        "hillshade-shadow-color": "#06090E",
+        "hillshade-accent-color": "#0A1018",
+        "hillshade-exaggeration": 0.65,
+        "hillshade-illumination-direction": 315
+      }
+    },
+    {
+      "id": "bowls-fill",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "bowls",
+      "minzoom": 11.2,
+      "paint": {
+        "fill-color": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "green",
+          "#2EE07D",
+          "blue",
+          "#3B82F6",
+          "red",
+          "#FF4D4D",
+          "black",
+          "#141B24",
+          "double_black",
+          "#141B24",
+          "snow_park",
+          "#FF8533",
+          "#3B82F6"
+        ],
+        "fill-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.2,
+          0.08,
+          13,
+          0.11,
+          15,
+          0.14
+        ]
+      }
+    },
+    {
+      "id": "bowls-outline",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "bowls",
+      "minzoom": 11.8,
+      "paint": {
+        "line-color": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "green",
+          "#2EE07D",
+          "blue",
+          "#60A5FA",
+          "red",
+          "#FF6B6B",
+          "black",
+          "#F8FAFC",
+          "double_black",
+          "#F8FAFC",
+          "snow_park",
+          "#FF8533",
+          "#60A5FA"
+        ],
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.8,
+          1.0,
+          14.5,
+          1.6
+        ],
+        "line-dasharray": [
+          4.0,
+          2.5
+        ],
+        "line-opacity": 0.72
+      }
+    },
+    {
+      "id": "contours-minor",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "contours",
+      "minzoom": 13.2,
+      "filter": [
+        "!=",
+        [
+          "get",
+          "is_major"
+        ],
+        true
+      ],
+      "paint": {
+        "line-color": "#E2E8F0",
+        "line-width": 0.6,
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.2,
+          0.0,
+          14.0,
+          0.18,
+          15.5,
+          0.28
+        ]
+      }
+    },
+    {
+      "id": "contours",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "contours",
+      "minzoom": 12,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_major"
+        ],
+        true
+      ],
+      "paint": {
+        "line-color": "#E2E8F0",
+        "line-width": 1.0,
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.0,
+          0.22,
+          13.5,
+          0.32,
+          15.0,
+          0.4
+        ]
+      }
+    },
+    {
+      "id": "contours-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "contours",
+      "minzoom": 13.5,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_major"
+        ],
+        true
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 420,
+        "text-field": [
+          "concat",
+          [
+            "to-string",
+            [
+              "get",
+              "ele"
+            ]
+          ],
+          "m"
+        ],
+        "text-font": [
+          "Roboto Medium"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.5,
+          9.5,
+          15.5,
+          10.5
+        ],
+        "text-max-angle": 25,
+        "text-padding": 8
+      },
+      "paint": {
+        "text-color": "#E2E8F0",
+        "text-opacity": 0.85,
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "cliffs-casing",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "cliffs",
+      "minzoom": 11.8,
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#0B1017",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.8,
+          2.8,
+          14,
+          3.4,
+          16,
+          4.0
+        ],
+        "line-opacity": 0.88
+      }
+    },
+    {
+      "id": "cliffs-line",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "cliffs",
+      "minzoom": 11.8,
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#F8FAFC",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.8,
+          1.2,
+          14,
+          1.6,
+          16,
+          2.1
+        ],
+        "line-opacity": 0.94
+      }
+    },
+    {
+      "id": "cliffs-teeth",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "cliffs",
+      "minzoom": 12.5,
+      "layout": {
+        "line-cap": "butt",
+        "line-join": "miter"
+      },
+      "paint": {
+        "line-color": "#F8FAFC",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.5,
+          3.4,
+          15,
+          4.6
+        ],
+        "line-offset": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.5,
+          1.8,
+          15,
+          2.4
+        ],
+        "line-dasharray": [
+          0.32,
+          1.25
+        ],
+        "line-opacity": 0.88
+      }
+    },
+    {
+      "id": "runs-halo",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#FFFFFF",
+        "line-opacity": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "black",
+          0.92,
+          "double_black",
+          0.92,
+          0.94
+        ],
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          4.8,
+          13,
+          6.8,
+          15.5,
+          8.6
+        ]
+      }
+    },
+    {
+      "id": "runs-stroke",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "green",
+          "#2EE07D",
+          "blue",
+          "#3B82F6",
+          "red",
+          "#FF4D4D",
+          "black",
+          "#141B24",
+          "double_black",
+          "#141B24",
+          "snow_park",
+          "#FF8533",
+          "#3B82F6"
+        ],
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          2.4,
+          13,
+          3.4,
+          15.5,
+          4.4
+        ]
+      }
+    },
+    {
+      "id": "runs-double-black-dash",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "filter": [
+        "==",
+        [
+          "get",
+          "difficulty"
+        ],
+        "double_black"
+      ],
+      "layout": {
+        "line-cap": "butt",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#F59E0B",
+        "line-width": 1.2,
+        "line-dasharray": [
+          2.0,
+          2.5
+        ]
+      }
+    },
+    {
+      "id": "lifts-casing",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "lifts",
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#0B1017",
+        "line-opacity": 0.88,
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          [
+            "case",
+            [
+              "in",
+              [
+                "get",
+                "aerialway"
+              ],
+              [
+                "literal",
+                [
+                  "gondola",
+                  "cable_car",
+                  "mixed_lift"
+                ]
+              ]
+            ],
+            4.2,
+            [
+              "in",
+              [
+                "get",
+                "aerialway"
+              ],
+              [
+                "literal",
+                [
+                  "t-bar",
+                  "j-bar",
+                  "platter",
+                  "rope_tow",
+                  "magic_carpet",
+                  "drag_lift"
+                ]
+              ]
+            ],
+            2.4,
+            3.2
+          ],
+          14,
+          [
+            "case",
+            [
+              "in",
+              [
+                "get",
+                "aerialway"
+              ],
+              [
+                "literal",
+                [
+                  "gondola",
+                  "cable_car",
+                  "mixed_lift"
+                ]
+              ]
+            ],
+            5.4,
+            [
+              "in",
+              [
+                "get",
+                "aerialway"
+              ],
+              [
+                "literal",
+                [
+                  "t-bar",
+                  "j-bar",
+                  "platter",
+                  "rope_tow",
+                  "magic_carpet",
+                  "drag_lift"
+                ]
+              ]
+            ],
+            3.0,
+            4.2
+          ],
+          16,
+          [
+            "case",
+            [
+              "in",
+              [
+                "get",
+                "aerialway"
+              ],
+              [
+                "literal",
+                [
+                  "gondola",
+                  "cable_car",
+                  "mixed_lift"
+                ]
+              ]
+            ],
+            6.2,
+            [
+              "in",
+              [
+                "get",
+                "aerialway"
+              ],
+              [
+                "literal",
+                [
+                  "t-bar",
+                  "j-bar",
+                  "platter",
+                  "rope_tow",
+                  "magic_carpet",
+                  "drag_lift"
+                ]
+              ]
+            ],
+            3.4,
+            4.8
+          ]
+        ]
+      }
+    },
+    {
+      "id": "lifts-gondola",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "lifts",
+      "filter": [
+        "in",
+        [
+          "get",
+          "aerialway"
+        ],
+        [
+          "literal",
+          [
+            "gondola",
+            "cable_car",
+            "mixed_lift"
+          ]
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#7DD3FC",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          2.5,
+          14,
+          3.4,
+          16,
+          4.0
+        ]
+      }
+    },
+    {
+      "id": "lifts",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "lifts",
+      "filter": [
+        "!",
+        [
+          "in",
+          [
+            "get",
+            "aerialway"
+          ],
+          [
+            "literal",
+            [
+              "gondola",
+              "cable_car",
+              "mixed_lift",
+              "t-bar",
+              "j-bar",
+              "platter",
+              "rope_tow",
+              "magic_carpet",
+              "drag_lift"
+            ]
+          ]
+        ]
+      ],
+      "layout": {
+        "line-cap": "butt",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#E8EEF5",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          1.8,
+          14,
+          2.4,
+          16,
+          2.8
+        ],
+        "line-dasharray": [
+          3.2,
+          2.2
+        ]
+      }
+    },
+    {
+      "id": "lifts-surface",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "lifts",
+      "filter": [
+        "in",
+        [
+          "get",
+          "aerialway"
+        ],
+        [
+          "literal",
+          [
+            "t-bar",
+            "j-bar",
+            "platter",
+            "rope_tow",
+            "magic_carpet",
+            "drag_lift"
+          ]
+        ]
+      ],
+      "layout": {
+        "line-cap": "butt",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#E8EEF5",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          1.2,
+          14,
+          1.6,
+          16,
+          2.0
+        ],
+        "line-dasharray": [
+          1.6,
+          2.2
+        ],
+        "line-opacity": 0.78
+      }
+    },
+    {
+      "id": "lifts-arrows",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "lifts",
+      "minzoom": 12.5,
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.5,
+          96,
+          15,
+          72
+        ],
+        "icon-image": "lifts-arrows-aerial",
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.5,
+          0.78,
+          15,
+          1.0
+        ],
+        "icon-rotation-alignment": "map",
+        "icon-pitch-alignment": "map",
+        "icon-keep-upright": false,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "bowls-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "bowls",
+      "minzoom": 12.2,
+      "filter": [
+        "all",
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "name"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "!=",
+          [
+            "slice",
+            [
+              "coalesce",
+              [
+                "get",
+                "name"
+              ],
+              ""
+            ],
+            0,
+            4
+          ],
+          "Run "
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": [
+          "upcase",
+          [
+            "get",
+            "name"
+          ]
+        ],
+        "text-font": [
+          "Roboto Bold"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.2,
+          10.5,
+          15,
+          13.0
+        ],
+        "text-letter-spacing": 0.08,
+        "text-max-width": 8,
+        "text-padding": 6
+      },
+      "paint": {
+        "text-color": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "green",
+          "#2EE07D",
+          "blue",
+          "#60A5FA",
+          "red",
+          "#FF6B6B",
+          "black",
+          "#F8FAFC",
+          "double_black",
+          "#F8FAFC",
+          "snow_park",
+          "#FF8533",
+          "#60A5FA"
+        ],
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "runs-badges",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 13.0,
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 360,
+        "icon-image": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "green",
+          "diff-eu-green",
+          "blue",
+          "diff-eu-blue",
+          "red",
+          "diff-eu-red",
+          "black",
+          "diff-eu-black",
+          "double_black",
+          "diff-eu-black",
+          "snow_park",
+          "diff-eu-park",
+          "diff-eu-blue"
+        ],
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.0,
+          0.82,
+          15.0,
+          1.0
+        ],
+        "icon-rotation-alignment": "viewport",
+        "icon-pitch-alignment": "viewport",
+        "icon-allow-overlap": false,
+        "icon-padding": 14
+      }
+    },
+    {
+      "id": "runs-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 12.2,
+      "filter": [
+        "any",
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "piste_ref"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "all",
+          [
+            "!=",
+            [
+              "coalesce",
+              [
+                "get",
+                "name"
+              ],
+              ""
+            ],
+            ""
+          ],
+          [
+            "!=",
+            [
+              "slice",
+              [
+                "coalesce",
+                [
+                  "get",
+                  "name"
+                ],
+                ""
+              ],
+              0,
+              4
+            ],
+            "Run "
+          ]
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 340,
+        "text-field": [
+          "case",
+          [
+            "all",
+            [
+              "!=",
+              [
+                "coalesce",
+                [
+                  "get",
+                  "piste_ref"
+                ],
+                ""
+              ],
+              ""
+            ],
+            [
+              "!=",
+              [
+                "coalesce",
+                [
+                  "get",
+                  "name"
+                ],
+                ""
+              ],
+              ""
+            ],
+            [
+              "!=",
+              [
+                "slice",
+                [
+                  "coalesce",
+                  [
+                    "get",
+                    "name"
+                  ],
+                  ""
+                ],
+                0,
+                4
+              ],
+              "Run "
+            ]
+          ],
+          [
+            "concat",
+            [
+              "get",
+              "piste_ref"
+            ],
+            " \u00b7 ",
+            [
+              "get",
+              "name"
+            ]
+          ],
+          [
+            "!=",
+            [
+              "coalesce",
+              [
+                "get",
+                "piste_ref"
+              ],
+              ""
+            ],
+            ""
+          ],
+          [
+            "get",
+            "piste_ref"
+          ],
+          [
+            "get",
+            "name"
+          ]
+        ],
+        "text-font": [
+          "Roboto Bold"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.2,
+          11,
+          15,
+          13.5
+        ],
+        "text-max-angle": 30,
+        "text-padding": 10
+      },
+      "paint": {
+        "text-color": [
+          "match",
+          [
+            "get",
+            "difficulty"
+          ],
+          "green",
+          "#2EE07D",
+          "blue",
+          "#60A5FA",
+          "red",
+          "#FF6B6B",
+          "black",
+          "#F8FAFC",
+          "double_black",
+          "#F8FAFC",
+          "snow_park",
+          "#FF8533",
+          "#60A5FA"
+        ],
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "lifts-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "lifts",
+      "minzoom": 12.0,
+      "filter": [
+        "all",
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "name"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "!=",
+          [
+            "slice",
+            [
+              "coalesce",
+              [
+                "get",
+                "name"
+              ],
+              ""
+            ],
+            0,
+            5
+          ],
+          "Lift "
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 360,
+        "text-field": [
+          "upcase",
+          [
+            "get",
+            "name"
+          ]
+        ],
+        "text-font": [
+          "Roboto Medium"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.0,
+          9.5,
+          15,
+          11.5
+        ],
+        "text-letter-spacing": 0.06,
+        "text-offset": [
+          0,
+          -1.35
+        ],
+        "text-max-angle": 28,
+        "text-padding": 10
+      },
+      "paint": {
+        "text-color": "#E8EEF5",
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "pois-secondary-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "pois",
+      "minzoom": 14.2,
+      "filter": [
+        "==",
+        [
+          "get",
+          "poi_tier"
+        ],
+        2
+      ],
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": [
+          "get",
+          "name"
+        ],
+        "text-font": [
+          "Roboto Medium"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          14.2,
+          10.5,
+          15.5,
+          11.5
+        ],
+        "text-padding": 6,
+        "text-anchor": "center",
+        "text-max-width": 9
+      },
+      "paint": {
+        "text-color": "#E2E8F0",
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "pois-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "pois",
+      "minzoom": 11.4,
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "coalesce",
+            [
+              "get",
+              "poi_tier"
+            ],
+            1
+          ],
+          1
+        ],
+        [
+          "!=",
+          [
+            "get",
+            "kind"
+          ],
+          "peak"
+        ],
+        [
+          "!",
+          [
+            "in",
+            [
+              "downcase",
+              [
+                "coalesce",
+                [
+                  "get",
+                  "name"
+                ],
+                ""
+              ]
+            ],
+            [
+              "literal",
+              [
+                "",
+                "station",
+                "information",
+                "parking",
+                "toilets",
+                "restaurant",
+                "cafe",
+                "lift station",
+                "shelter"
+              ]
+            ]
+          ]
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "point",
+        "symbol-sort-key": 2,
+        "icon-image": "lodge-marker-aerial",
+        "icon-anchor": "bottom",
+        "text-anchor": "top",
+        "text-offset": [
+          0,
+          0.3
+        ],
+        "text-field": [
+          "get",
+          "name"
+        ],
+        "text-font": [
+          "Roboto Bold"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.4,
+          11.5,
+          15,
+          13.5
+        ],
+        "text-padding": 6,
+        "text-max-width": 9
+      },
+      "paint": {
+        "text-color": "#F8FAFC",
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "peaks-labels",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "pois",
+      "minzoom": 11.0,
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "peak"
+      ],
+      "layout": {
+        "symbol-placement": "point",
+        "symbol-sort-key": 1,
+        "icon-image": "peak-triangle-aerial",
+        "icon-anchor": "bottom",
+        "text-anchor": "top",
+        "text-offset": [
+          0,
+          0.35
+        ],
+        "text-field": [
+          "format",
+          [
+            "get",
+            "name"
+          ],
+          {},
+          "\n",
+          {},
+          [
+            "concat",
+            [
+              "to-string",
+              [
+                "get",
+                "ele"
+              ]
+            ],
+            "m"
+          ],
+          {
+            "font-scale": 0.84,
+            "text-font": [
+              "literal",
+              [
+                "Roboto Medium"
+              ]
+            ]
+          }
+        ],
+        "text-font": [
+          "Roboto Bold"
+        ],
+        "text-size": 11.5,
+        "text-padding": 6,
+        "text-max-width": 9
+      },
+      "paint": {
+        "text-color": "#F8FAFC",
+        "text-halo-color": "#0B1017",
+        "text-halo-width": 2.8,
+        "text-halo-blur": 0.35
+      }
+    }
+  ]
+}

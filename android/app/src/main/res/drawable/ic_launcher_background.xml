@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Dolomiti Alpenglow Magenta base with subtle angled alpine light facets -->
+    <path
+        android:fillColor="#FFB81D52"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#FFC8265E"
+        android:pathData="M0,0h108v48L54,28L0,52z" />
+    <path
+        android:fillColor="#FF9E1444"
+        android:pathData="M0,74L54,56L108,76V108H0z" />
+</vector>
