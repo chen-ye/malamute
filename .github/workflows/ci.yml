@@ -119,7 +119,12 @@ jobs:
 
       - name: Run unit tests, lint, and assemble debug APK
         working-directory: android
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain
+        env:
+          GRADLE_OPTS: -Xmx512m
+        run: |
+          ./gradlew testDebugUnitTest --no-daemon --max-workers=2 --console=plain
+          ./gradlew lintDebug --no-daemon --max-workers=2 --console=plain
+          ./gradlew assembleDebug --no-daemon --max-workers=2 --console=plain
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7

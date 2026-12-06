@@ -284,13 +284,17 @@ jobs:
       - name: Test, lint, and build signed release APK
         working-directory: android
         env:
+          GRADLE_OPTS: -Xmx512m
           OPENCHAMBER_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           OPENCHAMBER_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           OPENCHAMBER_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           OPENCHAMBER_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           OPENCHAMBER_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           OPENCHAMBER_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --console=plain
+        run: |
+          ./gradlew testDebugUnitTest --no-daemon --max-workers=2 --console=plain
+          ./gradlew lintDebug --no-daemon --max-workers=2 --console=plain
+          ./gradlew assembleRelease --no-daemon --max-workers=2 --console=plain
 
       - name: Verify APK signature and prepare release assets
         env:

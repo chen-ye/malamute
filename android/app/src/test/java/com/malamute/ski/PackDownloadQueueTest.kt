@@ -81,13 +81,13 @@ class PackDownloadQueueTest {
                             next
                         }
                         startOrder += entry.resort_id
+                        onProgress(250L, 1_000L)
                         val isSecondB = entry.resort_id == "resort-b" && attempt == 2
                         if (isSecondB) {
                             startedB2.complete(Unit)
                         } else {
                             startedGates[entry.resort_id]?.complete(Unit)
                         }
-                        onProgress(250L, 1_000L)
                         if (isSecondB) {
                             gateB2.await()
                         } else {
@@ -210,6 +210,50 @@ class PackDownloadQueueTest {
                     }
                 }
                 assertEquals(30, completed.size)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun cancellingActiveDownloadImmediatelyNeverDropsCancellation(): Unit = runBlocking {
+        withTimeout(10_000L) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                repeat(40) { idx ->
+                    val startedGate = CompletableDeferred<Unit>()
+                    val blockGate = CompletableDeferred<Unit>()
+                    val completed = Collections.synchronizedList(mutableListOf<String>())
+                    val controller = PackDownloadQueueController(
+                        scope = scope,
+                        installer = { entry, onInstalling, _ ->
+                            if (entry.resort_id == "cancel-target") {
+                                startedGate.complete(Unit)
+                                blockGate.await()
+                            }
+                            onInstalling()
+                            fakeExtractedPack(entry.resort_id, entry.name, entry.pack_hash)
+                        },
+                        isResortInstalled = { false },
+                        onCompleted = { pack, _ -> completed += pack.resortId },
+                        onError = { _, err -> throw err }
+                    )
+
+                    controller.enqueue(fakeRemoteEntry("cancel-target", "Cancel Target"))
+                    if (idx % 2 == 0) {
+                        startedGate.await()
+                    }
+                    controller.cancel("cancel-target")
+                    controller.enqueue(fakeRemoteEntry("follow-up-$idx", "Follow Up $idx"))
+
+                    while (controller.state.value.active != null ||
+                        controller.state.value.latestCompletionBanner?.pack?.resortId != "follow-up-$idx"
+                    ) {
+                        delay(1L)
+                    }
+                    assertEquals(listOf("follow-up-$idx"), completed)
+                }
             } finally {
                 scope.cancel()
             }

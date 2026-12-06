@@ -2,6 +2,7 @@ package com.malamute.ski.pack
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -120,7 +121,9 @@ class PackDownloadQueueController(
 
     private suspend fun processQueue() {
         while (true) {
-            val entry: RemotePackEntry = synchronized(lock) {
+            var result: Result<ExtractedPack>? = null
+            var wasInstalled = false
+            val (entry, transferJob) = synchronized(lock) {
                 if (queuedEntries.isEmpty()) {
                     activeEntryResortId = null
                     activeTransferJob = null
@@ -143,48 +146,43 @@ class PackDownloadQueueController(
                         recentlyCompleted = cur.recentlyCompleted - next.resort_id
                     )
                 }
-                next
-            }
-
-            val wasInstalled = isResortInstalled(entry.resort_id)
-            var result: Result<ExtractedPack>? = null
-            val transferJob = scope.launch {
-                result = try {
-                    val pack = installer(
-                        entry,
-                        {
-                            _state.update { cur ->
-                                if (cur.active?.resortId == entry.resort_id) {
-                                    cur.copy(active = cur.active.copy(phase = PackTransferPhase.INSTALLING))
-                                } else {
-                                    cur
+                val job = scope.launch(start = CoroutineStart.LAZY) {
+                    wasInstalled = isResortInstalled(next.resort_id)
+                    result = try {
+                        val pack = installer(
+                            next,
+                            {
+                                _state.update { cur ->
+                                    if (cur.active?.resortId == next.resort_id) {
+                                        cur.copy(active = cur.active.copy(phase = PackTransferPhase.INSTALLING))
+                                    } else {
+                                        cur
+                                    }
+                                }
+                            },
+                            { read, total ->
+                                _state.update { cur ->
+                                    val curActive = cur.active
+                                    if (curActive != null &&
+                                        curActive.resortId == next.resort_id &&
+                                        curActive.phase == PackTransferPhase.DOWNLOADING
+                                    ) {
+                                        cur.copy(active = curActive.copy(bytesRead = read, totalBytes = total))
+                                    } else {
+                                        cur
+                                    }
                                 }
                             }
-                        },
-                        { read, total ->
-                            _state.update { cur ->
-                                val curActive = cur.active
-                                if (curActive != null &&
-                                    curActive.resortId == entry.resort_id &&
-                                    curActive.phase == PackTransferPhase.DOWNLOADING
-                                ) {
-                                    cur.copy(active = curActive.copy(bytesRead = read, totalBytes = total))
-                                } else {
-                                    cur
-                                }
-                            }
-                        }
-                    )
-                    Result.success(pack)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Result.failure(t)
+                        )
+                        Result.success(pack)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
                 }
-            }
-
-            synchronized(lock) {
-                activeTransferJob = transferJob
+                activeTransferJob = job
+                next to job
             }
 
             try {
