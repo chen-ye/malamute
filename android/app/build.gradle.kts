@@ -17,7 +17,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -53,7 +52,7 @@ class RobolectricDepsArgumentProvider(
         listOf("-Drobolectric-deps.properties=${depsFile.get().asFile.absolutePath}")
 }
 
-val robolectricSdk by configurations.creating {
+val robolectricSdk = configurations.create("robolectricSdk") {
     isCanBeConsumed = false
     isCanBeResolved = true
     isTransitive = false
@@ -85,7 +84,11 @@ kotlin {
 
 android {
     namespace = "com.malamute.ski"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.malamute.ski"
@@ -177,6 +180,18 @@ android {
             test.jvmArgumentProviders.add(
                 RobolectricDepsArgumentProvider(prepareRobolectricDeps.flatMap { it.outputFile })
             )
+            test.jvmArgs(
+                "--enable-native-access=ALL-UNNAMED",
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                "--add-opens=java.base/java.io=ALL-UNNAMED",
+                "--add-opens=java.base/java.net=ALL-UNNAMED",
+                "--add-opens=java.base/java.security=ALL-UNNAMED",
+                "--add-opens=java.base/java.text=ALL-UNNAMED",
+                "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
+                "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
+                "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+            )
         }
     }
 
@@ -188,17 +203,9 @@ android {
 
     sourceSets {
         getByName("androidTest") {
-            assets.srcDirs(file("../../compiler/build"))
+            assets.directories.add("../../compiler/build")
         }
     }
-}
-
-// Transitive androidx.core:core:1.19.1 (pulled by ferrostar 0.60.0) and compose-bom:2026.12.00
-// (material3-android:1.5.0, ui-android:1.13.1) declare minCompileSdk=37 / minAndroidGradlePluginVersion=9.1.0
-// while this project uses compileSdk = 36 / AGP 8.13.2. Disable check*AarMetadata across debug & release builds.
-afterEvaluate {
-    tasks.matching { it.name.startsWith("check") && it.name.endsWith("AarMetadata") }
-        .configureEach { enabled = false }
 }
 
 configurations.all {

@@ -12,8 +12,8 @@ Contributor setup for building `.skipack` resort bundles, linting pack topology,
   - [`tippecanoe`](https://github.com/felt/tippecanoe) (`tippecanoe`, `tile-join`, `tippecanoe-decode` — CI builds `2.79.0`)
   - [`pmtiles`](https://github.com/protomaps/go-pmtiles) (`go-pmtiles` — CI uses `v1.31.2`)
 - **Android (`android/`):**
-  - **JDK 21** (required for AGP `8.13.2` / Gradle compatibility; e.g., `mise install java@21` or Android Studio's bundled JBR)
-  - **Android SDK** (`compileSdk 36`, `targetSdk 36`, `minSdk 28`). Export `ANDROID_HOME` or configure `android/local.properties`:
+  - **JDK 25 LTS** (required for Gradle `9.9.3` / AGP `9.5.3` compatibility; e.g., `mise install java@25`, with JDK 21 fallback via Android Studio's bundled JBR)
+  - **Android SDK** (`compileSdk 37` with `minorApiLevel = 1` for Compose `1.13.1`, `targetSdk 36`, `minSdk 28`). Export `ANDROID_HOME` or configure `android/local.properties`:
     ```properties
     sdk.dir=/Users/<you>/Library/Android/sdk
     ```
@@ -32,7 +32,7 @@ uv run pytest -v
 
 ### Building & Linting `.skipack` Fixtures Required by Android Tests
 
-Several Android unit tests (`testDebugUnitTest`) and instrumentation tests (`connectedDebugAndroidTest`) load compiled `.skipack` archives from `compiler/build/`. Build, validate, and lint the core 5 resort packs (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`)—or all `15` registered resorts—before running Android test suites:
+Several Android unit tests (`testDebugUnitTest`) and instrumentation tests (`connectedDebugAndroidTest`) load compiled `.skipack` archives from `compiler/build/`. Build, validate, and lint the core 6 resort packs (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`, `northstar`)—or all `15` registered resorts—before running Android test suites:
 
 ```bash
 cd compiler
@@ -40,12 +40,12 @@ python3 -c '
 import gzip
 from pathlib import Path
 Path("cache/osm").mkdir(parents=True, exist_ok=True)
-for rid in ("mammoth", "palisades", "whistler", "heavenly", "stevens_pass"):
+for rid in ("mammoth", "palisades", "whistler", "heavenly", "stevens_pass", "northstar"):
     gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
     Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
 '
 
-for rid in mammoth palisades whistler heavenly stevens_pass; do
+for rid in mammoth palisades whistler heavenly stevens_pass northstar; do
   uv run malamute-pack fetch "$rid" --cache-dir cache
   patch_args=()
   if [ -f "patches/${rid}.yaml" ]; then
@@ -55,7 +55,7 @@ for rid in mammoth palisades whistler heavenly stevens_pass; do
   uv run malamute-pack validate "build/${rid}.skipack"
 done
 
-uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack build/stevens_pass.skipack --format text --fail-on error
+uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack build/stevens_pass.skipack build/northstar.skipack --format text --fail-on error
 uv run malamute-pack manifest --build-dir build --out build/manifest.json
 ```
 
@@ -83,11 +83,11 @@ From the repository root:
 ./android/gradlew -p android testDebugUnitTest lintDebug assembleDebug --console=plain
 ```
 
-On macOS if your default shell `java` is newer than JDK 21, pass `-Dorg.gradle.java.home` (or run via `./scripts/install-debug.sh`, which detects JDK 21 automatically):
+On macOS if your default shell `java` is not JDK 25 LTS (for example, host OpenJDK `27.0.1.1`), pass `-Dorg.gradle.java.home` (or run via `./scripts/install-debug.sh`, which detects JDK 25 automatically):
 
 ```bash
 ./android/gradlew -p android \
-  -Dorg.gradle.java.home="$(mise where java@21)" \
+  -Dorg.gradle.java.home="$(mise where java@25)" \
   testDebugUnitTest lintDebug assembleDebug --console=plain
 ```
 
@@ -134,7 +134,7 @@ How `./scripts/install-debug.sh` behaves:
 - **With 1Password CLI (`op` + `signing.env.op`):** When `op` is installed, signed in (`OP_ACCOUNT` defaults to `my.1password.com`), and `signing.env.op` is present at the repo root, the script reads `op://Android Signing/malamute Android Keystore/Keystore/malamute-release.jks` into a private temporary file (`umask 077`, `chmod 600`) cleaned up on exit and runs Gradle under `op run --env-file=signing.env.op`.
 - **Without 1Password CLI (`op` missing or signed out):** Logs a warning to `stderr` and falls back cleanly to standard `./android/gradlew -p android` builds (using any `OPENCHAMBER_KEYSTORE_*` environment variables or `-P` flags you supplied, or default debug / unsigned release signing).
 - **Version code safety:** Automatically computes `OPENCHAMBER_VERSION_CODE` and `<tag>-dev.<commits>+<sha>-local` from git history, and checks `adb dumpsys package com.malamute.ski` so local installs never fail due to a lower `versionCode` than an already-installed build.
-- **macOS JDK 21 resolution:** Checks `mise where java@21`, `~/.local/share/mise/installs/java/21`, Android Studio's embedded JBR, and `/usr/libexec/java_home -v 21`.
+- **macOS JDK resolution:** Checks JDK 25 LTS first (`mise where java@25`, `~/.local/share/mise/installs/java/25`, `/usr/libexec/java_home -v 25 -F`), then falls back to JDK 21 (`mise where java@21`, `~/.local/share/mise/installs/java/21`, Android Studio's embedded JBR, and `/usr/libexec/java_home -v 21 -F`).
 
 ---
 
@@ -168,14 +168,14 @@ Verify locally (without an emulator or ADB) that `README.md` embeds all 6 expect
 
 - **[CI (`.github/workflows/ci.yml`)](../.github/workflows/ci.yml):** Runs on `push` to `main`, `pull_request`, and `workflow_dispatch` on `ubuntu-24.04`:
   1. Executes `./scripts/capture-screenshots.sh --check`.
-  2. Builds/caches `tippecanoe` `2.79.0` and `go-pmtiles` `v1.31.2`, runs `uv run pytest -v`, builds/validates `mammoth`, `palisades`, `whistler`, `heavenly`, and `stevens_pass`, runs `uv run malamute-pack lint ... --fail-on error`, and generates `build/manifest.json`.
-  3. Runs `./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain` under JDK 21 and uploads `malamute-debug-apk` + `test-and-lint-reports` artifacts.
+  2. Builds/caches `tippecanoe` `2.79.0` and `go-pmtiles` `v1.31.2`, runs `uv run pytest -v`, builds/validates `mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`, and `northstar`, runs `uv run malamute-pack lint ... --fail-on error`, and generates `build/manifest.json`.
+  3. Runs `./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain` under JDK 25 and uploads `malamute-debug-apk` + `test-and-lint-reports` artifacts.
 - **[Build & Publish Resort Packs (`.github/workflows/packs.yml`)](../.github/workflows/packs.yml):** Runs on `push` to `main` touching `compiler/**` or `.github/workflows/packs.yml`, and on `workflow_dispatch` (`resort` input defaults to `all`):
   1. Discovers the resort matrix from `malamute_pack.resorts.RESORTS` (`15` resorts).
   2. In parallel (`max-parallel: 6`), decompresses fixtures, fetches missing Terrarium DEM tiles, builds each `<resort_id>.skipack`, validates with `malamute-pack validate`, and lints with `malamute-pack lint ... --fail-on error`.
   3. Generates `dist/manifest.json` across all `15` resorts and publishes `<resort_id>.skipack` + `manifest.json` to the `packs` GitHub Release tag (the default catalog fetched by `MalamuteSettings.DEFAULT_MANIFEST_URL`).
 - **[Release APK (`.github/workflows/release.yml`)](../.github/workflows/release.yml):** Runs on `push` to `main` (updating the rolling `prerelease` tag), `v*` tag pushes, and `workflow_dispatch`:
-  1. Downloads core fixture `.skipack` archives (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`) from the `packs` release when `compiler/**` matches `packs` tag (or rebuilds locally from `fixtures/` when `compiler/**` changed) for Android unit tests.
+  1. Downloads core fixture `.skipack` archives (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`, `northstar`) from the `packs` release when `compiler/**` matches `packs` tag (or rebuilds locally from `fixtures/` when `compiler/**` changed) for Android unit tests.
   2. Decodes the release keystore from GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) into runner temp storage (`chmod 600`, always cleaned up).
   3. Runs `testDebugUnitTest lintDebug assembleRelease` and verifies the signed APK with `apksigner verify --verbose`.
   4. Publishes `malamute-<tag>.apk` and `malamute-<tag>.apk.sha256` to GitHub Releases (installable and trackable via [ObtainX](https://github.com/bikram-agarwal/ObtainX)).

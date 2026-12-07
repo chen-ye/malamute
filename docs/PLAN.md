@@ -5,7 +5,7 @@
 
 ## Steps
 
-- [x] **M1: Toolchain, Gradle Alignment & MapLibre `13.8.0` 2D Render Gate** — Install `mise java@21` + `brew install pmtiles`, configure `android/` (`local.properties`, Kotlin `2.3.21`, `ferrostar:core:0.60.0`, `ferrostar:ui-compose:0.60.0`, `maplibre-compose-android:0.13.1`, forced `android-sdk:13.8.0`), assert resolved classpath, and pass `connectedDebugAndroidTest` loading a synthesized fixture `.mbtiles` + `z10..z13` Terrarium `raster-dem` (`MapLibreMap.snapshot()` pixel-diff proof of hillshade + contours + Course-Up/North-Up).
+- [x] **M1: Toolchain, Gradle Alignment & MapLibre `13.8.0` 2D Render Gate** — Install `mise java@25` + `brew install pmtiles`, configure `android/` (`local.properties`, Gradle `9.9.3`, AGP `9.5.3`, Kotlin `2.4.21`, `ferrostar:core:0.60.0`, `ferrostar:ui-compose:0.60.0`, `maplibre-compose-android:0.13.1`, forced `android-sdk:13.8.0`), assert resolved classpath, and pass `connectedDebugAndroidTest` loading a synthesized fixture `.mbtiles` + `z10..z13` Terrarium `raster-dem` (`MapLibreMap.snapshot()` pixel-diff proof of hillshade + contours + Course-Up/North-Up).
 - [x] **M2: Python `.skipack` Compiler & 3-Resort Topology Suite** — Implement `compiler/` (`uv` Python `3.12`/`3.13`, `shapely 2.2`, `pygeoops 0.6`, `rustworkx 0.18`, `contourpy`, `tippecanoe`/`tile-join`, `pmtiles`) over pinned raw OSM XML (`with meta`) + `z10..z14` Terrarium DEM + Protomaps `pmtiles extract`, passing `pytest` across **Mammoth Mountain**, **Palisades Tahoe**, and **Whistler Blackcomb** (`<= 12 MB` hard cap, `<= 8 MB` Mammoth/Palisades, summit↔base reachability, plus negative tests for `PatchWaySplitError`, `StalePatchError`, and `export-osc` blocking `local_only: true`).
 - [x] **M3: Kotlin A* Router, Virtual Splitting & `GraphOverlay`** — Implement `graph.sqlite` reader (`sqlite-bundled` / `sqlite-jdbc` for JVM), surface-only virtual edge splitting, `Cabin(i+1)` mid-lift reroute rooting, bowl interior routing, `maxDifficulty` + 3-card trade-off solver, step coalescing, and `GraphOverlay` (`Mark Closed`), verified via `testDebugUnitTest` against M2's real resort `.skipack`s.
 - [x] **M4: `Ferrostar 0.60.0` + `SkiCueScheduler` + GPX Replay Suite** — Wire `CustomRouteProvider`, `SkiLocationProvider`, `SkiRouteDeviationDetector` (pure, coroutine-dispatched `advanceToNextStep()`), `RouteDeviationHandler` (`DoNothing` on lifts), `SkiCueScheduler` (pure-Kotlin unit tests on `testDebugUnitTest`), and `SkiMapView` (`ui-compose` `InstructionsView` + next-step sub-banner), verified by deterministic accelerated GPX replay in `connectedDebugAndroidTest` on `Pixel_10` / `Pixel 11 Pro`.
@@ -33,7 +33,7 @@ malamute/
 
 ### Toolchain Prerequisites (macOS arm64)
 - **Python / Geospatial:** `uv` (`0.13.13` installed) pinned to Python `3.12`/`3.13` for binary geospatial wheels; `tippecanoe` + `tile-join` (`v2.79.0` installed); `brew install pmtiles` (`go-pmtiles`) for build-time `pmtiles extract`; `contourpy` + NumPy for `z14` contour extraction (no `gdal` dependency required).
-- **Android / JVM:** `mise install java@21` (host currently only has OpenJDK `27.0.1.1`) for AGP/Gradle compatibility; Gradle wrapper (`./gradlew`); `sdk.dir=~/Library/Android/sdk` (`android-34`..`android-37.1` installed; `Pixel 11 Pro` API 37 + `Pixel_10` AVD available).
+- **Android / JVM:** `mise install java@25` (JDK 25 LTS; host also has OpenJDK `27.0.1.1`) for Gradle `9.9.3` / AGP `9.5.3` / Kotlin `2.4.21` (`compileSdk 37` minor `1`, `targetSdk 36`, `minSdk 28`, JVM 21 bytecode); Gradle wrapper (`./gradlew`); `sdk.dir=~/Library/Android/sdk` (`android-34`..`android-37.1` installed; `Pixel 11 Pro` API 37 + `Pixel_10` AVD available).
 
 ---
 
@@ -68,7 +68,7 @@ Each resort pack (`<resort_id>.skipack`, `<= 12 MB` `.zip` hosted on GitHub Rele
 ## 4. Android Architecture (`Ferrostar 0.60.0` + `MapLibre 13.8.0`)
 
 ### Gradle & Map Boundary
-- Pin `com.stadiamaps.ferrostar:core:0.60.0` and **`com.stadiamaps.ferrostar:ui-compose:0.60.0`** (note: `composeui` ended at `0.48.1`), with **Kotlin + Compose Compiler `>= 2.3.21`**.
+- Pin `com.stadiamaps.ferrostar:core:0.60.0` and **`com.stadiamaps.ferrostar:ui-compose:0.60.0`** (note: `composeui` ended at `0.48.1`), with **Kotlin + Compose Compiler `>= 2.4.21`**.
 - Pin `org.maplibre.compose:maplibre-compose-android:0.13.1` (do **not** bump to `0.15.0+` which breaks binary compatibility via `maplibre-native-ffi`) and force **`org.maplibre.gl:android-sdk:13.8.0`** (gains `#4985` single-read MBTiles, `#4688` smooth hillshade, `#4149`/`#4868` Vulkan hillshade fix).
 - Build thin 2D `SkiMapView` (`pitch = 0.0` locked) supporting `FOLLOW_COURSE_UP`, `FOLLOW_NORTH_UP`, `FREE_PAN`, daylight/flat-light style toggle, 3-route preview polylines, and run/lift tap queries (`logical_entity_id`).
 

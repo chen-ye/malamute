@@ -285,29 +285,53 @@ fi
 
 wait_for_boot "$serial"
 
+resolve_jdk_home() {
+  local want_major="$1"
+  shift
+  local cand ver_line
+  for cand in "$@"; do
+    [[ -n "$cand" && -x "$cand/bin/java" ]] || continue
+    ver_line="$("$cand/bin/java" -version 2>&1 | head -n 1 || true)"
+    if [[ "$ver_line" =~ \"${want_major}([.\"-]) ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 gradle_args=()
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  java_21_home=""
+  gradle_java_home=""
+  mise_java_25=""
+  mise_java_21=""
+  system_java_25=""
+  system_java_21=""
+
   if command -v mise >/dev/null 2>&1; then
+    mise_java_25="$(mise where java@25 2>/dev/null || true)"
     mise_java_21="$(mise where java@21 2>/dev/null || true)"
-    if [[ -n "$mise_java_21" && -x "$mise_java_21/bin/java" ]]; then
-      java_21_home="$mise_java_21"
-    fi
   fi
-  if [[ -z "$java_21_home" && -x "$HOME/.local/share/mise/installs/java/21/bin/java" ]]; then
-    java_21_home="$HOME/.local/share/mise/installs/java/21"
+  if [[ -x "/usr/libexec/java_home" ]]; then
+    system_java_25="$(/usr/libexec/java_home -v 25 -F 2>/dev/null || true)"
+    system_java_21="$(/usr/libexec/java_home -v 21 -F 2>/dev/null || true)"
   fi
-  if [[ -z "$java_21_home" && -x "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java" ]]; then
-    java_21_home="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-  fi
-  if [[ -z "$java_21_home" && -x "/usr/libexec/java_home" ]]; then
-    system_java_21="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"
-    if [[ -n "$system_java_21" && -x "$system_java_21/bin/java" ]]; then
-      java_21_home="$system_java_21"
-    fi
-  fi
-  if [[ -n "$java_21_home" ]]; then
-    gradle_args+=("-Dorg.gradle.java.home=$java_21_home")
+
+  gradle_java_home="$(
+    resolve_jdk_home 25 \
+      "$mise_java_25" \
+      "$HOME/.local/share/mise/installs/java/25" \
+      "$system_java_25" \
+    || resolve_jdk_home 21 \
+      "$mise_java_21" \
+      "$HOME/.local/share/mise/installs/java/21" \
+      "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+      "$system_java_21" \
+    || true
+  )"
+  if [[ -n "$gradle_java_home" ]]; then
+    export JAVA_HOME="$gradle_java_home"
+    gradle_args+=("-Dorg.gradle.java.home=$gradle_java_home")
   fi
 fi
 

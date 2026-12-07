@@ -4,7 +4,8 @@
 Supports three complementary workflows without mutating any repository or .skipack files:
   1. Route Trace (`--from` / `--to`):
      Runs the compiled Kotlin `SkiRouter` + `RouteStepBuilder` directly on JVM bytecode when
-     `android/app/build/tmp/kotlin-classes/debug` is available (or falls back to a simplified
+     `android/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes` (or legacy
+     `android/app/build/tmp/kotlin-classes/debug`) is available (or falls back to a simplified
      pure-Python A* approximation with `--engine python` that omits 2-mode clip/unclip,
      hub-plaza lookahead, and RouteStepBuilder coalescing), printing raw traversed edges,
      built UI/voice steps, maneuver angles, and automatic hub/sliver anomaly flags.
@@ -744,8 +745,12 @@ def cmd_audit(pack_paths: list[Path], as_json: bool) -> int:
 
 
 def _discover_kotlin_classpath() -> str | None:
-    classes_dir = REPO_ROOT / "android" / "app" / "build" / "tmp" / "kotlin-classes" / "debug"
-    if not classes_dir.is_dir():
+    candidate_dirs = [
+        REPO_ROOT / "android" / "app" / "build" / "intermediates" / "built_in_kotlinc" / "debug" / "compileDebugKotlin" / "classes",
+        REPO_ROOT / "android" / "app" / "build" / "tmp" / "kotlin-classes" / "debug",
+    ]
+    classes_dir = next((d for d in candidate_dirs if d.is_dir() and any(d.iterdir())), None)
+    if classes_dir is None:
         return None
     gradle_cache = Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1"
     if not gradle_cache.is_dir():
@@ -1277,7 +1282,9 @@ def cmd_route(pack: LoadedPack, args: argparse.Namespace) -> int:
             res = _run_kotlin_router(pack, origin, dest, args, cp)
         elif args.engine == "kotlin":
             raise RuntimeError(
-                "Kotlin classes not found under android/app/build/tmp/kotlin-classes/debug. "
+                "Kotlin classes not found under "
+                "android/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes "
+                "(or legacy android/app/build/tmp/kotlin-classes/debug). "
                 "Build once or pass --engine python."
             )
 

@@ -61,9 +61,9 @@ malamute/
 │   ├── patches/                         # Per-resort curation patches (<resort_id>.yaml)
 │   └── tests/                           # 41-test pytest topology, linter & .osc round-trip suite
 ├── android/                             # Native Kotlin + Jetpack Compose Android app
-│   ├── gradle/libs.versions.toml        # AGP 8.13.2, Kotlin 2.3.21, Ferrostar 0.60.0, MapLibre 13.8.0
+│   ├── gradle/libs.versions.toml        # AGP 9.5.3, Kotlin 2.4.21, Ferrostar 0.60.0, MapLibre 13.8.0
 │   └── app/
-│       ├── build.gradle.kts             # compileSdk 36, minSdk 28, JVM 21, release signing config
+│       ├── build.gradle.kts             # compileSdk 37 (minor 1), minSdk 28, JVM 21 bytecode, release signing config
 │       └── src/
 │           ├── main/AndroidManifest.xml # Permissions, TTS <queries>, MalamuteNavService
 │           ├── main/java/com/malamute/ski/
@@ -170,7 +170,7 @@ Both `.github/workflows/ci.yml` and `.github/workflows/packs.yml` enforce `uv ru
 
 ### Building Core Test Packs & All Supported Resorts
 
-Several Android unit and instrumentation tests read core `.skipack` files (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`) from `compiler/build/`. To build, validate, and lint them locally from `compiler/`:
+Several Android unit and instrumentation tests read core `.skipack` files (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`, `northstar`) from `compiler/build/`. To build, validate, and lint them locally from `compiler/`:
 
 ```bash
 cd compiler
@@ -180,12 +180,12 @@ python3 -c '
 import gzip
 from pathlib import Path
 Path("cache/osm").mkdir(parents=True, exist_ok=True)
-for rid in ("mammoth", "palisades", "whistler", "heavenly", "stevens_pass"):
+for rid in ("mammoth", "palisades", "whistler", "heavenly", "stevens_pass", "northstar"):
     gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
     Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
 '
 
-for rid in mammoth palisades whistler heavenly stevens_pass; do
+for rid in mammoth palisades whistler heavenly stevens_pass northstar; do
   uv run malamute-pack fetch "$rid" --cache-dir cache
   patch_args=()
   if [ -f "patches/${rid}.yaml" ]; then
@@ -195,7 +195,7 @@ for rid in mammoth palisades whistler heavenly stevens_pass; do
   uv run malamute-pack validate "build/${rid}.skipack"
 done
 
-uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack build/stevens_pass.skipack --format text --fail-on error
+uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack build/stevens_pass.skipack build/northstar.skipack --format text --fail-on error
 uv run malamute-pack manifest --build-dir build --out build/manifest.json
 ```
 
@@ -238,7 +238,7 @@ Each patch entry enforces mutually exclusive `osm_safe: true` or `local_only: tr
 ## Android Package Architecture (`com.malamute.ski`)
 
 Pinned core libraries in `android/gradle/libs.versions.toml` and `android/app/build.gradle.kts`:
-- **Kotlin** `2.3.21` · **AGP** `8.13.2` · **Compose BOM** `2026.12.00` (`material3:1.5.0`) · **SDK** `minSdk 28` / `compileSdk 36` / `targetSdk 36`
+- **Kotlin** `2.4.21` · **AGP** `9.5.3` · **Gradle** `9.9.3` · **Compose BOM** `2026.12.00` (`material3:1.5.0`) · **SDK** `minSdk 28` / `compileSdk 37` (minor `1`) / `targetSdk 36`
 - **Ferrostar** `0.60.0` (`ferrostar-core`, `ferrostar-ui-compose`, `ferrostar-ui-formatters`)
 - **MapLibre** `maplibre-compose-android:0.13.1` with forced `org.maplibre.gl:android-sdk-opengl:13.8.0`
 
