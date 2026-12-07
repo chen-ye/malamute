@@ -115,7 +115,7 @@ class SkiGraphAndRouterTest {
         assertTrue(palisades.nodeCount >= 3800)
         assertTrue(palisades.edgeCount >= 6000)
         assertTrue(palisades.bowls.size >= 13)
-        assertTrue(palisades.pois.size >= 55)
+        assertTrue(palisades.pois.size >= 50)
 
         assertEquals("whistler", whistler.manifest.resort_id)
         assertEquals(GradingSystem.NA, whistler.manifest.grading_system)
@@ -128,7 +128,7 @@ class SkiGraphAndRouterTest {
         assertTrue(whistler.nodeCount >= 20000)
         assertTrue(whistler.edgeCount >= 30000)
         assertTrue(whistler.bowls.size >= 70)
-        assertTrue(whistler.pois.size >= 250)
+        assertTrue(whistler.pois.size >= 220)
     }
 
     @Test

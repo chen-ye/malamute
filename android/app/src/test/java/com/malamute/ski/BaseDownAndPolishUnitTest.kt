@@ -3,14 +3,22 @@ package com.malamute.ski
 import android.content.Context
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cabin
 import androidx.compose.material.icons.outlined.ChangeHistory
+import androidx.compose.material.icons.outlined.ConfirmationNumber
+import androidx.compose.material.icons.outlined.DirectionsBus
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LocalBar
 import androidx.compose.material.icons.outlined.LocalCafe
 import androidx.compose.material.icons.outlined.LocalParking
+import androidx.compose.material.icons.outlined.MedicalServices
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Wc
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
@@ -41,7 +49,13 @@ import com.malamute.ski.map.drawNaBlackDiamondSprite
 import com.malamute.ski.map.drawNaBlueSquareSprite
 import com.malamute.ski.map.drawNaDoubleBlackSprite
 import com.malamute.ski.map.drawParkOvalSprite
+import com.malamute.ski.map.drawPatternGladeBitmap
+import com.malamute.ski.map.drawPatternMogulBitmap
 import com.malamute.ski.map.drawPeakTriangleBitmap
+import com.malamute.ski.map.drawPlatedPoiBitmap
+import com.malamute.ski.map.drawRunAttrGladeBitmap
+import com.malamute.ski.map.drawRunAttrLitBitmap
+import com.malamute.ski.map.drawRunAttrMogulBitmap
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.map.resolveEffectiveMinZoom
 import com.malamute.ski.nav.ActiveNavUiSnapshot
@@ -578,9 +592,9 @@ class BaseDownAndPolishUnitTest {
             )
         }
 
-        // Porcelain bottom sheets use dark icons when light sheet + lightingMode != FLAT_LIGHT
+        // Porcelain bottom sheets use dark icons over Daylight, light icons over dark Aerial/Night status bar areas
         assertEquals(
-            SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
+            SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = false),
             computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = true)
         )
         // Over FLAT_LIGHT map top, sheet keeps status bar light-on-dark while nav bar behind sheet follows system theme
@@ -591,7 +605,7 @@ class BaseDownAndPolishUnitTest {
 
         // Avoided Trails sheet behaves as a porcelain bottom sheet overlay
         assertEquals(
-            SystemBarDarkFlags(darkStatusBar = false, darkNavigationBar = false),
+            SystemBarDarkFlags(darkStatusBar = true, darkNavigationBar = false),
             computeSystemBarDarkFlags(MapLightingMode.AERIAL, systemDark = false, showSearch = false, showSettingsScreen = false, showPackManager = false, showAvoidedSheet = true)
         )
         assertEquals(
@@ -1425,7 +1439,7 @@ class BaseDownAndPolishUnitTest {
         assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(peak, 11.0))
         assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(lodge, 11.0))
 
-        // At z11.4..14.1: Tier-1 lodges/chalets/stations match, Tier-2/Tier-3/generic do NOT
+        // At z11.4..13.7: Tier-1 lodges/chalets match, Tier-2/Tier-3/generic do NOT
         assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(lodge, 11.4))
         assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(dining, 13.0))
         assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(infoNamed, 13.0))
@@ -1433,13 +1447,18 @@ class BaseDownAndPolishUnitTest {
         assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(shelter, 13.0))
         assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericStation, 13.0))
 
-        // At z14.5: named Tier-2 restaurant/cafe/parking/information match; Tier-3 & generic NEVER match
-        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(dining, 14.5))
+        // At z13.8..14.7: named Tier-2 dining/info/shelter match; Tier-3 & generic station do NOT
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(dining, 13.8))
         assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(infoNamed, 14.5))
-        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(toilets, 16.0))
-        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(shelter, 16.0))
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(shelter, 14.5))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(toilets, 14.5))
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericStation, 14.5))
+
+        // At z14.8+: Tier-3 utility icons (toilets, generic unnamed tier-3 utilities) match; generic station NEVER matches
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(toilets, 14.8))
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(toilets, 16.0))
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericRestaurant, 16.0))
         assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericStation, 16.0))
-        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(genericRestaurant, 16.0))
 
         // Unrendered fallback POI (hasRenderedPoiHit = false) NEVER beats rendered trail edge even if closer in px
         val poiTarget = com.malamute.ski.map.MapTapTarget.Poi(lodge, 2700.0, lodge.lat, lodge.lon)
@@ -1533,8 +1552,9 @@ class BaseDownAndPolishUnitTest {
         )
         assertEquals(poiTarget, openPlazaFallback)
 
-        val nonGenericTier3 = SkiPoi(9L, "Summit Restrooms", "toilets", 37.64, -119.03, 9L)
-        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(nonGenericTier3, 16.0))
+        val nonGenericTier3 = SkiPoi(9L, "Summit Restrooms", "toilets", 37.64, -119.03, 9L, poiTier = 3)
+        assertFalse(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(nonGenericTier3, 14.5))
+        assertTrue(com.malamute.ski.map.isFallbackPoiVisibleAtZoom(nonGenericTier3, 14.8))
 
         // Base POI search destination maps to DestinationBadgeMeta.BaseCar
         val baseSearchDest = com.malamute.ski.routing.SearchDestination.Poi(
@@ -1559,26 +1579,62 @@ class BaseDownAndPolishUnitTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val density = 2.0f
 
-        // 1. POI Outlined Material Symbols mapping
+        // 1. POI 16-category Outlined Material Symbols + ms_home / ms_moguls mapping
         assertEquals(Icons.Outlined.Home, poiIconFor("lodge"))
         assertEquals(Icons.Outlined.Home, poiIconFor("alpine_hut"))
         assertEquals(Icons.Outlined.Home, poiIconFor("chalet"))
         assertEquals(Icons.Outlined.Home, poiIconFor("station"))
         assertEquals(Icons.Outlined.Home, poiIconFor("building"))
         assertEquals(Icons.Outlined.ChangeHistory, poiIconFor("peak"))
-        assertEquals(Icons.Outlined.LocalCafe, poiIconFor("cafe"))
-        assertEquals(Icons.Outlined.LocalBar, poiIconFor("bar"))
-        assertEquals(Icons.Outlined.Wc, poiIconFor("toilets"))
+        assertEquals(Icons.Outlined.HealthAndSafety, poiIconFor("patrol"))
+        assertEquals(Icons.Outlined.MedicalServices, poiIconFor("first_aid"))
+        assertEquals(Icons.Outlined.Cabin, poiIconFor("shelter"))
         assertEquals(Icons.Outlined.Restaurant, poiIconFor("restaurant"))
         assertEquals(Icons.Outlined.Restaurant, poiIconFor("fast_food"))
         assertEquals(Icons.Outlined.Restaurant, poiIconFor("food_court"))
+        assertEquals(Icons.Outlined.LocalCafe, poiIconFor("cafe"))
+        assertEquals(Icons.Outlined.LocalBar, poiIconFor("bar"))
+        assertEquals(Icons.Outlined.LocalBar, poiIconFor("pub"))
+        assertEquals(Icons.Outlined.ConfirmationNumber, poiIconFor("ticket"))
+        assertEquals(Icons.Outlined.Storefront, poiIconFor("rental"))
+        assertEquals(Icons.Outlined.School, poiIconFor("ski_school"))
+        assertEquals(Icons.Outlined.DirectionsBus, poiIconFor("shuttle"))
+        assertEquals(Icons.Outlined.PhotoCamera, poiIconFor("viewpoint"))
         assertEquals(Icons.Outlined.LocalParking, poiIconFor("parking"))
         assertEquals(Icons.Outlined.Info, poiIconFor("information"))
-        assertEquals(Icons.Outlined.Place, poiIconFor("viewpoint"))
+        assertEquals(Icons.Outlined.Wc, poiIconFor("toilets"))
+        assertEquals(Icons.Outlined.Place, poiIconFor("unknown_category"))
 
-        // 2. Official Material Symbols gondola_lift XML loads cleanly
+        // 2. Official Material Symbols gondola_lift, ms_home, and ms_moguls XMLs load cleanly
         val gondolaDrawable = ContextCompat.getDrawable(context, R.drawable.ms_gondola_lift)
         assertNotNull("Expected ms_gondola_lift drawable to resolve", gondolaDrawable)
+        val homeDrawable = ContextCompat.getDrawable(context, R.drawable.ms_home)
+        assertNotNull("Expected ms_home drawable to resolve", homeDrawable)
+        val mogulsDrawable = ContextCompat.getDrawable(context, R.drawable.ms_moguls)
+        assertNotNull("Expected ms_moguls drawable to resolve", mogulsDrawable)
+
+        // 2b. All 15 plated POI squircle bitmaps, 3 run-attr glyphs, and 2 bowl patterns render across all 3 lighting modes
+        val allCats = listOf(
+            "lodge" to 44, "patrol" to 44, "first_aid" to 44,
+            "shelter" to 40, "restaurant" to 40, "cafe" to 40, "bar" to 40,
+            "ticket" to 40, "rental" to 40, "ski_school" to 40,
+            "shuttle" to 40, "viewpoint" to 40, "parking" to 40, "information" to 40,
+            "toilets" to 34
+        )
+        for (mode in MapLightingMode.entries) {
+            for ((cat, expectedPx) in allCats) {
+                val bmp = drawPlatedPoiBitmap(context, density, cat, mode)
+                assertEquals("Unexpected plate size for $cat ($mode)", expectedPx, bmp.width)
+                assertEquals(expectedPx, bmp.height)
+            }
+            val isNight = mode == MapLightingMode.FLAT_LIGHT
+            val isAerial = mode == MapLightingMode.AERIAL
+            assertEquals(34, drawRunAttrGladeBitmap(density, isNight, isAerial).width)
+            assertEquals(34, drawRunAttrMogulBitmap(density, isNight, isAerial).width)
+            assertEquals(34, drawRunAttrLitBitmap(density, isNight, isAerial).width)
+            assertEquals(72, drawPatternGladeBitmap(density, isNight, isAerial).width)
+            assertEquals(64, drawPatternMogulBitmap(density, isNight, isAerial).width)
+        }
 
         // 3. Difficulty & Material Symbols map sprites instantiate with expected dimensions
         val nightGreen = drawDifficultyCircleSprite(density, "#31C274", isNight = true)

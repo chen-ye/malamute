@@ -228,6 +228,14 @@
       "source": "ski-vector",
       "source-layer": "runs",
       "minzoom": 11.5,
+      "filter": [
+        "!=",
+        [
+          "get",
+          "is_gladed"
+        ],
+        true
+      ],
       "layout": {
         "visibility": "none",
         "line-cap": "round",
@@ -267,6 +275,77 @@
           0.85,
           15,
           0.92
+        ],
+        "line-blur": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.5,
+          0.5,
+          14,
+          1.5,
+          16,
+          2.5
+        ]
+      }
+    },
+    {
+      "id": "runs-gladed-wash",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 11.5,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_gladed"
+        ],
+        true
+      ],
+      "layout": {
+        "visibility": "none",
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#142921",
+        "line-width": [
+          "interpolate",
+          [
+            "exponential",
+            1.5
+          ],
+          [
+            "zoom"
+          ],
+          11.5,
+          4.5,
+          13,
+          8.5,
+          14.5,
+          14.0,
+          16,
+          22.0
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11.5,
+          0.36,
+          13,
+          0.52,
+          15,
+          0.6
         ],
         "line-blur": [
           "interpolate",
@@ -346,6 +425,44 @@
       }
     },
     {
+      "id": "bowls-gladed-pattern",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "bowls",
+      "minzoom": 11.8,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_gladed"
+        ],
+        true
+      ],
+      "paint": {
+        "fill-pattern": "pattern-glade",
+        "fill-opacity": 0.45
+      }
+    },
+    {
+      "id": "bowls-mogul-pattern",
+      "type": "fill",
+      "source": "ski-vector",
+      "source-layer": "bowls",
+      "minzoom": 11.8,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_mogul"
+        ],
+        true
+      ],
+      "paint": {
+        "fill-pattern": "pattern-mogul",
+        "fill-opacity": 0.45
+      }
+    },
+    {
       "id": "bowls-outline",
       "type": "line",
       "source": "ski-vector",
@@ -399,15 +516,43 @@
       "source-layer": "contours",
       "minzoom": 13.2,
       "filter": [
-        "!=",
+        "<",
         [
-          "get",
-          "is_major"
+          "coalesce",
+          [
+            "get",
+            "nth_line"
+          ],
+          [
+            "case",
+            [
+              "==",
+              [
+                "get",
+                "is_major"
+              ],
+              true
+            ],
+            5,
+            1
+          ]
         ],
-        true
+        5
       ],
       "paint": {
-        "line-color": "#E2E8F0",
+        "line-color": [
+          "case",
+          [
+            "==",
+            [
+              "get",
+              "is_glacier"
+            ],
+            true
+          ],
+          "#93D5FA",
+          "#E2E8F0"
+        ],
         "line-width": 0.6,
         "line-opacity": [
           "interpolate",
@@ -433,16 +578,97 @@
       "source-layer": "contours",
       "minzoom": 12,
       "filter": [
-        "==",
+        ">=",
         [
-          "get",
-          "is_major"
+          "coalesce",
+          [
+            "get",
+            "nth_line"
+          ],
+          [
+            "case",
+            [
+              "==",
+              [
+                "get",
+                "is_major"
+              ],
+              true
+            ],
+            5,
+            1
+          ]
         ],
-        true
+        5
       ],
       "paint": {
-        "line-color": "#E2E8F0",
-        "line-width": 1.0,
+        "line-color": [
+          "case",
+          [
+            "==",
+            [
+              "get",
+              "is_glacier"
+            ],
+            true
+          ],
+          "#BAE6FD",
+          [
+            "==",
+            [
+              "coalesce",
+              [
+                "get",
+                "nth_line"
+              ],
+              [
+                "case",
+                [
+                  "==",
+                  [
+                    "get",
+                    "is_major"
+                  ],
+                  true
+                ],
+                5,
+                1
+              ]
+            ],
+            10
+          ],
+          "#F8FAFC",
+          "#E2E8F0"
+        ],
+        "line-width": [
+          "case",
+          [
+            "==",
+            [
+              "coalesce",
+              [
+                "get",
+                "nth_line"
+              ],
+              [
+                "case",
+                [
+                  "==",
+                  [
+                    "get",
+                    "is_major"
+                  ],
+                  true
+                ],
+                5,
+                1
+              ]
+            ],
+            10
+          ],
+          1.3,
+          1.0
+        ],
         "line-opacity": [
           "interpolate",
           [
@@ -454,9 +680,9 @@
           12.0,
           0.22,
           13.5,
-          0.32,
+          0.34,
           15.0,
-          0.4
+          0.44
         ]
       }
     },
@@ -467,12 +693,65 @@
       "source-layer": "contours",
       "minzoom": 13.5,
       "filter": [
-        "==",
+        "all",
         [
-          "get",
-          "is_major"
+          ">=",
+          [
+            "coalesce",
+            [
+              "get",
+              "nth_line"
+            ],
+            [
+              "case",
+              [
+                "==",
+                [
+                  "get",
+                  "is_major"
+                ],
+                true
+              ],
+              5,
+              1
+            ]
+          ],
+          5
         ],
-        true
+        [
+          "any",
+          [
+            "==",
+            [
+              "coalesce",
+              [
+                "get",
+                "nth_line"
+              ],
+              [
+                "case",
+                [
+                  "==",
+                  [
+                    "get",
+                    "is_major"
+                  ],
+                  true
+                ],
+                5,
+                1
+              ]
+            ],
+            10
+          ],
+          [
+            "!",
+            [
+              "has",
+              "nth_line"
+            ]
+          ]
+        ]
       ],
       "layout": {
         "symbol-placement": "line",
@@ -508,7 +787,19 @@
         "text-padding": 8
       },
       "paint": {
-        "text-color": "#E2E8F0",
+        "text-color": [
+          "case",
+          [
+            "==",
+            [
+              "get",
+              "is_glacier"
+            ],
+            true
+          ],
+          "#BAE6FD",
+          "#E2E8F0"
+        ],
         "text-opacity": 0.85,
         "text-halo-color": "#0B1017",
         "text-halo-width": 2.8,
@@ -621,6 +912,59 @@
       }
     },
     {
+      "id": "runs-lit-glow",
+      "type": "line",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 11.0,
+      "filter": [
+        "==",
+        [
+          "get",
+          "lit"
+        ],
+        true
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#F59E0B",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          7.5,
+          13,
+          10.5,
+          15.5,
+          13.5
+        ],
+        "line-opacity": 0.34,
+        "line-blur": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          1.8,
+          14,
+          3.0,
+          16,
+          4.0
+        ]
+      }
+    },
+    {
       "id": "runs-halo",
       "type": "line",
       "source": "ski-vector",
@@ -725,7 +1069,7 @@
         "line-join": "round"
       },
       "paint": {
-        "line-color": "#F59E0B",
+        "line-color": "#FFFFFF",
         "line-width": 1.2,
         "line-dasharray": [
           2.0,
@@ -1066,6 +1410,232 @@
         "icon-keep-upright": false,
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "runs-gladed-icons",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 13.4,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_gladed"
+        ],
+        true
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 120,
+        "icon-image": "run-attr-glade",
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.4,
+          0.72,
+          15.5,
+          0.9
+        ],
+        "icon-rotation-alignment": "viewport",
+        "icon-pitch-alignment": "viewport",
+        "icon-keep-upright": true,
+        "icon-allow-overlap": false,
+        "icon-padding": 2
+      }
+    },
+    {
+      "id": "runs-moguls-icons",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 13.4,
+      "filter": [
+        "==",
+        [
+          "get",
+          "is_mogul"
+        ],
+        true
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 120,
+        "icon-image": "run-attr-mogul",
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.4,
+          0.72,
+          15.5,
+          0.9
+        ],
+        "icon-rotation-alignment": "viewport",
+        "icon-pitch-alignment": "viewport",
+        "icon-keep-upright": true,
+        "icon-allow-overlap": false,
+        "icon-padding": 2
+      }
+    },
+    {
+      "id": "runs-lit-icons",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "runs",
+      "minzoom": 13.4,
+      "filter": [
+        "==",
+        [
+          "get",
+          "lit"
+        ],
+        true
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 120,
+        "icon-image": "run-attr-lit",
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.4,
+          0.72,
+          15.5,
+          0.9
+        ],
+        "icon-rotation-alignment": "viewport",
+        "icon-pitch-alignment": "viewport",
+        "icon-keep-upright": true,
+        "icon-allow-overlap": false,
+        "icon-padding": 2
+      }
+    },
+    {
+      "id": "pois-utility-icons",
+      "type": "symbol",
+      "source": "ski-vector",
+      "source-layer": "pois",
+      "minzoom": 14.8,
+      "filter": [
+        "==",
+        [
+          "get",
+          "poi_tier"
+        ],
+        3
+      ],
+      "layout": {
+        "symbol-placement": "point",
+        "symbol-sort-key": 4,
+        "icon-image": [
+          "match",
+          [
+            "get",
+            "category"
+          ],
+          [
+            "lodge",
+            "alpine_hut",
+            "chalet",
+            "station",
+            "building"
+          ],
+          "poi-lodge",
+          [
+            "patrol",
+            "mountain_rescue"
+          ],
+          "poi-patrol",
+          [
+            "first_aid",
+            "clinic",
+            "ambulance_station"
+          ],
+          "poi-first-aid",
+          "shelter",
+          "poi-shelter",
+          [
+            "restaurant",
+            "fast_food",
+            "food_court"
+          ],
+          "poi-restaurant",
+          "cafe",
+          "poi-cafe",
+          [
+            "bar",
+            "pub"
+          ],
+          "poi-bar",
+          [
+            "ticket",
+            "ticket_office"
+          ],
+          "poi-ticket",
+          [
+            "rental",
+            "ski_rental"
+          ],
+          "poi-rental",
+          "ski_school",
+          "poi-ski-school",
+          [
+            "shuttle",
+            "bus_stop",
+            "bus_station"
+          ],
+          "poi-shuttle",
+          "viewpoint",
+          "poi-viewpoint",
+          "parking",
+          "poi-parking",
+          [
+            "information",
+            "info",
+            "ranger_station"
+          ],
+          "poi-information",
+          [
+            "toilets",
+            "restroom",
+            "restrooms",
+            "wc"
+          ],
+          "poi-toilets",
+          "poi-information"
+        ],
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          14.8,
+          0.78,
+          16.0,
+          0.92
+        ],
+        "icon-padding": 10,
+        "icon-allow-overlap": false,
+        "icon-ignore-placement": false
       }
     },
     {
@@ -1473,7 +2043,7 @@
       "type": "symbol",
       "source": "ski-vector",
       "source-layer": "pois",
-      "minzoom": 14.2,
+      "minzoom": 13.8,
       "filter": [
         "==",
         [
@@ -1484,9 +2054,111 @@
       ],
       "layout": {
         "symbol-placement": "point",
+        "symbol-sort-key": 3,
+        "icon-image": [
+          "match",
+          [
+            "get",
+            "category"
+          ],
+          [
+            "lodge",
+            "alpine_hut",
+            "chalet",
+            "station",
+            "building"
+          ],
+          "poi-lodge",
+          [
+            "patrol",
+            "mountain_rescue"
+          ],
+          "poi-patrol",
+          [
+            "first_aid",
+            "clinic",
+            "ambulance_station"
+          ],
+          "poi-first-aid",
+          "shelter",
+          "poi-shelter",
+          [
+            "restaurant",
+            "fast_food",
+            "food_court"
+          ],
+          "poi-restaurant",
+          "cafe",
+          "poi-cafe",
+          [
+            "bar",
+            "pub"
+          ],
+          "poi-bar",
+          [
+            "ticket",
+            "ticket_office"
+          ],
+          "poi-ticket",
+          [
+            "rental",
+            "ski_rental"
+          ],
+          "poi-rental",
+          "ski_school",
+          "poi-ski-school",
+          [
+            "shuttle",
+            "bus_stop",
+            "bus_station"
+          ],
+          "poi-shuttle",
+          "viewpoint",
+          "poi-viewpoint",
+          "parking",
+          "poi-parking",
+          [
+            "information",
+            "info",
+            "ranger_station"
+          ],
+          "poi-information",
+          [
+            "toilets",
+            "restroom",
+            "restrooms",
+            "wc"
+          ],
+          "poi-toilets",
+          "poi-restaurant"
+        ],
+        "icon-anchor": "bottom",
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13.8,
+          0.85,
+          15.5,
+          1.0
+        ],
+        "icon-padding": 6,
+        "text-optional": true,
         "text-field": [
-          "get",
-          "name"
+          "step",
+          [
+            "zoom"
+          ],
+          "",
+          14.2,
+          [
+            "get",
+            "name"
+          ]
         ],
         "text-font": [
           "Roboto Medium"
@@ -1505,7 +2177,11 @@
           11.5
         ],
         "text-padding": 6,
-        "text-anchor": "center",
+        "text-anchor": "top",
+        "text-offset": [
+          0,
+          0.25
+        ],
         "text-max-width": 9
       },
       "paint": {
@@ -1544,6 +2220,14 @@
           "peak"
         ],
         [
+          "!=",
+          [
+            "get",
+            "category"
+          ],
+          "peak"
+        ],
+        [
           "!",
           [
             "in",
@@ -1562,14 +2246,33 @@
               "literal",
               [
                 "",
-                "station",
-                "information",
-                "parking",
-                "toilets",
-                "restaurant",
+                "bar",
+                "bus stop",
                 "cafe",
+                "fast food",
+                "fast_food",
+                "first aid",
+                "info",
+                "information",
                 "lift station",
-                "shelter"
+                "lodge",
+                "parking",
+                "pub",
+                "rental",
+                "rentals",
+                "restaurant",
+                "restroom",
+                "restrooms",
+                "shelter",
+                "shuttle",
+                "ski school",
+                "station",
+                "ticket",
+                "ticket office",
+                "tickets",
+                "toilets",
+                "viewpoint",
+                "wc"
               ]
             ]
           ]
@@ -1578,7 +2281,83 @@
       "layout": {
         "symbol-placement": "point",
         "symbol-sort-key": 2,
-        "icon-image": "lodge-marker-aerial",
+        "icon-image": [
+          "match",
+          [
+            "get",
+            "category"
+          ],
+          [
+            "lodge",
+            "alpine_hut",
+            "chalet",
+            "station",
+            "building"
+          ],
+          "poi-lodge",
+          [
+            "patrol",
+            "mountain_rescue"
+          ],
+          "poi-patrol",
+          [
+            "first_aid",
+            "clinic",
+            "ambulance_station"
+          ],
+          "poi-first-aid",
+          "shelter",
+          "poi-shelter",
+          [
+            "restaurant",
+            "fast_food",
+            "food_court"
+          ],
+          "poi-restaurant",
+          "cafe",
+          "poi-cafe",
+          [
+            "bar",
+            "pub"
+          ],
+          "poi-bar",
+          [
+            "ticket",
+            "ticket_office"
+          ],
+          "poi-ticket",
+          [
+            "rental",
+            "ski_rental"
+          ],
+          "poi-rental",
+          "ski_school",
+          "poi-ski-school",
+          [
+            "shuttle",
+            "bus_stop",
+            "bus_station"
+          ],
+          "poi-shuttle",
+          "viewpoint",
+          "poi-viewpoint",
+          "parking",
+          "poi-parking",
+          [
+            "information",
+            "info",
+            "ranger_station"
+          ],
+          "poi-information",
+          [
+            "toilets",
+            "restroom",
+            "restrooms",
+            "wc"
+          ],
+          "poi-toilets",
+          "poi-lodge"
+        ],
         "icon-anchor": "bottom",
         "text-anchor": "top",
         "text-offset": [

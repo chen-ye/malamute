@@ -60,7 +60,11 @@ def build_pack_for_resort(
             grading_system=cfg.grading_system,
         )
 
-        contours_gj = extract_contours_geojson(cfg.bbox, sampler)
+        contours_gj = extract_contours_geojson(
+            cfg.bbox,
+            sampler,
+            glacier_polys=graph_res.get("glacier_polys"),
+        )
         vector_mb = work / "vector.mbtiles"
         build_vector_mbtiles(
             cfg.bbox,
@@ -89,6 +93,7 @@ def build_pack_for_resort(
             "name": cfg.name,
             "pack_hash": pack_hash,
             "bbox": list(cfg.bbox),
+            "viewport_hint": graph_res["viewport_hint"],
             "grading_system": cfg.grading_system,
             "dem_tile_size": 256,
             "stats": graph_res["stats"],

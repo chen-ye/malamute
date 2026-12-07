@@ -84,9 +84,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: compiler/cache/dem
-          key: ${{ runner.os }}-dem-v1-${{ hashFiles('compiler/malamute_pack/resorts.py') }}
+          key: ${{ runner.os }}-dem-v2-${{ hashFiles('compiler/malamute_pack/resorts.py') }}
           restore-keys: |
-            ${{ runner.os }}-dem-v1-
+            ${{ runner.os }}-dem-v2-
 
       - name: Seed pinned OSM XMLs, fetch missing DEM tiles, and build .skipack bundles
         working-directory: compiler
@@ -96,16 +96,20 @@ jobs:
           import gzip
           from pathlib import Path
           Path("cache/osm").mkdir(parents=True, exist_ok=True)
-          for rid in ("mammoth", "palisades", "whistler", "heavenly"):
+          for rid in ("mammoth", "palisades", "whistler", "heavenly", "stevens_pass"):
               gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
               Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
           '
-          for rid in mammoth palisades whistler heavenly; do
+          for rid in mammoth palisades whistler heavenly stevens_pass; do
             uv run malamute-pack fetch "$rid" --cache-dir cache
-            uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build --patches "patches/${rid}.yaml"
+            patch_args=()
+            if [ -f "patches/${rid}.yaml" ]; then
+              patch_args=(--patches "patches/${rid}.yaml")
+            fi
+            uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build "${patch_args[@]}"
             uv run malamute-pack validate "build/${rid}.skipack"
           done
-          uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack --format text --fail-on error
+          uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack build/stevens_pass.skipack --format text --fail-on error
           uv run malamute-pack manifest --build-dir build --out build/manifest.json
 
       - name: Set up JDK 21

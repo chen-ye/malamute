@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,14 +73,18 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Forest
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -101,9 +106,13 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -116,11 +125,14 @@ import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
 import com.malamute.ski.graph.SkiGraphStore
+import com.malamute.ski.graph.canonicalPoiCategory
 import com.malamute.ski.graph.isSyntheticEntityId
+import com.malamute.ski.map.DemSample
 import com.malamute.ski.map.MapCameraMode
 import com.malamute.ski.map.MapLightingMode
 import com.malamute.ski.map.MapTapTarget
 import com.malamute.ski.map.SkiMapView
+import com.malamute.ski.map.TerrainDemSampler
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.nav.ActiveNavUiSnapshot
 import com.malamute.ski.nav.AndroidCueSpeaker
@@ -149,6 +161,7 @@ import com.malamute.ski.pack.PackRepository
 import com.malamute.ski.pack.RemotePackEntry
 import com.malamute.ski.routing.DestinationSearch
 import com.malamute.ski.routing.GeoMath
+import com.malamute.ski.routing.PoiSearchFilter
 import com.malamute.ski.routing.RiderProfile
 import com.malamute.ski.routing.RouteDestination
 import com.malamute.ski.routing.RouteOrigin
@@ -171,13 +184,15 @@ import com.malamute.ski.ui.components.MapOrientationRailButton
 import com.malamute.ski.ui.components.MapRecenterRailButton
 import com.malamute.ski.ui.components.NavigationScreen
 import com.malamute.ski.ui.components.PackManagerSheet
+import com.malamute.ski.ui.components.PoiCapabilityChip
 import com.malamute.ski.ui.components.RoutePreviewSheet
 import com.malamute.ski.ui.components.SearchOverlay
 import com.malamute.ski.ui.components.SettingsAndWatchScreen
 import com.malamute.ski.ui.components.SkiLiftIcon
+import com.malamute.ski.ui.components.SkiPoiIcon
 import com.malamute.ski.ui.components.UnitFormatter
 import com.malamute.ski.ui.components.formatPoiCategoryLabel
-import com.malamute.ski.ui.components.poiIconFor
+import com.malamute.ski.ui.components.isSafetyPoiCategory
 import com.malamute.ski.ui.theme.MalamuteColors
 import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
@@ -190,6 +205,7 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import java.io.File
 import java.io.InputStream
+import kotlin.math.roundToInt
 
 internal data class ActiveRouteTarget(
     val title: String,
@@ -379,10 +395,17 @@ fun MalamuteApp(
     var userOriginPoint by remember { mutableStateOf<GeoPoint?>(null) }
 
     var selectedTapTarget by remember { mutableStateOf<MapTapTarget?>(null) }
+    var pinDemSampleState by remember {
+        mutableStateOf<Pair<Pair<String?, MapTapTarget.Pin>, DemSample?>?>(null)
+    }
     var pickPinMode by remember { mutableStateOf(false) }
 
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedPoiFilter by remember { mutableStateOf<PoiSearchFilter?>(null) }
+    val demSampler = remember(activePack) {
+        activePack?.demMbtiles?.takeIf { it.isFile }?.let { TerrainDemSampler(it) }
+    }
     var showPackManager by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showAvoidedSheet by remember { mutableStateOf(false) }
@@ -750,6 +773,8 @@ fun MalamuteApp(
     // Load SkiGraph and resolved aerial style whenever activePack changes
     LaunchedEffect(activePack) {
         activeDetourJob?.cancel()
+        selectedTapTarget = null
+        pinDemSampleState = null
         val pack = activePack
         if (pack == null) {
             routeSimulator.stop()
@@ -765,6 +790,7 @@ fun MalamuteApp(
             routeResult = RouteSearchResult(emptyList())
             selectedRouteIndex = 0
             selectedTapTarget = null
+            pinDemSampleState = null
             pickPinMode = false
             pendingAvoidUndo = null
             showAvoidedSheet = false
@@ -794,6 +820,8 @@ fun MalamuteApp(
         activeTarget = null
         routeResult = RouteSearchResult(emptyList())
         selectedTapTarget = null
+        pinDemSampleState = null
+        selectedPoiFilter = null
         pendingAvoidUndo = null
         showAvoidedSheet = false
 
@@ -826,7 +854,12 @@ fun MalamuteApp(
         mapCenter = if (intentCenterLat != null && intentCenterLon != null) {
             LatLng(intentCenterLat, intentCenterLon)
         } else {
-            LatLng(loaded.manifest.centerLat, loaded.manifest.centerLon)
+            val hint = loaded.manifest.viewport_hint?.takeIf { it.isValid }
+            if (hint != null) {
+                LatLng(hint.center_lat, hint.center_lon)
+            } else {
+                LatLng(loaded.manifest.centerLat, loaded.manifest.centerLon)
+            }
         }
         mapZoom = intentZoom ?: 13.0
         val defaultOrientation = if (intentNorthUp) {
@@ -919,6 +952,21 @@ fun MalamuteApp(
             installedPacks = withContext(Dispatchers.IO) {
                 PackExtractor.listInstalledPacks(context.filesDir)
             }
+        }
+    }
+
+    // Sample offline Terrarium DEM for Pin taps asynchronously, keyed by (packHash, Pin)
+    val activePackHash = activePack?.packHash
+    LaunchedEffect(activePackHash, selectedTapTarget, demSampler) {
+        val tap = selectedTapTarget
+        if (tap is MapTapTarget.Pin && demSampler != null) {
+            pinDemSampleState = null
+            val sampled = demSampler.sample(tap.lat, tap.lon)
+            if (activePack?.packHash == activePackHash && selectedTapTarget === tap) {
+                pinDemSampleState = (activePackHash to tap) to sampled
+            }
+        } else {
+            pinDemSampleState = null
         }
     }
 
@@ -1681,6 +1729,7 @@ fun MalamuteApp(
                 showDifficultyOnRoute = appSettings.showDifficultyOnRoute,
                 dimOffRouteTrails = appSettings.dimOffRouteTrails,
                 activeStepIndex = activeMapStepIndex,
+                unitSystem = riderProfile.unitSystem,
                 gesturesLocked = isLockScreenMode,
                 onLockedGestureAttempt = {
                     navHintMessage = "Unlock phone to pan map"
@@ -1795,6 +1844,7 @@ fun MalamuteApp(
                         Surface(
                             onClick = {
                                 searchQuery = ""
+                                selectedPoiFilter = null
                                 showSearch = true
                             },
                             modifier = Modifier
@@ -1819,7 +1869,7 @@ fun MalamuteApp(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Search lifts, runs, lodges, GPS...",
+                                    text = "Search lifts, runs, lodges, restrooms, GPS...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2118,7 +2168,15 @@ fun MalamuteApp(
                                         onRoute = { dest ->
                                             openRoutePreview(dest)
                                         },
-                                        onDismiss = { selectedTapTarget = null }
+                                        onDismiss = { selectedTapTarget = null },
+                                        graph = skiGraph,
+                                        pinDemSample = if (currentTap is MapTapTarget.Pin &&
+                                            pinDemSampleState?.first == (activePackHash to currentTap)
+                                        ) {
+                                            pinDemSampleState?.second
+                                        } else {
+                                            null
+                                        }
                                     )
                                 }
                             }
@@ -2690,10 +2748,31 @@ fun MalamuteApp(
                         )
                     }
                 }
-                val filteredItems = remember(skiGraph, searchQuery, graphOverlay) {
-                    val g = skiGraph ?: return@remember emptyList()
-                    DestinationSearch.search(g, searchQuery, graphOverlay)
-                        .filter { it !is SearchDestination.Coordinates }
+                val availablePoiFilters = remember(skiGraph) {
+                    skiGraph?.let { DestinationSearch.availablePoiFilters(it) }.orEmpty()
+                }
+                val searchResult = remember(
+                    skiGraph,
+                    searchQuery,
+                    graphOverlay,
+                    selectedPoiFilter,
+                    userOriginPoint,
+                    riderProfile.unitSystem
+                ) {
+                    val g = skiGraph ?: return@remember null
+                    val browseLimit = if (searchQuery.isBlank() && selectedPoiFilter == null) 120 else 60
+                    DestinationSearch.searchWithTotals(
+                        graph = g,
+                        query = searchQuery,
+                        overlay = graphOverlay,
+                        poiFilter = selectedPoiFilter,
+                        originPoint = userOriginPoint,
+                        unitSystem = riderProfile.unitSystem,
+                        limit = browseLimit
+                    )
+                }
+                val filteredItems = remember(searchResult) {
+                    searchResult?.items?.filter { it !is SearchDestination.Coordinates }.orEmpty()
                 }
                 SearchOverlay(
                     query = searchQuery,
@@ -2730,7 +2809,17 @@ fun MalamuteApp(
                         pickPinMode = true
                     },
                     onDismiss = { showSearch = false },
-                    backHandlerEnabled = showSearch
+                    backHandlerEnabled = showSearch,
+                    availablePoiFilters = availablePoiFilters,
+                    selectedPoiFilter = selectedPoiFilter,
+                    onSelectPoiFilter = { nextFilter ->
+                        if (nextFilter != null && searchQuery.isNotBlank()) {
+                            searchQuery = ""
+                        }
+                        selectedPoiFilter = nextFilter
+                    },
+                    sectionTotals = searchResult?.totals,
+                    isVisible = showSearch
                 )
             }
 
@@ -2979,6 +3068,7 @@ private fun BaseCarQuietPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SelectedFeatureCard(
     tapTarget: MapTapTarget,
@@ -2989,7 +3079,9 @@ internal fun SelectedFeatureCard(
     onAvoid: (logicalEntityId: String, name: String, difficulty: RawDifficulty, isLift: Boolean) -> Unit,
     onAllow: (logicalEntityId: String) -> Unit,
     onRoute: (ActiveRouteTarget) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    graph: SkiGraph? = null,
+    pinDemSample: DemSample? = null
 ) {
     val fontScale = LocalDensity.current.fontScale
     val surfaceColor = if (isNight) MalamuteColors.NightSurface else MalamuteColors.PorcelainSurface
@@ -2999,6 +3091,34 @@ internal fun SelectedFeatureCard(
         is MapTapTarget.Poi -> null
         is MapTapTarget.Pin -> null
     }
+    val poiChildren = if (tapTarget is MapTapTarget.Poi && tapTarget.poi.poiId > 0L) {
+        graph?.childPoisFor(tapTarget.poi.poiId).orEmpty()
+    } else {
+        emptyList()
+    }
+    val poiCapabilities = if (tapTarget is MapTapTarget.Poi) {
+        tapTarget.poi.capabilityLabels(poiChildren)
+    } else {
+        emptyList()
+    }
+    val hostedVenueNames = remember(poiChildren) {
+        poiChildren.filter { it.isNamed && it.name.isNotBlank() }.map { it.name }.distinct()
+    }
+    val nearestLandmark = remember(tapTarget, graph) {
+        if (tapTarget is MapTapTarget.Poi &&
+            (!tapTarget.poi.isNamed || tapTarget.poi.name.isBlank()) &&
+            tapTarget.poi.parentPoiId == null
+        ) {
+            graph?.nearestLandmarkName(
+                tapTarget.poi.lat,
+                tapTarget.poi.lon,
+                excludePoiId = tapTarget.poi.poiId,
+                maxMeters = 250.0
+            )
+        } else {
+            null
+        }
+    }
     val title = when (tapTarget) {
         is MapTapTarget.Edge -> RouteStepBuilder.formatEntityDisplayName(
             tapTarget.name,
@@ -3007,19 +3127,51 @@ internal fun SelectedFeatureCard(
             gradingSystem
         )
         is MapTapTarget.Bowl -> tapTarget.bowl.name
-        is MapTapTarget.Poi -> tapTarget.poi.name.ifBlank { formatPoiCategoryLabel(tapTarget.poi.category) }
-        is MapTapTarget.Pin -> String.format(java.util.Locale.US, "Pin %.4f, %.4f", tapTarget.lat, tapTarget.lon)
+        is MapTapTarget.Poi -> {
+            val poi = tapTarget.poi
+            val catLabel = formatPoiCategoryLabel(poi.category)
+            if (poi.isNamed && poi.name.isNotBlank()) {
+                poi.name
+            } else if (nearestLandmark != null) {
+                "$catLabel · near $nearestLandmark"
+            } else {
+                catLabel
+            }
+        }
+        is MapTapTarget.Pin -> "Pinned Location"
     }
     val subtitle = when (tapTarget) {
         is MapTapTarget.Poi -> {
             val catLabel = formatPoiCategoryLabel(tapTarget.poi.category)
+            val parentName = tapTarget.poi.parentPoiId?.let { pid ->
+                graph?.poisById?.get(pid)?.name?.takeIf { it.isNotBlank() }
+            }
             val eleLabel = tapTarget.eleM?.takeIf { it.isFinite() && it > 0.0 }?.let {
                 UnitFormatter.formatElevation(it, unitSystem)
             }
-            if (eleLabel != null) "$catLabel · $eleLabel" else catLabel
+            val isUnnamed = !tapTarget.poi.isNamed || tapTarget.poi.name.isBlank()
+            val isStandaloneUnnamed = isUnnamed && tapTarget.poi.parentPoiId == null
+            buildString {
+                if (isStandaloneUnnamed) {
+                    append("Standalone")
+                } else if (!(isUnnamed && parentName != null)) {
+                    append(catLabel)
+                }
+                if (parentName != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append("inside $parentName")
+                }
+                if (eleLabel != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append(eleLabel)
+                }
+            }
         }
         is MapTapTarget.Bowl -> {
             "${tapTarget.bowl.difficulty.toRiderTier(gradingSystem).displayLabel} · Bowl / Area"
+        }
+        is MapTapTarget.Pin -> {
+            String.format(java.util.Locale.US, "%.5f, %.5f", tapTarget.lat, tapTarget.lon)
         }
         else -> null
     }
@@ -3122,12 +3274,35 @@ internal fun SelectedFeatureCard(
                         )
                     }
                     is MapTapTarget.Poi -> {
-                        Icon(
-                            imageVector = poiIconFor(tapTarget.poi.category),
-                            contentDescription = formatPoiCategoryLabel(tapTarget.poi.category),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        if (isSafetyPoiCategory(tapTarget.poi.category)) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isNight) Color(0xFF3F161D) else Color(0xFFFEE2E2),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isNight) Color(0xFFFCA5A5) else Color(0xFFC81E1E)
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SkiPoiIcon(
+                                        category = tapTarget.poi.category,
+                                        contentDescription = formatPoiCategoryLabel(tapTarget.poi.category),
+                                        tint = if (isNight) Color(0xFFFCA5A5) else Color(0xFFC81E1E),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            SkiPoiIcon(
+                                category = tapTarget.poi.category,
+                                contentDescription = formatPoiCategoryLabel(tapTarget.poi.category),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     is MapTapTarget.Pin -> {
                         Icon(
@@ -3156,12 +3331,16 @@ internal fun SelectedFeatureCard(
                     if (subtitle != null) {
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 13.sp,
-                                fontFeatureSettings = "tnum"
-                            ),
+                            style = if (tapTarget is MapTapTarget.Pin) {
+                                MaterialTheme.typography.labelSmall
+                            } else {
+                                MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = if (fontScale >= 1.2f) 2 else 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -3233,6 +3412,80 @@ internal fun SelectedFeatureCard(
                         contentDescription = "Dismiss",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Row 2: Run/Bowl attribute chips, Consolidated Lodge capabilities / hosted venues, or Pin DEM instrument strip
+            when (tapTarget) {
+                is MapTapTarget.Edge -> {
+                    if (!tapTarget.isLift && (tapTarget.isGladed || tapTarget.isMogul || tapTarget.isLit)) {
+                        RunAttributeChipRow(
+                            isGladed = tapTarget.isGladed,
+                            isMogul = tapTarget.isMogul,
+                            isLit = tapTarget.isLit,
+                            isNight = isNight
+                        )
+                    }
+                }
+                is MapTapTarget.Bowl -> {
+                    val b = tapTarget.bowl
+                    if (b.isGladed || b.isMogul || b.isLit) {
+                        RunAttributeChipRow(
+                            isGladed = b.isGladed,
+                            isMogul = b.isMogul,
+                            isLit = b.isLit,
+                            isNight = isNight
+                        )
+                    }
+                }
+                is MapTapTarget.Poi -> {
+                    if (poiCapabilities.isNotEmpty()) {
+                        val visible = poiCapabilities.take(5)
+                        val extra = poiCapabilities.size - visible.size
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (label in visible) {
+                                PoiCapabilityChip(
+                                    label = label,
+                                    isDark = isNight,
+                                    compact = false
+                                )
+                            }
+                            if (extra > 0) {
+                                PoiCapabilityChip(
+                                    label = "+$extra",
+                                    isDark = isNight,
+                                    compact = false
+                                )
+                            }
+                        }
+                    }
+                    if (hostedVenueNames.isNotEmpty()) {
+                        Text(
+                            text = "Inside: ${hostedVenueNames.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                    }
+                }
+                is MapTapTarget.Pin -> {
+                    PinDemInstrumentStrip(
+                        sample = pinDemSample,
+                        unitSystem = unitSystem,
+                        isNight = isNight,
+                        fontScale = fontScale,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
                     )
                 }
             }
@@ -3358,6 +3611,266 @@ internal fun SelectedFeatureCard(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RunAttributeChipRow(
+    isGladed: Boolean,
+    isMogul: Boolean,
+    isLit: Boolean,
+    isNight: Boolean
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (isGladed) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isNight) Color(0xFF142921) else Color(0xFFEAF5EE),
+                border = BorderStroke(1.dp, if (isNight) Color(0xFF285943) else Color(0xFFB7DEC4))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Forest,
+                        contentDescription = null,
+                        tint = if (isNight) Color(0xFF4ADE80) else Color(0xFF15844A),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Gladed",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = if (isNight) Color(0xFFA7F3D0) else Color(0xFF14532D),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+        if (isMogul) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ms_moguls),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Moguls",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+        if (isLit) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isNight) MalamuteColors.HoldAmberContainerNight else MalamuteColors.HoldAmberContainer,
+                border = BorderStroke(
+                    1.dp,
+                    if (isNight) Color(0xFF92400E) else Color(0xFFFCD34D)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lightbulb,
+                        contentDescription = null,
+                        tint = if (isNight) MalamuteColors.HoldAmberOnContainerNight else MalamuteColors.HoldAmberOnContainer,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Lit",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = if (isNight) MalamuteColors.HoldAmberOnContainerNight else MalamuteColors.HoldAmberOnContainer,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinDemInstrumentStrip(
+    sample: DemSample?,
+    unitSystem: UnitSystem,
+    isNight: Boolean,
+    fontScale: Float,
+    modifier: Modifier = Modifier
+) {
+    val elevText = sample?.let { UnitFormatter.formatElevation(it.elevationM, unitSystem) } ?: "—"
+    val slopeText = sample?.let { "${it.slopeDeg.roundToInt()}° · ${it.slopePct.roundToInt()}%" } ?: "—"
+    val aspectText = sample?.let {
+        if (it.aspectLabel == "Flat") {
+            "Flat"
+        } else {
+            val roundedDeg = ((it.aspectDeg.roundToInt() % 360) + 360) % 360
+            "${it.aspectLabel} · ${roundedDeg}°"
+        }
+    } ?: "—"
+    val borderColor = if (isNight) MalamuteColors.NightOutline else MalamuteColors.DaylightHairline
+    val dividerColor = if (isNight) MalamuteColors.NightOutline else Color(0xFFCBD5E1)
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        if (fontScale < 1.1f) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DemInstrumentCell("ELEV", elevText, Modifier.weight(1f))
+                VerticalDivider(
+                    thickness = 1.dp,
+                    color = dividerColor,
+                    modifier = Modifier.fillMaxHeight()
+                )
+                DemInstrumentCell("SLOPE", slopeText, Modifier.weight(1f))
+                VerticalDivider(
+                    thickness = 1.dp,
+                    color = dividerColor,
+                    modifier = Modifier.fillMaxHeight()
+                )
+                DemInstrumentCell("ASPECT", aspectText, Modifier.weight(1f))
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    DemInstrumentCell("ELEV", elevText, Modifier.weight(1f))
+                    VerticalDivider(
+                        thickness = 1.dp,
+                        color = dividerColor,
+                        modifier = Modifier.fillMaxHeight()
+                    )
+                    DemInstrumentCell("ASPECT", aspectText, Modifier.weight(1f))
+                }
+                HorizontalDivider(thickness = 1.dp, color = dividerColor)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "SLOPE $slopeText"
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "SLOPE",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.05.em
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = slopeText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DemInstrumentCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$label $value"
+        },
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.05.em
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -3772,7 +4285,7 @@ internal fun computeSystemBarDarkFlags(
     val hasSheetOverlay = showPackManager || showAvoidedSheet
     val darkStatusBar = when {
         hasFullScreenUtilityOverlay -> systemDark
-        hasSheetOverlay -> systemDark || isNight
+        hasSheetOverlay -> systemDark || isNight || isAerial
         else -> isNight || isAerial
     }
     val darkNavigationBar = when {

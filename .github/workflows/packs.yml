@@ -18,10 +18,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', inputs.resort || 'all') || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
 jobs:
   discover:
     name: Discover Resort Matrix
@@ -72,6 +68,9 @@ jobs:
     name: Build (${{ matrix.resort }})
     needs: discover
     runs-on: ubuntu-24.04
+    concurrency:
+      group: ${{ github.workflow }}-build-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', inputs.resort || 'all') || github.ref }}-${{ matrix.resort }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -182,8 +181,11 @@ jobs:
   publish-packs:
     name: Publish Resort Packs Release
     needs: [discover, build-pack]
-    if: ${{ needs.discover.result == 'success' && needs.build-pack.result == 'success' && (github.event_name == 'push' || needs.discover.outputs.build_all == 'true') }}
+    if: ${{ needs.discover.result == 'success' && needs.build-pack.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || needs.discover.outputs.build_all == 'true') }}
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-packs
+      cancel-in-progress: false
     permissions:
       contents: write
 
@@ -330,14 +332,17 @@ jobs:
           fi
 
           for attempt in 1 2; do
-            latest_sha="$(resolve_publish_sha "$TARGET_SHA")" || {
-              rc=$?
-              [ "$rc" -eq 2 ] && exit 0
-              exit "$rc"
-            }
-            if [ "$latest_sha" != "$publish_sha" ]; then
+            rc=0
+            latest_sha="$(resolve_publish_sha "$TARGET_SHA")" || rc=$?
+            if [ "$rc" -eq 0 ] && [ "$latest_sha" != "$publish_sha" ]; then
               publish_sha="$latest_sha"
               write_notes "$TARGET_SHA" "$publish_sha"
+            elif [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+              if [ "$attempt" -eq 2 ]; then
+                exit "$rc"
+              fi
+              sleep 2
+              continue
             fi
             if gh release edit packs \
               --draft=false \

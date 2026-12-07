@@ -160,7 +160,7 @@ class SkiMapRenderTest {
             assertTrue("Expected non-blank pixel variance on daylight map (variance=$variance)", variance > 1.0)
             assertEquals(0.0, getCameraTilt(map), 0.01)
 
-            // 1b. Verify all 34 cartography layers, 22 sprite bitmaps, and Wave 2/5 overlay z-ordering load cleanly
+            // 1b. Verify all 42 cartography layers, 42 sprite/pattern bitmaps, and Wave 2/5/18 overlay z-ordering load cleanly
             val expectedBaseLayers = listOf(
                 "background",
                 "glacier-fill",
@@ -172,8 +172,11 @@ class SkiMapRenderTest {
                 "trees",
                 "trees-edge",
                 "runs-corridor",
+                "runs-gladed-wash",
                 "terrain-hillshade",
                 "bowls-fill",
+                "bowls-gladed-pattern",
+                "bowls-mogul-pattern",
                 "bowls-outline",
                 "contours-minor",
                 "contours",
@@ -181,6 +184,7 @@ class SkiMapRenderTest {
                 "cliffs-casing",
                 "cliffs-line",
                 "cliffs-teeth",
+                "runs-lit-glow",
                 "runs-halo",
                 "runs-stroke",
                 "runs-double-black-dash",
@@ -189,6 +193,10 @@ class SkiMapRenderTest {
                 "lifts",
                 "lifts-surface",
                 "lifts-arrows",
+                "runs-gladed-icons",
+                "runs-moguls-icons",
+                "runs-lit-icons",
+                "pois-utility-icons",
                 "bowls-labels",
                 "runs-badges",
                 "runs-labels",
@@ -197,7 +205,7 @@ class SkiMapRenderTest {
                 "pois-labels",
                 "peaks-labels"
             )
-            assertEquals(34, expectedBaseLayers.size)
+            assertEquals(42, expectedBaseLayers.size)
             val expectedSprites = listOf(
                 "diff-na-green",
                 "diff-na-blue",
@@ -215,6 +223,26 @@ class SkiMapRenderTest {
                 "lifts-arrows-aerial",
                 "peak-triangle-aerial",
                 "lodge-marker-aerial",
+                "poi-lodge",
+                "poi-patrol",
+                "poi-first-aid",
+                "poi-shelter",
+                "poi-restaurant",
+                "poi-cafe",
+                "poi-bar",
+                "poi-ticket",
+                "poi-rental",
+                "poi-ski-school",
+                "poi-shuttle",
+                "poi-viewpoint",
+                "poi-parking",
+                "poi-information",
+                "poi-toilets",
+                "run-attr-glade",
+                "run-attr-mogul",
+                "run-attr-lit",
+                "pattern-glade",
+                "pattern-mogul",
                 "closed-pill-badge",
                 "avoided-pill-badge",
                 "route-chevron",
@@ -222,7 +250,7 @@ class SkiMapRenderTest {
                 "origin-puck",
                 "origin-puck-dir"
             )
-            assertEquals(22, expectedSprites.size)
+            assertEquals(42, expectedSprites.size)
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 val style = map.style!!
                 val layerIds = style.layers.map { it.id }
@@ -401,7 +429,7 @@ class SkiMapRenderTest {
             val bearingDiff = meanAbsPixelDiff(bmpNight, bmpCourseUp)
             assertTrue("Expected measurable diff between North-Up and Course-Up (diff=$bearingDiff)", bearingDiff > 0.5)
 
-            // 7. Aerial style -> aerial-source & aerial-imagery above background, hillshade NONE, 34 layers + aerial sprites, pixel diff
+            // 7. Aerial style -> aerial-source & aerial-imagery above background, hillshade NONE, 42 layers + aerial sprites, pixel diff
             val prevNightStyle = getStyleInstance(map)
             cameraMode = MapCameraMode.FOLLOW_NORTH_UP
             courseBearing = 0.0
@@ -959,6 +987,10 @@ class SkiMapRenderTest {
                         LAYER_WORLD_ROAD_LABELS,
                         LAYER_WORLD_PEAK_LABELS,
                         LAYER_WORLD_PLACE_LABELS,
+                        "runs-gladed-icons",
+                        "runs-moguls-icons",
+                        "runs-lit-icons",
+                        "pois-utility-icons",
                         "bowls-labels",
                         "runs-badges",
                         "runs-labels",

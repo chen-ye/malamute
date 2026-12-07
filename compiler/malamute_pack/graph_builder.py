@@ -15,28 +15,128 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box, mapp
 from shapely.ops import nearest_points, polygonize, unary_union
 from shapely.validation import make_valid
 
-from .dem import ElevationSampler
+from .dem import ElevationSampler, resample_segment_elevations
 from .osm import OsmData, OsmWay
 from .patches import CurationPatch, haversine_m
 
-GENERIC_POI_NAMES = {
-    "",
-    "station",
-    "information",
-    "parking",
-    "toilets",
+CANONICAL_POI_CATEGORIES = (
+    "peak",
+    "lodge",
+    "patrol",
+    "first_aid",
+    "shelter",
     "restaurant",
     "cafe",
-    "lift station",
-    "shelter",
+    "bar",
+    "ticket",
+    "rental",
+    "ski_school",
+    "shuttle",
+    "viewpoint",
+    "parking",
+    "information",
+    "toilets",
+)
+CANONICAL_POI_CATEGORY_SET = set(CANONICAL_POI_CATEGORIES)
+
+# 12-bit parent lodge service consolidation mask (bits 0..11)
+SERVICE_TOILETS = 1 << 0
+SERVICE_RESTAURANT = 1 << 1
+SERVICE_CAFE = 1 << 2
+SERVICE_BAR = 1 << 3
+SERVICE_INFORMATION = 1 << 4
+SERVICE_TICKET = 1 << 5
+SERVICE_RENTAL = 1 << 6
+SERVICE_SKI_SCHOOL = 1 << 7
+SERVICE_PATROL = 1 << 8  # patrol / first_aid
+SERVICE_SHELTER = 1 << 9
+SERVICE_PARKING = 1 << 10
+SERVICE_SHUTTLE = 1 << 11
+
+SERVICE_FLAG_BY_CATEGORY = {
+    "toilets": SERVICE_TOILETS,
+    "restaurant": SERVICE_RESTAURANT,
+    "cafe": SERVICE_CAFE,
+    "bar": SERVICE_BAR,
+    "information": SERVICE_INFORMATION,
+    "ticket": SERVICE_TICKET,
+    "rental": SERVICE_RENTAL,
+    "ski_school": SERVICE_SKI_SCHOOL,
+    "patrol": SERVICE_PATROL,
+    "first_aid": SERVICE_PATROL,
+    "shelter": SERVICE_SHELTER,
+    "parking": SERVICE_PARKING,
+    "shuttle": SERVICE_SHUTTLE,
 }
 
+GENERIC_POI_NAMES = {
+    "",
+    "bar",
+    "bus stop",
+    "cafe",
+    "fast food",
+    "fast_food",
+    "first aid",
+    "info",
+    "information",
+    "lift station",
+    "lodge",
+    "parking",
+    "pub",
+    "rental",
+    "rentals",
+    "restaurant",
+    "restroom",
+    "restrooms",
+    "shelter",
+    "shuttle",
+    "ski school",
+    "station",
+    "ticket",
+    "ticket office",
+    "tickets",
+    "toilets",
+    "viewpoint",
+    "wc",
+}
+
+GENERIC_STATION_NAMES = {
+    "",
+    "station",
+    "lift station",
+    "base station",
+    "summit station",
+    "mid station",
+    "mid-station",
+    "top station",
+    "bottom station",
+    "upper station",
+    "lower station",
+}
+
+EXCLUDED_TOURISM_LODGING = {"hotel", "motel", "apartment", "hostel", "guest_house"}
+EXCLUDED_BUILDING_LODGING = {"hotel", "motel", "apartments", "residential"}
+EXCLUDED_INDUSTRIAL_BUILDINGS = {"industrial", "service", "warehouse", "garage", "house"}
+
 LODGE_KEYWORD_RE = re.compile(
-    r"(lodge|station|mill|summit|roundhouse|camp|base|top of|\bhouse\b|rendezvous|chalet)",
+    r"(lodge|daylodge|day\s+lodge|chalet|roundhouse|rendezvous|high\s+camp|mccoy\s+station|top\s+of\s+the\s+sierra|horstman\s+hut)",
     re.IGNORECASE,
 )
 
-LODGE_BASE_RE = re.compile(r"\b(lodge|chalet|daylodge)\b", re.IGNORECASE)
+LODGE_BASE_RE = re.compile(r"\b(lodge|chalet|daylodge|roundhouse|rendezvous)\b", re.IGNORECASE)
+NON_LODGE_BLDG_EXCLUSION_RE = re.compile(
+    r"(\b(hotel|motel|inn|suites|condo|condominium|villas|rentals|clubhouse|club\s*house|chalets|lodges|lifthouse|lift\s*house|wheelhouse|pump\s*house|powerhouse|pump\s+facility|staff\s+housing|lockers|mainten[ae]nce|gun\s+tower|starting\s+gates|station\s+house|base\s+camp)\b|"
+    r"\b(carleton\s+lodge|first\s+tracks\s+lodge|lake\s+placid\s+lodge|blue\s+diamond\s+lodge|great\s+bear\s+lodge|powder\s+lodge|quicksilver\s+lodge|skibacks\s+lodge|groovy\s+chalets|friday's\s+station)\b|"
+    r"\(closed\))",
+    re.IGNORECASE,
+)
+LIFT_SHED_STATION_RE = re.compile(
+    r"(^chair\s*\d+(\s+midstation)?$|^bottom\s+of\b|\b(lifthouse|lift\s*house|wheelhouse|chairlift)\b|"
+    r"\b(express|chairlift|chair|lift|gondola)\s+(station|base|top|upper|lower)\b|"
+    r"\b(upper|lower|top|bottom)\s+(station|lift\s*house|lifthouse)\b|"
+    r"\s+(base|top|midstation)$|\((top|bottom|\d+)\)$)",
+    re.IGNORECASE,
+)
 UNNAMED_RUN_RE = re.compile(r"^Run \d+$")
 UNNAMED_LIFT_RE = re.compile(r"^Lift \d+$")
 SYNTHETIC_ENTITY_PREFIXES = ("snap:", "walk:", "footway:", "plaza:", "poi_walk:")
@@ -135,15 +235,6 @@ def resolve_difficulty(
     return diff_map.get(rd, "blue" if is_eu else "red")
 
 
-def db_poi_category(eff_cat: str, raw_name: str) -> str:
-    cat = (eff_cat or "").strip().lower()
-    if cat in ("lodge", "alpine_hut", "chalet"):
-        return "lodge"
-    if cat in ("building", "hotel", "restaurant", "cafe", "station") and LODGE_BASE_RE.search(raw_name or ""):
-        return "lodge"
-    return cat
-
-
 def compute_coalesced_run_lift_counts(conn: sqlite3.Connection) -> tuple[int, int]:
     """Count coalesced topological components (<= 50m) for named runs and lifts."""
     nodes = {
@@ -233,6 +324,7 @@ LIFT_SPEED_MPS = {
     "platter": 2.8,
     "rope_tow": 2.0,
     "magic_carpet": 1.2,
+    "drag_lift": 2.5,
 }
 
 SURFACE_LIFT_TYPES = {"t-bar", "j-bar", "platter", "rope_tow", "magic_carpet", "drag_lift"}
@@ -267,6 +359,8 @@ class EdgeRec:
     geom_wkb: bytes
     is_mogul: int = 0
     is_gladed: int = 0
+    is_lit: int = 0
+    max_grade: float = 0.0
 
 
 def _parse_grooming_tokens(raw: str | None) -> set[str]:
@@ -276,13 +370,147 @@ def _parse_grooming_tokens(raw: str | None) -> set[str]:
 def _resolve_mogul_and_gladed(tags: dict[str, str]) -> tuple[bool, bool, bool]:
     groom_tokens = _parse_grooming_tokens(tags.get("piste:grooming"))
     is_mogul = "mogul" in groom_tokens
-    gladed_raw = (tags.get("gladed") or "").strip().lower()
-    if gladed_raw == "no":
+    g1 = (tags.get("gladed") or "").strip().lower()
+    g2 = (tags.get("piste:gladed") or "").strip().lower()
+    if g1 == "no" or (not g1 and g2 == "no"):
         is_gladed = False
     else:
-        is_gladed = (gladed_raw == "yes") or ("gladed" in groom_tokens)
-    allows_wood_hop = is_gladed or ("backcountry" in groom_tokens and gladed_raw != "no")
+        is_gladed = (g1 == "yes") or (g2 == "yes") or ("gladed" in groom_tokens)
+    allows_wood_hop = is_gladed or (
+        "backcountry" in groom_tokens and g1 != "no" and (bool(g1) or g2 != "no")
+    )
     return is_mogul, is_gladed, allows_wood_hop
+
+
+def _resolve_is_lit(tags: dict[str, str]) -> bool:
+    piste_lit = (tags.get("piste:lit") or "").strip().lower()
+    if piste_lit:
+        return piste_lit == "yes"
+    if (tags.get("highway") or "").strip():
+        return False
+    return (tags.get("lit") or "").strip().lower() == "yes"
+
+
+def _compute_sub_is_flat(
+    subs: list[tuple[float, float]],
+    total_len: float,
+    way_is_catwalk: bool,
+) -> list[bool]:
+    n_subs = len(subs)
+    sub_is_flat: list[bool] = [way_is_catwalk] * n_subs
+    if not way_is_catwalk and total_len >= 50.0 and n_subs > 0:
+        for s_i in range(n_subs):
+            win_len = subs[s_i][0]
+            win_dele = subs[s_i][1]
+            lo = s_i - 1
+            hi = s_i + 1
+            while win_len < 50.0 and (lo >= 0 or hi < n_subs):
+                if lo >= 0 and (hi >= n_subs or (s_i - lo) <= (hi - s_i)):
+                    win_len += subs[lo][0]
+                    win_dele += subs[lo][1]
+                    lo -= 1
+                elif hi < n_subs:
+                    win_len += subs[hi][0]
+                    win_dele += subs[hi][1]
+                    hi += 1
+            sub_is_flat[s_i] = win_len >= 50.0 and (win_dele / win_len) > -0.05
+    return sub_is_flat
+
+
+def _is_segment_catwalk(seg_len: float, seg_subs: list[tuple[float, bool]], way_is_catwalk: bool) -> bool:
+    if way_is_catwalk:
+        return True
+    flat_len = 0.0
+    max_contig_flat = 0.0
+    cur_contig = 0.0
+    for sl, is_f in seg_subs:
+        if is_f:
+            flat_len += sl
+            cur_contig += sl
+            if cur_contig > max_contig_flat:
+                max_contig_flat = cur_contig
+        else:
+            cur_contig = 0.0
+    flat_frac = flat_len / max(seg_len, 1.0)
+    if seg_len >= 50.0:
+        return max_contig_flat >= 50.0 and flat_frac > 0.50
+    return flat_frac > 0.50
+
+
+def _smoothed_max_grade(
+    lat0: float,
+    lon0: float,
+    lat1: float,
+    lon1: float,
+    seg_len: float,
+    subs: list[tuple[float, float]],
+    sampler: ElevationSampler,
+) -> float:
+    if not subs:
+        return 0.0
+    if seg_len < 15.0:
+        if seg_len < 0.5:
+            return 0.0
+        mid_lat = 0.5 * (lat0 + lat1)
+        mid_lon = 0.5 * (lon0 + lon1)
+        cos_lat = max(math.cos(math.radians(mid_lat)), 0.1)
+        dx = (lon1 - lon0) * 111320.0 * cos_lat
+        dy = (lat1 - lat0) * 110540.0
+        dist_xy = math.hypot(dx, dy)
+        if dist_xy < 0.5:
+            return 0.0
+        ux, uy = dx / dist_xy, dy / dist_xy
+        half_span = 7.5
+        lat_m = mid_lat - (half_span * uy) / 110540.0
+        lon_m = mid_lon - (half_span * ux) / (111320.0 * cos_lat)
+        lat_p = mid_lat + (half_span * uy) / 110540.0
+        lon_p = mid_lon + (half_span * ux) / (111320.0 * cos_lat)
+        ele_m = round(sampler.sample(lat_m, lon_m), 2)
+        ele_p = round(sampler.sample(lat_p, lon_p), 2)
+        return round(abs(ele_p - ele_m) / 15.0, 4)
+
+    grades: list[float] = []
+    n_subs = len(subs)
+    for k in range(n_subs):
+        win_len, win_dele = subs[k]
+        lo = k - 1
+        hi = k + 1
+        while win_len < 15.0 and (lo >= 0 or hi < n_subs):
+            if lo >= 0 and (hi >= n_subs or (k - lo) <= (hi - k)):
+                win_len += subs[lo][0]
+                win_dele += subs[lo][1]
+                lo -= 1
+            elif hi < n_subs:
+                win_len += subs[hi][0]
+                win_dele += subs[hi][1]
+                hi += 1
+        grades.append(abs(win_dele) / max(win_len, 1.0))
+    return round(max(grades, default=0.0), 4)
+
+
+def _is_abandoned_piste(tags: dict[str, str]) -> bool:
+    return (
+        (tags.get("piste:abandoned") or "").strip().lower() == "yes"
+        or "abandoned:piste:type" in tags
+        or "disused:piste:type" in tags
+    )
+
+
+def _strip_ref_prefix(raw_name: str, piste_ref: str) -> str:
+    s = (raw_name or "").strip()
+    ref = (piste_ref or "").strip()
+    if not s or not ref:
+        return s
+    if s.lower() == ref.lower():
+        return ""
+    m = re.match(
+        rf"^{re.escape(ref)}(?:\s+[-–—:·/]\s*|\s*[:·]\s*|\s+)(.+)$",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        return m.group(1).strip()
+    return s
 
 
 def effective_layer(tags: dict[str, str]) -> int:
@@ -387,28 +615,284 @@ def _classify_landcover(tags: dict[str, str]) -> tuple[str, str | None] | None:
     return None
 
 
-def _classify_poi(
-    cat: str,
-    raw_name: str,
+def _is_lift_shed_name(raw_name: str, lift_names_lower: set[str]) -> bool:
+    s = (raw_name or "").strip()
+    norm = s.lower()
+    if norm in GENERIC_STATION_NAMES:
+        return True
+    if LODGE_KEYWORD_RE.search(s) or "peak 2 peak" in norm or "peak to peak" in norm:
+        return False
+    if norm in lift_names_lower:
+        return True
+    stripped = re.sub(
+        r"\s*(?:\([^)]+\)|station|base|top|upper|lower|midstation)\s*$",
+        "",
+        norm,
+    ).strip()
+    if stripped and stripped in lift_names_lower:
+        return True
+    if any(ln == norm or ln.startswith(norm + " ") for ln in lift_names_lower) and len(norm) >= 4:
+        return True
+    return bool(LIFT_SHED_STATION_RE.search(s))
+
+
+def _has_toilets_tag(tags: dict[str, str]) -> bool:
+    return (tags.get("toilets") or "").strip().lower() in (
+        "yes",
+        "designated",
+        "customers",
+        "public",
+    )
+
+
+def _extract_poi_candidate(
+    tags: dict[str, str],
     *,
-    is_peak: bool = False,
-    is_lodge_candidate: bool = False,
-    area_m2: float = 0.0,
-) -> tuple[int, str]:
-    if is_peak:
-        return (1, "peak")
-    norm = raw_name.strip().lower()
-    if norm in GENERIC_POI_NAMES:
-        return (3, cat)
-    if cat in ("alpine_hut", "chalet", "station"):
-        return (1, "lodge")
-    if is_lodge_candidate and LODGE_KEYWORD_RE.search(raw_name):
-        return (1, "lodge")
-    if area_m2 >= 250.0 and cat in ("restaurant", "cafe", "station"):
-        return (1, "lodge")
-    if cat in ("restaurant", "cafe", "parking", "information"):
-        return (2, cat)
-    return (3, cat)
+    is_way: bool = False,
+    lift_names_lower: set[str] | None = None,
+) -> dict | str | None:
+    """Classify OSM element tags into canonical 16-category POI metadata or 'DROP_HOTEL'/None."""
+    lift_names = lift_names_lower or set()
+    raw_name = (tags.get("name") or "").strip()
+    norm = raw_name.lower()
+
+    if tags.get("natural") == "peak":
+        if not raw_name:
+            return None
+        return {
+            "category": "peak",
+            "tier": 1,
+            "is_named": True,
+            "name": raw_name,
+            "label_name": raw_name,
+            "is_peak": True,
+            "has_toilets": False,
+            "patrol_also": False,
+        }
+
+    tourism = (tags.get("tourism") or "").strip().lower()
+    bldg = (tags.get("building") or "").strip().lower()
+    amenity = (tags.get("amenity") or "").strip().lower()
+    emergency = (tags.get("emergency") or "").strip().lower()
+    healthcare = (tags.get("healthcare") or "").strip().lower()
+    leisure = (tags.get("leisure") or "").strip().lower()
+    highway = (tags.get("highway") or "").strip().lower()
+    shop = (tags.get("shop") or "").strip().lower()
+    aerialway = (tags.get("aerialway") or "").strip().lower()
+    ski_resort = (tags.get("ski_resort") or "").strip().lower()
+    operator = (tags.get("operator") or "").strip().lower()
+
+    is_ski_base_override = ski_resort in ("ski_base", "yes", "lodge")
+    if not is_ski_base_override and (
+        tourism in EXCLUDED_TOURISM_LODGING or bldg in EXCLUDED_BUILDING_LODGING
+    ):
+        return "DROP_HOTEL"
+
+    is_named = norm not in GENERIC_POI_NAMES
+    has_toilets = _has_toilets_tag(tags)
+    patrol_also = (emergency == "mountain_rescue") or (amenity == "mountain_rescue")
+
+    if is_ski_base_override:
+        cat, tier = "lodge", 1
+    elif tourism in ("alpine_hut", "chalet"):
+        cat, tier = "lodge", 1 if is_named else 2
+    elif emergency == "mountain_rescue" or amenity == "mountain_rescue":
+        cat, tier = "patrol", 1 if is_named else 3
+    elif (
+        emergency in ("first_aid", "ambulance_station")
+        or healthcare == "clinic"
+        or amenity == "clinic"
+    ):
+        cat, tier = "first_aid", 1 if is_named else 3
+    elif amenity == "toilets":
+        cat, tier, has_toilets = "toilets", 3, True
+    elif (
+        amenity == "ski_school"
+        or (amenity == "school" and "ski" in norm)
+        or (leisure == "sports_centre" and "school" in norm)
+    ):
+        cat, tier = "ski_school", 2 if is_named else 3
+    elif leisure == "sports_centre":
+        if "lodge" in norm or "daylodge" in norm or (tags.get("sport") or "").strip().lower() == "skiing":
+            cat, tier = "lodge", 1 if is_named else 2
+        else:
+            return None
+    elif amenity in ("restaurant", "fast_food", "food_court"):
+        if is_named and LODGE_BASE_RE.search(raw_name) and "food hall" not in norm:
+            cat, tier = "lodge", 1
+        else:
+            cat, tier = "restaurant", 2 if is_named else 3
+    elif amenity == "cafe":
+        if is_named and LODGE_BASE_RE.search(raw_name):
+            cat, tier = "lodge", 1
+        else:
+            cat, tier = "cafe", 2 if is_named else 3
+    elif amenity in ("bar", "pub"):
+        if is_named and LODGE_BASE_RE.search(raw_name):
+            cat, tier = "lodge", 1
+        else:
+            cat, tier = "bar", 2 if is_named else 3
+    elif amenity == "shelter":
+        cat, tier = "shelter", 2 if is_named else 3
+    elif highway == "bus_stop" or amenity == "bus_station":
+        cat, tier = "shuttle", 2 if is_named else 3
+    elif shop == "ticket" or amenity == "ticket_office" or (shop == "ski" and "ticket" in norm):
+        cat, tier = "ticket", 2 if is_named else 3
+    elif (
+        shop == "ski"
+        or amenity == "ski_rental"
+        or (tags.get("rental") or "").strip().lower() in ("yes", "ski", "snowboard")
+    ):
+        if "school" in norm:
+            cat, tier = "ski_school", 2 if is_named else 3
+        else:
+            cat, tier = "rental", 2 if is_named else 3
+    elif tourism == "viewpoint":
+        cat, tier = "viewpoint", 2 if is_named else 3
+    elif amenity == "parking":
+        cat, tier = "parking", 2 if is_named else 3
+    elif tourism == "information" or amenity == "ranger_station":
+        cat, tier = "information", 2 if is_named else 3
+    elif aerialway == "station":
+        if not raw_name or _is_lift_shed_name(raw_name, lift_names):
+            return None
+        cat, tier = "lodge", 1
+    elif is_way and bldg != "" and raw_name != "":
+        if (
+            bldg in EXCLUDED_INDUSTRIAL_BUILDINGS
+            or (tags.get("access") or "").strip().lower() == "private"
+            or amenity == "fire_station"
+            or any(k in operator for k in ("hotel", "rentals", "vacations"))
+            or NON_LODGE_BLDG_EXCLUSION_RE.search(raw_name)
+        ):
+            if "hotel" in operator or "rentals" in operator or "vacations" in operator:
+                return "DROP_HOTEL"
+            return None
+        if "lift ticket" in norm or "ticket window" in norm:
+            cat, tier = "ticket", 2
+        elif "ski patrol" in norm:
+            cat, tier = "patrol", 1
+        elif "ski school" in norm or "snowboard school" in norm:
+            cat, tier = "ski_school", 2
+        elif "guest services" in norm or "information center" in norm or "visitor center" in norm:
+            cat, tier = "information", 2
+        elif LODGE_KEYWORD_RE.search(raw_name):
+            cat, tier = "lodge", 1 if is_named else 2
+        else:
+            return None
+    else:
+        return None
+
+    db_name = raw_name or cat.replace("_", " ").title()
+    label_name = raw_name if is_named else ""
+    return {
+        "category": cat,
+        "tier": tier,
+        "is_named": is_named,
+        "name": db_name,
+        "label_name": label_name,
+        "is_peak": False,
+        "has_toilets": has_toilets,
+        "patrol_also": patrol_also,
+    }
+
+
+def _compute_viewport_hint(
+    primary_pts: list[tuple[float, float]],
+    lift_vectors: list[tuple[float, float, float, float, float]],
+    routable_nodes: list[NodeRec],
+    bbox: tuple[float, float, float, float] | None,
+) -> dict:
+    """Compute Base-Down viewport hint directly from main_scc geometry & uphill vector."""
+    pts = list(primary_pts)
+    if not pts and routable_nodes:
+        pts = [(n.lon, n.lat) for n in routable_nodes]
+    if not pts and bbox is not None:
+        min_lon, min_lat, max_lon, max_lat = bbox
+        pts = [(min_lon, min_lat), (max_lon, min_lat), (max_lon, max_lat), (min_lon, max_lat)]
+    if not pts:
+        return {
+            "center_lat": 0.0,
+            "center_lon": 0.0,
+            "bearing_deg": 0.0,
+            "width_m": 0.0,
+            "height_m": 0.0,
+            "corners": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
+        }
+
+    lon0 = sum(p[0] for p in pts) / len(pts)
+    lat0 = sum(p[1] for p in pts) / len(pts)
+    cos_lat = max(math.cos(math.radians(lat0)), 0.1)
+
+    def _to_xy(lon: float, lat: float) -> tuple[float, float]:
+        return ((lon - lon0) * 111320.0 * cos_lat, (lat - lat0) * 110540.0)
+
+    def _to_latlon(x: float, y: float) -> tuple[float, float]:
+        return (lat0 + y / 110540.0, lon0 + x / (111320.0 * cos_lat))
+
+    up_x, up_y = 0.0, 0.0
+    for f_lat, f_lon, t_lat, t_lon, d_ele in lift_vectors:
+        if d_ele <= 15.0:
+            continue
+        fx, fy = _to_xy(f_lon, f_lat)
+        tx, ty = _to_xy(t_lon, t_lat)
+        dx, dy = tx - fx, ty - fy
+        dist = math.hypot(dx, dy)
+        if dist < 1.0:
+            continue
+        up_x += d_ele * (dx / dist)
+        up_y += d_ele * (dy / dist)
+
+    if math.hypot(up_x, up_y) <= 1e-6 and len(routable_nodes) >= 2:
+        sorted_r = sorted(routable_nodes, key=lambda n: n.ele_m)
+        k = max(1, int(len(sorted_r) * 0.15))
+        low_lat = sum(n.lat for n in sorted_r[:k]) / k
+        low_lon = sum(n.lon for n in sorted_r[:k]) / k
+        high_lat = sum(n.lat for n in sorted_r[-k:]) / k
+        high_lon = sum(n.lon for n in sorted_r[-k:]) / k
+        lx, ly = _to_xy(low_lon, low_lat)
+        hx, hy = _to_xy(high_lon, high_lat)
+        up_x, up_y = hx - lx, hy - ly
+
+    up_norm = math.hypot(up_x, up_y)
+    if up_norm > 1e-6:
+        up_ux, up_uy = up_x / up_norm, up_y / up_norm
+    else:
+        up_ux, up_uy = 0.0, 1.0
+
+    # Rightward unit vector perpendicular to uphill screen-up (up_ux, up_uy)
+    rx_u, ry_u = up_uy, -up_ux
+    pts_xy = [_to_xy(lon, lat) for lon, lat in pts]
+    u_vals = [x * rx_u + y * ry_u for x, y in pts_xy]
+    v_vals = [x * up_ux + y * up_uy for x, y in pts_xy]
+    min_u, max_u = min(u_vals), max(u_vals)
+    min_v, max_v = min(v_vals), max(v_vals)
+    width_m = max(max_u - min_u, 50.0)
+    height_m = max(max_v - min_v, 50.0)
+    cu = 0.5 * (min_u + max_u)
+    cv = 0.5 * (min_v + max_v)
+    cx = cu * rx_u + cv * up_ux
+    cy = cu * ry_u + cv * up_uy
+
+    hw = 0.5 * width_m
+    hh = 0.5 * height_m
+    corner_xy = [
+        (cx - hw * rx_u - hh * up_ux, cy - hw * ry_u - hh * up_uy),
+        (cx - hw * rx_u + hh * up_ux, cy - hw * ry_u + hh * up_uy),
+        (cx + hw * rx_u + hh * up_ux, cy + hw * ry_u + hh * up_uy),
+        (cx + hw * rx_u - hh * up_ux, cy + hw * ry_u - hh * up_uy),
+    ]
+    corners = [[round(lat, 6), round(lon, 6)] for lat, lon in (_to_latlon(x, y) for x, y in corner_xy)]
+    c_lat, c_lon = _to_latlon(cx, cy)
+    bearing_deg = (math.degrees(math.atan2(up_ux, up_uy)) % 360.0)
+    return {
+        "center_lat": round(c_lat, 6),
+        "center_lon": round(c_lon, 6),
+        "bearing_deg": round(bearing_deg, 2),
+        "width_m": round(width_m, 1),
+        "height_m": round(height_m, 1),
+        "corners": corners,
+    }
 
 
 def build_graph_sqlite(
@@ -452,10 +936,74 @@ def build_graph_sqlite(
             t.update(patch_deltas[("relation", rid)])
         relation_tags_by_id[rid] = t
 
+    # Propagate relation[piste:type] tags onto non-multipolygon member ways missing those tags
+    # (and record multipolygon piste relations for clean outer-minus-inner bowl triangulation).
+    allowed_rel_piste_types = {"downhill", "snow_park", "connection"}
+    piste_multipolygon_rels: list[tuple[int, dict[str, str]]] = []
+    for rid in sorted(osm_data.relations):
+        rel = osm_data.relations[rid]
+        rtags = relation_tags_by_id[rid]
+        if "piste:type" not in rtags or _is_abandoned_piste(rtags):
+            continue
+        rel_pt_tokens = _parse_piste_types(rtags.get("piste:type"))
+        matched_pt = rel_pt_tokens & allowed_rel_piste_types
+        if not matched_pt:
+            continue
+        if (rtags.get("type") or "").strip().lower() == "multipolygon":
+            if matched_pt & {"downhill", "snow_park"}:
+                piste_multipolygon_rels.append((rid, rtags))
+            continue
+        rel_pt_value = ";".join(sorted(matched_pt))
+        for m in rel.members:
+            if m.member_type != "way" or m.ref not in way_tags_by_id:
+                continue
+            m_role = (m.role or "").strip().lower()
+            if m_role in ("inner", "stop", "platform"):
+                continue
+            wt = way_tags_by_id[m.ref]
+            if _is_abandoned_piste(wt):
+                continue
+            if (
+                (wt.get("aerialway") or "").strip()
+                or (wt.get("building") or "").strip()
+                or (wt.get("natural") or "").strip().lower() in ("cliff", "wood")
+            ):
+                continue
+            if not (wt.get("piste:type") or "").strip():
+                wt["piste:type"] = rel_pt_value
+            for rk in ("piste:difficulty", "piste:grooming"):
+                if rk in rtags and not (wt.get(rk) or "").strip():
+                    wt[rk] = rtags[rk]
+            has_way_name = bool((wt.get("piste:name") or "").strip() or (wt.get("name") or "").strip())
+            if not has_way_name:
+                if (rtags.get("piste:name") or "").strip():
+                    wt["piste:name"] = rtags["piste:name"]
+                elif (rtags.get("name") or "").strip():
+                    wt["name"] = rtags["name"]
+            has_way_ref = bool(
+                (wt.get("piste:ref") or "").strip()
+                or (not (wt.get("highway") or "").strip() and (wt.get("ref") or "").strip())
+            )
+            if not has_way_ref:
+                if (rtags.get("piste:ref") or "").strip():
+                    wt["piste:ref"] = rtags["piste:ref"]
+                elif (rtags.get("ref") or "").strip() and not (rtags.get("highway") or "").strip():
+                    wt["ref"] = rtags["ref"]
+            if "lit" not in wt and "piste:lit" not in wt:
+                if "piste:lit" in rtags:
+                    wt["piste:lit"] = rtags["piste:lit"]
+                elif "lit" in rtags:
+                    wt["lit"] = rtags["lit"]
+            if "gladed" not in wt and "piste:gladed" not in wt:
+                if "piste:gladed" in rtags:
+                    wt["piste:gladed"] = rtags["piste:gladed"]
+                elif "gladed" in rtags:
+                    wt["gladed"] = rtags["gladed"]
+
     nodes: list[NodeRec] = []
     edges: list[EdgeRec] = []
-    bowls_rows: list[tuple[int, str, str, str, bytes, int, int]] = []
-    pois_rows: list[tuple[int, str, str, float, float, int]] = []
+    bowls_rows: list[tuple[int, str, str, str, bytes, int, int, int]] = []
+    pois_rows: list[tuple[int, str, str, float, float, int, int, int, int, float | None, int | None, int]] = []
 
     next_node_id = 1
     next_edge_id = 1
@@ -485,6 +1033,8 @@ def build_graph_sqlite(
         allow_download: bool = False,
         is_mogul: bool = False,
         is_gladed: bool = False,
+        is_lit: bool = False,
+        max_grade: float | None = None,
     ) -> int:
         nonlocal next_edge_id
         eid = next_edge_id
@@ -498,6 +1048,7 @@ def build_graph_sqlite(
             length_m = max(0.5, haversine_m(n_from.lat, n_from.lon, n_to.lat, n_to.lon))
         ele_delta = round(n_to.ele_m - n_from.ele_m, 2)
         avg_grade = round(ele_delta / max(length_m, 1.0), 4)
+        eff_max_grade = round(abs(avg_grade) if max_grade is None else max_grade, 4)
         geom = LineString(coords if len(coords) >= 2 else [(n_from.lon, n_from.lat), (n_to.lon, n_to.lat)])
         edges.append(
             EdgeRec(
@@ -519,6 +1070,8 @@ def build_graph_sqlite(
                 geom_wkb=wkb.dumps(geom),
                 is_mogul=1 if is_mogul else 0,
                 is_gladed=1 if is_gladed else 0,
+                is_lit=1 if is_lit else 0,
+                max_grade=eff_max_grade,
             )
         )
         return eid
@@ -532,6 +1085,7 @@ def build_graph_sqlite(
     planar_run_layers: dict[int, int] = {}
     wood_passable_nodes: set[int] = set()
     wood_passable_eids: set[int] = set()
+    tagged_catwalk_eids: set[int] = set()
 
     # 1. Collect cliff exclusions (natural=cliff) and emit cliffs vector features
     cliff_polys = []
@@ -563,6 +1117,7 @@ def build_graph_sqlite(
     clip_box = box(*bbox) if bbox is not None else None
     consumed_outer_ways: dict[tuple[str, str | None], set[int]] = {}
     wood_polys: list[Polygon] = []
+    glacier_polys: list[Polygon] = []
     landcover_features: list[dict] = []
 
     def _emit_area_polygons(
@@ -586,6 +1141,8 @@ def build_graph_sqlite(
         for sp in _extract_polygons(geom):
             if layer_type == "trees":
                 wood_polys.append(sp)
+            elif layer_type == "landcover" and kind == "glacier":
+                glacier_polys.append(sp)
             props: dict[str, str] = {
                 "layer_type": layer_type,
                 "logical_entity_id": logical_id,
@@ -704,10 +1261,213 @@ def build_graph_sqlite(
                 return True
         return False
 
-    # 2. Process Pistes (line runs, ski connections & area=yes bowls)
+    # 2. Process Pistes (line runs, ski connections & area=yes / multipolygon bowls)
+    def _emit_bowl_geometry(
+        raw_poly,
+        logical_id: str,
+        name: str,
+        raw_name: str,
+        piste_ref: str,
+        diff: str,
+        way_is_catwalk: bool,
+        way_is_mogul: bool,
+        way_is_gladed: bool,
+        way_is_lit: bool,
+        way_allows_wood_hop: bool,
+        osm_boundary_by_coord: dict[tuple[float, float], int] | None = None,
+    ) -> bool:
+        nonlocal next_bowl_id
+        poly = raw_poly
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if cliff_union is not None and not cliff_union.is_empty:
+            poly = poly.difference(cliff_union)
+        if poly.is_empty:
+            return False
+        polys = [sp for sp in _extract_polygons(poly) if sp.area > 0]
+        if not polys:
+            return False
+
+        bowls_rows.append(
+            (
+                next_bowl_id,
+                logical_id,
+                name,
+                diff,
+                wkb.dumps(poly),
+                1 if way_is_mogul else 0,
+                1 if way_is_gladed else 0,
+                1 if way_is_lit else 0,
+            )
+        )
+        next_bowl_id += 1
+
+        boundary_map = osm_boundary_by_coord or {}
+        for sub_poly in polys:
+            outer_coords = {(round(pt[0], 7), round(pt[1], 7)) for pt in sub_poly.exterior.coords}
+            for interior_ring in sub_poly.interiors:
+                outer_coords.update((round(pt[0], 7), round(pt[1], 7)) for pt in interior_ring.coords)
+            tris = constrained_delaunay_triangles(sub_poly)
+            coord_to_nid: dict[tuple[float, float], int] = {}
+            seen_bowl_edges: set[tuple[int, int]] = set()
+            for tri in tris.geoms:
+                ext = list(tri.exterior.coords)
+                for i in range(len(ext) - 1):
+                    c1 = (round(ext[i][0], 7), round(ext[i][1], 7))
+                    c2 = (round(ext[i + 1][0], 7), round(ext[i + 1][1], 7))
+                    if c1 == c2:
+                        continue
+                    for c in (c1, c2):
+                        if c not in coord_to_nid:
+                            is_outer = c in outer_coords
+                            osm_nid = boundary_map.get(c)
+                            if is_outer and osm_nid is not None and osm_nid in piste_osm_node_to_graph_node:
+                                coord_to_nid[c] = piste_osm_node_to_graph_node[osm_nid]
+                            else:
+                                kind = "BOWL_PORTAL" if is_outer else "BOWL_INTERIOR"
+                                gid = add_node(c[1], c[0], kind)
+                                coord_to_nid[c] = gid
+                                if is_outer:
+                                    piste_nodes_list.append(gid)
+                                    endpoint_nodes_list.append(gid)
+                                    if osm_nid is not None:
+                                        piste_osm_node_to_graph_node[osm_nid] = gid
+                    n1_id, n2_id = coord_to_nid[c1], coord_to_nid[c2]
+                    if way_allows_wood_hop:
+                        wood_passable_nodes.add(n1_id)
+                        wood_passable_nodes.add(n2_id)
+                    edge_pair = (min(n1_id, n2_id), max(n1_id, n2_id))
+                    if edge_pair in seen_bowl_edges:
+                        continue
+                    seen_bowl_edges.add(edge_pair)
+                    e1, e2 = nodes[n1_id - 1].ele_m, nodes[n2_id - 1].ele_m
+                    dist = haversine_m(c1[1], c1[0], c2[1], c2[0])
+                    spd = _piste_speed_mps(diff, way_is_catwalk)
+                    if e2 <= e1:
+                        eid_b = add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c1, c2], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed, is_lit=way_is_lit)
+                        if way_allows_wood_hop:
+                            wood_passable_eids.add(eid_b)
+                    elif e2 - e1 <= 2.0:
+                        eid_b = add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c1, c2], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed, is_lit=way_is_lit)
+                        if way_allows_wood_hop:
+                            wood_passable_eids.add(eid_b)
+                    if e1 <= e2:
+                        eid_b = add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c2, c1], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed, is_lit=way_is_lit)
+                        if way_allows_wood_hop:
+                            wood_passable_eids.add(eid_b)
+                    elif e1 - e2 <= 2.0:
+                        eid_b = add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c2, c1], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed, is_lit=way_is_lit)
+                        if way_allows_wood_hop:
+                            wood_passable_eids.add(eid_b)
+
+            coords_gj = [[[float(pt[0]), float(pt[1])] for pt in sub_poly.exterior.coords]]
+            for hole in sub_poly.interiors:
+                coords_gj.append([[float(pt[0]), float(pt[1])] for pt in hole.coords])
+            ski_features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "layer_type": "bowls",
+                        "logical_entity_id": logical_id,
+                        "name": raw_name,
+                        "piste_ref": piste_ref,
+                        "difficulty": diff,
+                        "is_mogul": way_is_mogul,
+                        "is_gladed": way_is_gladed,
+                        "lit": way_is_lit,
+                    },
+                    "geometry": {"type": "Polygon", "coordinates": coords_gj},
+                }
+            )
+        return True
+
+    consumed_piste_mp_ways: set[int] = set()
+    for rid, rtags in piste_multipolygon_rels:
+        rel = osm_data.relations[rid]
+        outer_lines: list[LineString] = []
+        inner_lines: list[LineString] = []
+        rel_outer_wids: list[int] = []
+        mp_boundary_by_coord: dict[tuple[float, float], int] = {}
+        for m in rel.members:
+            if m.member_type != "way" or m.ref not in osm_data.ways:
+                continue
+            m_way = osm_data.ways[m.ref]
+            pts = [
+                (osm_data.nodes[nid].lon, osm_data.nodes[nid].lat)
+                for nid in m_way.nd_refs
+                if nid in osm_data.nodes
+            ]
+            if len(pts) < 2:
+                continue
+            for nid in m_way.nd_refs:
+                if nid in osm_data.nodes:
+                    on = osm_data.nodes[nid]
+                    mp_boundary_by_coord[(round(on.lon, 7), round(on.lat, 7))] = nid
+            role = (m.role or "").strip().lower()
+            if role == "inner":
+                inner_lines.append(LineString(pts))
+            elif role in ("", "outer"):
+                outer_lines.append(LineString(pts))
+                rel_outer_wids.append(m_way.osm_id)
+        if not outer_lines:
+            continue
+        outers: list[Polygon] = []
+        for p in polygonize(outer_lines):
+            if not p.is_valid:
+                p = make_valid(p)
+            outers.extend(sp for sp in _extract_polygons(p) if sp.area > 0)
+        if not outers:
+            continue
+        inners: list[Polygon] = []
+        if inner_lines:
+            for p in polygonize(inner_lines):
+                if not p.is_valid:
+                    p = make_valid(p)
+                inners.extend(sp for sp in _extract_polygons(p) if sp.area > 0)
+        mp_geom = unary_union(outers)
+        if inners:
+            cleaned_inners = []
+            for p_in in inners:
+                islands = [p_o for p_o in outers if p_in.contains(p_o)]
+                if islands:
+                    cleaned_inners.append(p_in.difference(unary_union(islands)))
+                else:
+                    cleaned_inners.append(p_in)
+            mp_geom = mp_geom.difference(unary_union(cleaned_inners))
+        mp_ref = (rtags.get("piste:ref") or "").strip() or (
+            "" if (rtags.get("highway") or "").strip() else (rtags.get("ref") or "").strip()
+        )
+        mp_raw_in = (rtags.get("piste:name") or "").strip() or (rtags.get("name") or "").strip()
+        mp_raw_name = _strip_ref_prefix(mp_raw_in, mp_ref)
+        mp_name = mp_raw_name or mp_ref or f"Run rel:{rid}"
+        mp_diff = resolve_difficulty(rtags.get("piste:difficulty"), rtags.get("piste:type"), grading_system=grading_system)
+        mp_pt_tokens = _parse_piste_types(rtags.get("piste:type"))
+        mp_catwalk = "connection" in mp_pt_tokens or rtags.get("piste:grooming") == "catwalk" or "catwalk" in mp_name.lower()
+        mp_mogul, mp_gladed, mp_wood_hop = _resolve_mogul_and_gladed(rtags)
+        mp_lit = _resolve_is_lit(rtags)
+        if _emit_bowl_geometry(
+            mp_geom,
+            f"piste:rel:{rid}",
+            mp_name,
+            mp_raw_name,
+            mp_ref,
+            mp_diff,
+            mp_catwalk,
+            mp_mogul,
+            mp_gladed,
+            mp_lit,
+            mp_wood_hop,
+            osm_boundary_by_coord=mp_boundary_by_coord,
+        ):
+            consumed_piste_mp_ways.update(rel_outer_wids)
+
     piste_ways: list[tuple[OsmWay, dict[str, str]]] = []
     for w in osm_data.ways.values():
+        if w.osm_id in consumed_piste_mp_ways:
+            continue
         wt = way_tags_by_id[w.osm_id]
+        if _is_abandoned_piste(wt):
+            continue
         pt_tokens = _parse_piste_types(wt.get("piste:type"))
         if wt.get("highway") == "track":
             continue
@@ -723,9 +1483,12 @@ def build_graph_sqlite(
             continue
 
         logical_id = f"piste:{way.osm_id}"
-        raw_name = (tags.get("name") or "").strip() or (tags.get("piste:name") or "").strip()
-        name = raw_name or f"Run {way.osm_id}"
-        piste_ref = tags.get("piste:ref", tags.get("ref", ""))
+        piste_ref = (tags.get("piste:ref") or "").strip() or (
+            "" if (tags.get("highway") or "").strip() else (tags.get("ref") or "").strip()
+        )
+        raw_name_in = (tags.get("piste:name") or "").strip() or (tags.get("name") or "").strip()
+        raw_name = _strip_ref_prefix(raw_name_in, piste_ref)
+        name = raw_name or piste_ref or f"Run {way.osm_id}"
         diff = resolve_difficulty(
             tags.get("piste:difficulty"),
             tags.get("piste:type"),
@@ -738,108 +1501,30 @@ def build_graph_sqlite(
             or "catwalk" in name.lower()
         )
         way_is_mogul, way_is_gladed, way_allows_wood_hop = _resolve_mogul_and_gladed(tags)
+        way_is_lit = _resolve_is_lit(tags)
 
         # Area=yes bowl triangulation
         if tags.get("area") == "yes" and len(valid_nds) >= 4:
             ring = [(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in valid_nds]
             if ring[0] != ring[-1]:
                 ring.append(ring[0])
-            poly = Polygon(ring)
-            if not poly.is_valid:
-                poly = poly.buffer(0)
-            if cliff_union is not None and not cliff_union.is_empty:
-                poly = poly.difference(cliff_union)
-            if poly.is_empty:
-                continue
-
-            bowls_rows.append(
-                (
-                    next_bowl_id,
-                    logical_id,
-                    name,
-                    diff,
-                    wkb.dumps(poly),
-                    1 if way_is_mogul else 0,
-                    1 if way_is_gladed else 0,
-                )
-            )
-            next_bowl_id += 1
-
-            polys = list(poly.geoms) if isinstance(poly, MultiPolygon) else [poly]
             osm_boundary_by_coord: dict[tuple[float, float], int] = {
                 (round(osm_data.nodes[nid].lon, 7), round(osm_data.nodes[nid].lat, 7)): nid
                 for nid in valid_nds
             }
-            for sub_poly in polys:
-                if not isinstance(sub_poly, Polygon) or sub_poly.is_empty:
-                    continue
-                outer_coords = {(round(pt[0], 7), round(pt[1], 7)) for pt in sub_poly.exterior.coords}
-                tris = constrained_delaunay_triangles(sub_poly)
-                coord_to_nid: dict[tuple[float, float], int] = {}
-                seen_bowl_edges: set[tuple[int, int]] = set()
-                for tri in tris.geoms:
-                    ext = list(tri.exterior.coords)
-                    for i in range(len(ext) - 1):
-                        c1 = (round(ext[i][0], 7), round(ext[i][1], 7))
-                        c2 = (round(ext[i + 1][0], 7), round(ext[i + 1][1], 7))
-                        if c1 == c2:
-                            continue
-                        for c in (c1, c2):
-                            if c not in coord_to_nid:
-                                is_outer = c in outer_coords
-                                osm_nid = osm_boundary_by_coord.get(c)
-                                if is_outer and osm_nid is not None and osm_nid in piste_osm_node_to_graph_node:
-                                    coord_to_nid[c] = piste_osm_node_to_graph_node[osm_nid]
-                                else:
-                                    kind = "BOWL_PORTAL" if is_outer else "BOWL_INTERIOR"
-                                    gid = add_node(c[1], c[0], kind)
-                                    coord_to_nid[c] = gid
-                                    if is_outer:
-                                        piste_nodes_list.append(gid)
-                                        endpoint_nodes_list.append(gid)
-                                        if osm_nid is not None:
-                                            piste_osm_node_to_graph_node[osm_nid] = gid
-                        n1_id, n2_id = coord_to_nid[c1], coord_to_nid[c2]
-                        if way_allows_wood_hop:
-                            wood_passable_nodes.add(n1_id)
-                            wood_passable_nodes.add(n2_id)
-                        edge_pair = (min(n1_id, n2_id), max(n1_id, n2_id))
-                        if edge_pair in seen_bowl_edges:
-                            continue
-                        seen_bowl_edges.add(edge_pair)
-                        e1, e2 = nodes[n1_id - 1].ele_m, nodes[n2_id - 1].ele_m
-                        dist = haversine_m(c1[1], c1[0], c2[1], c2[0])
-                        spd = _piste_speed_mps(diff, way_is_catwalk)
-                        # Permit downhill or bounded -2.0m flat-bench edges at 8x uphill penalty
-                        if e2 <= e1:
-                            eid_b = add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c1, c2], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
-                            if way_allows_wood_hop:
-                                wood_passable_eids.add(eid_b)
-                        elif e2 - e1 <= 2.0:
-                            eid_b = add_edge(n1_id, n2_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c1, c2], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
-                            if way_allows_wood_hop:
-                                wood_passable_eids.add(eid_b)
-                        if e1 <= e2:
-                            eid_b = add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, dist / spd, [c2, c1], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
-                            if way_allows_wood_hop:
-                                wood_passable_eids.add(eid_b)
-                        elif e1 - e2 <= 2.0:
-                            eid_b = add_edge(n2_id, n1_id, logical_id, "BOWL_EDGE", name, piste_ref, diff, (dist / spd) * 8.0, [c2, c1], is_catwalk=way_is_catwalk, is_mogul=way_is_mogul, is_gladed=way_is_gladed)
-                            if way_allows_wood_hop:
-                                wood_passable_eids.add(eid_b)
-
-            ski_features.append(
-                {
-                    "type": "Feature",
-                    "properties": {
-                        "layer_type": "bowls",
-                        "logical_entity_id": logical_id,
-                        "name": raw_name,
-                        "piste_ref": piste_ref,
-                        "difficulty": diff,
-                    },
-                    "geometry": {"type": "Polygon", "coordinates": [ring]},
-                }
+            _emit_bowl_geometry(
+                Polygon(ring),
+                logical_id,
+                name,
+                raw_name,
+                piste_ref,
+                diff,
+                way_is_catwalk,
+                way_is_mogul,
+                way_is_gladed,
+                way_is_lit,
+                way_allows_wood_hop,
+                osm_boundary_by_coord=osm_boundary_by_coord,
             )
             continue
 
@@ -885,35 +1570,47 @@ def build_graph_sqlite(
             )
             for u, v in seg_pairs
         ]
-        seg_deles = [nodes[v - 1].ele_m - nodes[u - 1].ele_m for u, v in seg_pairs]
         total_way_len = sum(seg_lens)
-        m_segs = len(seg_pairs)
+
+        # ~25m DEM resampling along each segment for segment pitches, isFlatOrCatwalk, and smoothed max_grade
+        all_subs: list[tuple[int, float, float]] = []
+        seg_max_grades: list[float] = []
+        for seg_idx, (u_gid, v_gid) in enumerate(seg_pairs):
+            pn = nodes[u_gid - 1]
+            cn = nodes[v_gid - 1]
+            subs = resample_segment_elevations(
+                pn.lat, pn.lon, pn.ele_m, cn.lat, cn.lon, cn.ele_m, sampler, interval_m=25.0
+            )
+            seg_max_g = _smoothed_max_grade(
+                pn.lat, pn.lon, cn.lat, cn.lon, seg_lens[seg_idx], subs, sampler
+            )
+            seg_max_grades.append(seg_max_g)
+            for sl, sd in subs:
+                all_subs.append((seg_idx, sl, sd))
+
+        way_max_grade = round(max(seg_max_grades, default=0.0), 4)
+        sub_is_flat = _compute_sub_is_flat(
+            [(sl, sd) for _, sl, sd in all_subs], total_way_len, way_is_catwalk
+        )
+
+        subs_by_seg: dict[int, list[tuple[float, bool]]] = {}
+        for s_i, (s_idx, sl, _sd) in enumerate(all_subs):
+            subs_by_seg.setdefault(s_idx, []).append((sl, sub_is_flat[s_i]))
 
         for seg_idx, (u_gid, v_gid) in enumerate(seg_pairs):
+            seg_sub_list = subs_by_seg.get(seg_idx, [(seg_lens[seg_idx], way_is_catwalk)])
             if way_is_catwalk:
                 seg_catwalk = True
+                dur_fwd = seg_lens[seg_idx] / _piste_speed_mps(diff, True)
             elif total_way_len >= 50.0:
-                win_len = seg_lens[seg_idx]
-                win_dele = seg_deles[seg_idx]
-                lo = seg_idx - 1
-                hi = seg_idx + 1
-                while win_len < 50.0 and (lo >= 0 or hi < m_segs):
-                    if lo >= 0 and (hi >= m_segs or (seg_idx - lo) <= (hi - seg_idx)):
-                        win_len += seg_lens[lo]
-                        win_dele += seg_deles[lo]
-                        lo -= 1
-                    elif hi < m_segs:
-                        win_len += seg_lens[hi]
-                        win_dele += seg_deles[hi]
-                        hi += 1
-                seg_catwalk = win_len >= 50.0 and (win_dele / win_len) > -0.05
+                seg_catwalk = _is_segment_catwalk(seg_lens[seg_idx], seg_sub_list, False)
+                dur_fwd = sum(sl / _piste_speed_mps(diff, is_f) for sl, is_f in seg_sub_list)
             else:
                 seg_catwalk = False
+                dur_fwd = seg_lens[seg_idx] / _piste_speed_mps(diff, False)
 
             pn = nodes[u_gid - 1]
             cn = nodes[v_gid - 1]
-            dist = seg_lens[seg_idx]
-            spd = _piste_speed_mps(diff, seg_catwalk)
             eid1 = add_edge(
                 u_gid,
                 v_gid,
@@ -922,12 +1619,16 @@ def build_graph_sqlite(
                 name,
                 piste_ref,
                 diff,
-                dist / spd,
+                dur_fwd,
                 [(pn.lon, pn.lat), (cn.lon, cn.lat)],
                 is_catwalk=seg_catwalk,
                 is_mogul=way_is_mogul,
                 is_gladed=way_is_gladed,
+                is_lit=way_is_lit,
+                max_grade=seg_max_grades[seg_idx],
             )
+            if way_is_catwalk:
+                tagged_catwalk_eids.add(eid1)
             if way_allows_wood_hop:
                 wood_passable_eids.add(eid1)
             if way_non_planar:
@@ -943,12 +1644,16 @@ def build_graph_sqlite(
                     name,
                     piste_ref,
                     diff,
-                    (dist / spd) * 1.5,
+                    dur_fwd * 1.5,
                     [(cn.lon, cn.lat), (pn.lon, pn.lat)],
                     is_catwalk=seg_catwalk,
                     is_mogul=way_is_mogul,
                     is_gladed=way_is_gladed,
+                    is_lit=way_is_lit,
+                    max_grade=seg_max_grades[seg_idx],
                 )
+                if way_is_catwalk:
+                    tagged_catwalk_eids.add(eid2)
                 if way_allows_wood_hop:
                     wood_passable_eids.add(eid2)
                 if way_non_planar:
@@ -965,6 +1670,10 @@ def build_graph_sqlite(
                     "name": raw_name,
                     "piste_ref": piste_ref,
                     "difficulty": diff,
+                    "is_mogul": way_is_mogul,
+                    "is_gladed": way_is_gladed,
+                    "lit": way_is_lit,
+                    "max_grade": way_max_grade,
                 },
                 "geometry": {"type": "LineString", "coordinates": coords_full},
             }
@@ -1047,16 +1756,34 @@ def build_graph_sqlite(
                     dedup_splits[jnid] = frac
             pts_list = sorted(((frac, jnid) for jnid, frac in dedup_splits.items()), key=lambda x: x[0])
             chain = [e.from_node] + [jnid for _, jnid in pts_list] + [e.to_node]
-            total_len = max(e.length_m, 1.0)
             for k in range(len(chain) - 1):
                 u_id, v_id = chain[k], chain[k + 1]
                 if u_id == v_id:
                     continue
                 nu, nv = nodes[u_id - 1], nodes[v_id - 1]
                 seg_len = max(0.5, haversine_m(nu.lat, nu.lon, nv.lat, nv.lon))
-                seg_dur = max(0.05, e.base_duration_s * (seg_len / total_len))
+                subs_s = resample_segment_elevations(
+                    nu.lat, nu.lon, nu.ele_m, nv.lat, nv.lon, nv.ele_m, sampler, interval_m=25.0
+                )
+                sub_mg = _smoothed_max_grade(nu.lat, nu.lon, nv.lat, nv.lon, seg_len, subs_s, sampler)
+                is_tag_cw = e.edge_id in tagged_catwalk_eids
+                if is_tag_cw:
+                    sub_cw = 1
+                    seg_dur = max(0.05, seg_len / _piste_speed_mps(e.difficulty, True))
+                elif seg_len >= 50.0:
+                    s_flat = _compute_sub_is_flat(subs_s, seg_len, False)
+                    sub_cw = 1 if _is_segment_catwalk(seg_len, [(sl, fl) for (sl, _), fl in zip(subs_s, s_flat)], False) else 0
+                    seg_dur = max(0.05, sum(sl / _piste_speed_mps(e.difficulty, fl) for (sl, _), fl in zip(subs_s, s_flat)))
+                else:
+                    seg_slope = (nv.ele_m - nu.ele_m) / max(seg_len, 1.0)
+                    sub_cw = 1 if (e.is_catwalk == 1 and seg_slope > -0.05) else 0
+                    seg_dur = max(0.05, seg_len / _piste_speed_mps(e.difficulty, bool(sub_cw)))
                 eid_new = next_edge_id
                 next_edge_id += 1
+                if is_tag_cw:
+                    tagged_catwalk_eids.add(eid_new)
+                if e.edge_id in wood_passable_eids:
+                    wood_passable_eids.add(eid_new)
                 new_edges.append(
                     EdgeRec(
                         edge_id=eid_new,
@@ -1071,12 +1798,14 @@ def build_graph_sqlite(
                         length_m=round(seg_len, 2),
                         ele_delta_m=round(nv.ele_m - nu.ele_m, 2),
                         avg_grade=round((nv.ele_m - nu.ele_m) / max(seg_len, 1.0), 4),
-                        is_catwalk=e.is_catwalk,
+                        is_catwalk=sub_cw,
                         is_surface_lift=e.is_surface_lift,
                         allow_download=e.allow_download,
                         geom_wkb=wkb.dumps(LineString([(nu.lon, nu.lat), (nv.lon, nv.lat)])),
                         is_mogul=e.is_mogul,
                         is_gladed=e.is_gladed,
+                        is_lit=e.is_lit,
+                        max_grade=sub_mg,
                     )
                 )
         edges = new_edges
@@ -1086,6 +1815,7 @@ def build_graph_sqlite(
     ground_can_board: set[int] = set()
     ground_can_alight: set[int] = set()
     ground_is_summit_only: set[int] = set()
+    lift_names_lower: set[str] = set()
     # osm_node_id -> [(c_in, c_out, atype, family_prefix, can_in, can_out, allow_dl), ...]
     station_osm_to_cabins: dict[int, list[tuple[int, int, str, str, bool, bool, bool]]] = {}
     aerialways: list[tuple[OsmWay, dict[str, str]]] = [
@@ -1096,9 +1826,37 @@ def build_graph_sqlite(
     ]
 
     for way, tags in aerialways:
-        atype = tags.get("aerialway", "chair_lift")
-        if atype == "station":
+        atype = (tags.get("aerialway") or "chair_lift").strip().lower()
+        if atype in ("station", "goods", "zip_line", "pylon", "canopy"):
             continue
+        way_aw_access = (tags.get("aerialway:access") or "").strip().lower()
+        way_access = (tags.get("access") or "").strip().lower()
+        way_usage = (tags.get("usage") or "").strip().lower()
+        way_name_lower = (tags.get("name") or "").strip().lower()
+        is_freight_keyword = any(
+            k in way_name_lower or k in (tags.get("description") or "").lower()
+            for k in ("freight", "cargo", "material", "service lift")
+        )
+        if way_aw_access == "no" or way_usage in ("freight", "goods", "industrial", "service") or is_freight_keyword:
+            continue
+        if way_access == "no":
+            has_public_passenger = (
+                (tags.get("foot") or "").strip().lower() == "yes"
+                or (tags.get("ski") or "").strip().lower() == "yes"
+                or way_aw_access in ("entry", "exit", "both")
+            )
+            if not has_public_passenger:
+                continue
+        elif way_access == "private":
+            has_passenger_spec = bool(
+                (tags.get("aerialway:occupancy") or "").strip()
+                or (tags.get("aerialway:capacity") or "").strip()
+                or (tags.get("foot") or "").strip().lower() == "yes"
+                or (tags.get("ski") or "").strip().lower() == "yes"
+                or way_aw_access in ("entry", "exit", "both")
+            )
+            if not has_passenger_spec:
+                continue
 
         valid_nds = [nid for nid in way.nd_refs if nid in osm_data.nodes]
         if len(valid_nds) < 2:
@@ -1106,68 +1864,127 @@ def build_graph_sqlite(
 
         logical_id = f"lift:{way.osm_id}"
         name = tags.get("name", f"Lift {way.osm_id}")
+        if tags.get("name"):
+            lift_names_lower.add(tags["name"].strip().lower())
         is_surface = atype in SURFACE_LIFT_TYPES
         allow_dl = tags.get("oneway") == "no" or patch_allow_dl.get(way.osm_id, False)
 
-        # Always orient lifts uphill by DEM (some OSM aerialways are drawn top-to-bottom)
+        def _effective_station_access(nt_tags: dict[str, str]) -> str:
+            na_val = (nt_tags.get("aerialway:access") or "").strip().lower()
+            if na_val in ("no", "entry", "exit", "both"):
+                return na_val
+            n_acc = (nt_tags.get("access") or "").strip().lower()
+            if n_acc in ("no", "private"):
+                return "no"
+            return ""
+
+        # Orient lifts uphill by DEM (preserving flat entry->exit lifts within 5m DEM noise)
         n_start = osm_data.nodes[valid_nds[0]]
         n_end = osm_data.nodes[valid_nds[-1]]
-        if sampler.sample(n_end.lat, n_end.lon) < sampler.sample(n_start.lat, n_start.lon):
+        ele_start_l = sampler.sample(n_start.lat, n_start.lon)
+        ele_end_l = sampler.sample(n_end.lat, n_end.lon)
+        na_start = _effective_station_access(node_tags_by_id.get(valid_nds[0], {}))
+        na_end = _effective_station_access(node_tags_by_id.get(valid_nds[-1], {}))
+        if not allow_dl and na_start == "entry" and na_end == "exit" and (ele_end_l - ele_start_l) >= -5.0:
+            pass
+        elif not allow_dl and na_start == "exit" and na_end == "entry" and (ele_start_l - ele_end_l) >= -5.0:
+            valid_nds = list(reversed(valid_nds))
+        elif ele_end_l < ele_start_l:
             valid_nds = list(reversed(valid_nds))
 
-        # Split ONLY at terminals & aerialway=station (never at pylons)
+        # Split ONLY at terminals & accessible aerialway=station (skipping pylons & access=no/private midpoints)
         station_indices = [0]
         for i in range(1, len(valid_nds) - 1):
-            if node_tags_by_id.get(valid_nds[i], {}).get("aerialway") == "station":
+            nt = node_tags_by_id.get(valid_nds[i], {})
+            na_raw = (nt.get("aerialway:access") or "").strip().lower()
+            eff_na = _effective_station_access(nt)
+            if (nt.get("aerialway") == "station" or na_raw in ("entry", "exit", "both")) and eff_na != "no":
                 station_indices.append(i)
         station_indices.append(len(valid_nds) - 1)
 
-        # Create Ground & Cabin nodes per station
-        station_ground: list[int] = []
+        # Create Ground & Cabin nodes per station, respecting aerialway:access, station access, & terminal allow_dl
         station_cabin_in: list[int] = []
         station_cabin_out: list[int] = []
+        last_s_idx = len(station_indices) - 1
         for s_idx, nd_pos in enumerate(station_indices):
             osm_nid = valid_nds[nd_pos]
             onode = osm_data.nodes[osm_nid]
-            g_id = add_node(onode.lat, onode.lon, "GROUND_STATION")
+            nt = node_tags_by_id.get(osm_nid, {})
+            na = _effective_station_access(nt)
+            is_mid = 0 < s_idx < last_s_idx
+            if na == "no":
+                can_board, can_alight = False, False
+            elif na == "entry":
+                can_board, can_alight = True, False
+            elif na == "exit":
+                can_board, can_alight = False, True
+            elif na == "both":
+                can_board, can_alight = True, True
+            elif is_mid:
+                can_board, can_alight = True, True
+            elif s_idx == 0:
+                can_board, can_alight = True, allow_dl
+            else:
+                can_board, can_alight = allow_dl, True
+
+            if s_idx == 0 and not allow_dl:
+                can_alight = False
+            if s_idx == last_s_idx and not allow_dl:
+                can_board = False
+
             c_in = add_node(onode.lat, onode.lon, "CABIN_STATION")
-            station_ground.append(g_id)
             station_cabin_in.append(c_in)
-            lift_ground_nodes.append(g_id)
-            if 0 < s_idx < len(station_indices) - 1:
-                ground_can_board.add(g_id)
-                ground_can_alight.add(g_id)
+
+            g_id: int | None = None
+            if can_board or can_alight:
+                g_id = add_node(onode.lat, onode.lon, "GROUND_STATION")
+                lift_ground_nodes.append(g_id)
+                if can_board:
+                    ground_can_board.add(g_id)
+                if can_alight:
+                    ground_can_alight.add(g_id)
+                if s_idx == last_s_idx and not can_board:
+                    ground_is_summit_only.add(g_id)
+
+            if is_mid:
                 c_out = add_node(onode.lat, onode.lon, "CABIN_STATION")
                 station_cabin_out.append(c_out)
-                # Mid-station board/alight + LIFT_STAY_ON (15s, 0s queue wait)
-                add_edge(g_id, c_out, logical_id, "LIFT_BOARD", name, "", "lift", 1.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
-                add_edge(c_in, g_id, logical_id, "LIFT_ALIGHT", name, "", "lift", 5.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
+                if g_id is not None:
+                    if can_board:
+                        add_edge(g_id, c_out, logical_id, "LIFT_BOARD", name, "", "lift", 1.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
+                    if can_alight:
+                        add_edge(c_in, g_id, logical_id, "LIFT_ALIGHT", name, "", "lift", 5.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
                 add_edge(c_in, c_out, logical_id, "LIFT_STAY_ON", name, "", "lift", 15.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
                 if allow_dl:
-                    add_edge(g_id, c_in, logical_id, "LIFT_BOARD", name, "", "lift", 1.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=True)
-                    add_edge(c_out, g_id, logical_id, "LIFT_ALIGHT", name, "", "lift", 5.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=True)
+                    if g_id is not None:
+                        if can_board:
+                            add_edge(g_id, c_in, logical_id, "LIFT_BOARD", name, "", "lift", 1.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=True)
+                        if can_alight:
+                            add_edge(c_out, g_id, logical_id, "LIFT_ALIGHT", name, "", "lift", 5.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=True)
                     add_edge(c_out, c_in, logical_id, "LIFT_STAY_ON", name, "", "lift", 15.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=True)
                 station_osm_to_cabins.setdefault(osm_nid, []).append(
                     (c_in, c_out, atype, _lift_family_prefix(name), True, True, allow_dl)
                 )
             else:
-                if s_idx == 0 or allow_dl:
-                    ground_can_board.add(g_id)
-                if s_idx == len(station_indices) - 1 or allow_dl:
-                    ground_can_alight.add(g_id)
-                if s_idx == len(station_indices) - 1:
-                    ground_is_summit_only.add(g_id)
                 station_cabin_out.append(c_in)
-                add_edge(g_id, c_in, logical_id, "LIFT_BOARD", name, "", "lift", 1.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
-                add_edge(c_in, g_id, logical_id, "LIFT_ALIGHT", name, "", "lift", 5.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
+                if g_id is not None:
+                    if can_board:
+                        add_edge(g_id, c_in, logical_id, "LIFT_BOARD", name, "", "lift", 1.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
+                    if can_alight:
+                        add_edge(c_in, g_id, logical_id, "LIFT_ALIGHT", name, "", "lift", 5.0, [(onode.lon, onode.lat), (onode.lon, onode.lat)], is_surface_lift=is_surface, allow_download=allow_dl)
                 can_in = s_idx > 0 or allow_dl
-                can_out = s_idx < len(station_indices) - 1 or allow_dl
+                can_out = s_idx < last_s_idx or allow_dl
                 station_osm_to_cabins.setdefault(osm_nid, []).append(
                     (c_in, c_in, atype, _lift_family_prefix(name), can_in, can_out, allow_dl)
                 )
 
         # Connect Cabin(i)_out -> Cabin(i+1)_in
         speed = LIFT_SPEED_MPS.get(atype, 4.5)
+        if (tags.get("aerialway:detachable") or "").strip().lower() == "yes" and atype in (
+            "chair_lift",
+            "mixed_lift",
+        ):
+            speed = max(speed, 5.0)
         total_dur_s: float | None = _parse_duration_s(tags["aerialway:duration"]) if "aerialway:duration" in tags else None
         total_len = sum(
             haversine_m(
@@ -1316,26 +2133,71 @@ def build_graph_sqlite(
             return True
         return bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]
 
-    # 3c. Collect & deduplicate POIs early so Tier-1/2 lodges/restaurants join HUB_PLAZA clustering
+    # 3c. Collect, filter village hotels, & deduplicate POIs early so Tier-1/2 lodges/restaurants join HUB_PLAZA clustering
     pending_pois: list[dict] = []
+    dropped_hotel_pois: list[dict] = []
 
-    def _queue_poi(
+    def _queue_or_merge_poi(
         lat: float,
         lon: float,
-        name: str,
-        label_name: str,
-        db_cat: str,
+        cand: dict,
         logical_id: str,
-        tier: int,
-        kind: str,
         ele_m: int,
-        is_peak: bool = False,
+        footprint_poly_ll: Polygon | None = None,
     ) -> None:
+        cat = cand["category"]
+        tier = cand["tier"]
+        is_named = cand["is_named"]
+        name = cand["name"]
+        label_name = cand["label_name"]
+        norm_name = name.strip().lower()
+
+        if is_named and norm_name:
+            for existing in pending_pois:
+                if existing["norm_name"] != norm_name:
+                    continue
+                if haversine_m(lat, lon, existing["lat"], existing["lon"]) <= 60.0:
+                    prev_cat = existing["db_cat"]
+                    if cat == "lodge" and prev_cat != "lodge":
+                        existing["db_cat"] = "lodge"
+                        existing["kind"] = "lodge"
+                        existing["service_flags"] |= SERVICE_FLAG_BY_CATEGORY.get(prev_cat, 0)
+                    elif prev_cat != "lodge" and tier < existing["tier"]:
+                        existing["db_cat"] = cat
+                        existing["kind"] = cat
+                        existing["service_flags"] |= SERVICE_FLAG_BY_CATEGORY.get(prev_cat, 0)
+                    if tier < existing["tier"]:
+                        existing["tier"] = tier
+                    if cand["is_peak"] and existing["db_cat"] == "peak":
+                        existing["is_peak"] = True
+                    existing["has_toilets"] = bool(existing["has_toilets"] or cand["has_toilets"])
+                    existing["patrol_also"] = bool(existing["patrol_also"] or cand["patrol_also"])
+                    if existing["db_cat"] != cat and (
+                        existing["db_cat"] == "lodge"
+                        or SERVICE_FLAG_BY_CATEGORY.get(cat, 0) != SERVICE_FLAG_BY_CATEGORY.get(existing["db_cat"], 0)
+                    ):
+                        existing["service_flags"] |= SERVICE_FLAG_BY_CATEGORY.get(cat, 0)
+                    if existing["patrol_also"]:
+                        existing["service_flags"] |= SERVICE_PATROL
+                    if existing["has_toilets"] and existing["db_cat"] != "toilets":
+                        existing["service_flags"] |= SERVICE_TOILETS
+                    if footprint_poly_ll is not None and existing["footprint_poly_ll"] is None:
+                        existing["footprint_poly_ll"] = footprint_poly_ll
+                    existing["is_hub_poi"] = (
+                        not existing["is_peak"]
+                        and existing["tier"] in (1, 2)
+                        and existing["db_cat"] in ("lodge", "restaurant", "cafe", "bar")
+                    )
+                    return
+
         is_hub_poi = (
-            not is_peak
+            not cand["is_peak"]
             and tier in (1, 2)
-            and db_cat in ("lodge", "restaurant", "cafe", "hotel")
+            and cat in ("lodge", "restaurant", "cafe", "bar")
         )
+        init_flags = SERVICE_PATROL if (cat == "lodge" and cand["patrol_also"]) else 0
+        if cand["has_toilets"] and cat != "toilets":
+            init_flags |= SERVICE_TOILETS
         pending_pois.append(
             {
                 "lat": lat,
@@ -1343,14 +2205,21 @@ def build_graph_sqlite(
                 "ele_m_float": round(sampler.sample(lat, lon), 2),
                 "name": name,
                 "label_name": label_name,
-                "db_cat": db_cat,
+                "db_cat": cat,
                 "logical_id": logical_id,
                 "tier": tier,
-                "kind": kind,
+                "kind": cat,
                 "ele_m": ele_m,
-                "norm_name": name.strip().lower(),
-                "is_peak": is_peak,
+                "norm_name": norm_name,
+                "is_peak": cand["is_peak"],
+                "is_named": is_named,
+                "has_toilets": bool(cand["has_toilets"]),
+                "patrol_also": bool(cand["patrol_also"]),
+                "footprint_poly_ll": footprint_poly_ll,
                 "is_hub_poi": is_hub_poi,
+                "parent_poi_id": None,
+                "dist_to_parent_m": float("inf"),
+                "service_flags": init_flags,
             }
         )
 
@@ -1358,38 +2227,27 @@ def build_graph_sqlite(
         if not _in_bbox(onode.lat, onode.lon):
             continue
         ntags = node_tags_by_id[onode.osm_id]
-        cat = ntags.get("amenity") or ntags.get("tourism") or ntags.get("aerialway")
-        if cat in ("toilets", "restaurant", "cafe", "parking", "information", "alpine_hut", "chalet", "station"):
-            raw_name = ntags.get("name", "").strip()
-            if cat == "station" and (not raw_name or raw_name.lower() in ("station", "lift station")):
-                continue
-            name = raw_name or cat.replace("_", " ").title()
-            poi_label_name = raw_name if cat in ("station", "information") else name
-            tier, kind = _classify_poi(
-                cat,
-                raw_name,
-                is_peak=False,
-                is_lodge_candidate=(cat in ("restaurant", "cafe", "station", "alpine_hut", "chalet")),
+        cand = _extract_poi_candidate(ntags, is_way=False, lift_names_lower=lift_names_lower)
+        if cand == "DROP_HOTEL":
+            dropped_hotel_pois.append(
+                {
+                    "osm_type": "node",
+                    "osm_id": onode.osm_id,
+                    "name": (ntags.get("name") or "").strip(),
+                    "tourism": ntags.get("tourism", ""),
+                    "building": ntags.get("building", ""),
+                }
             )
-            db_cat = db_poi_category(cat, raw_name)
-            ele_m = _parse_ele_m(ntags.get("ele"), sampler, onode.lat, onode.lon)
-            _queue_poi(onode.lat, onode.lon, name, poi_label_name, db_cat, f"poi:{onode.osm_id}", tier, kind, ele_m)
-        elif ntags.get("natural") == "peak":
-            raw_name = ntags.get("name", "").strip()
-            if not raw_name:
-                continue
-            ele_m = _parse_ele_m(ntags.get("ele"), sampler, onode.lat, onode.lon)
-            _queue_poi(onode.lat, onode.lon, raw_name, raw_name, "peak", f"poi:{onode.osm_id}", 1, "peak", ele_m, is_peak=True)
+            continue
+        if cand is None:
+            continue
+        ele_m = _parse_ele_m(ntags.get("ele"), sampler, onode.lat, onode.lon)
+        _queue_or_merge_poi(onode.lat, onode.lon, cand, f"poi:{onode.osm_id}", ele_m)
 
     for way in osm_data.ways.values():
         wtags = way_tags_by_id[way.osm_id]
-        cat = wtags.get("amenity") or wtags.get("tourism") or wtags.get("aerialway")
-        is_std = cat in ("toilets", "restaurant", "cafe", "parking", "information", "alpine_hut", "chalet", "station")
-        raw_name = wtags.get("name", "").strip()
-        is_named_bldg = "building" in wtags and raw_name != ""
-        if not is_std and not is_named_bldg:
-            continue
-        if cat == "station" and (not raw_name or raw_name.lower() in ("station", "lift station")):
+        raw_check = _extract_poi_candidate(wtags, is_way=True, lift_names_lower=lift_names_lower)
+        if raw_check is None:
             continue
         pts = [(osm_data.nodes[nid].lon, osm_data.nodes[nid].lat) for nid in way.nd_refs if nid in osm_data.nodes]
         if len(pts) < 4 or pts[0] != pts[-1]:
@@ -1405,43 +2263,81 @@ def build_graph_sqlite(
         lat, lon = rp.y, rp.x
         if not _in_bbox(lat, lon):
             continue
-        area_m2 = _poly_area_m2(pts)
-
-        eff_cat = cat or "building"
-        name = raw_name or eff_cat.replace("_", " ").title()
-        poi_label_name = raw_name if eff_cat in ("station", "information") else name
-        tier, kind = _classify_poi(
-            eff_cat,
-            raw_name,
-            is_peak=False,
-            is_lodge_candidate=(is_named_bldg or eff_cat in ("restaurant", "cafe", "station")),
-            area_m2=area_m2,
-        )
-        if not is_std and tier == 3:
-            continue
-        db_cat = db_poi_category(eff_cat, raw_name)
-
-        norm = name.strip().lower()
-        dup = None
-        for existing in pending_pois:
-            if existing["norm_name"] == norm and haversine_m(lat, lon, existing["lat"], existing["lon"]) <= 60.0:
-                dup = existing
-                break
-        if dup is not None:
-            if tier < dup["tier"]:
-                dup["tier"] = tier
-                dup["kind"] = kind
-            if db_cat == "lodge" and dup["db_cat"] != "lodge":
-                dup["db_cat"] = "lodge"
-            dup["is_hub_poi"] = (
-                not dup["is_peak"]
-                and dup["tier"] in (1, 2)
-                and dup["db_cat"] in ("lodge", "restaurant", "cafe", "hotel")
+        if raw_check == "DROP_HOTEL":
+            dropped_hotel_pois.append(
+                {
+                    "osm_type": "way",
+                    "osm_id": way.osm_id,
+                    "name": (wtags.get("name") or "").strip(),
+                    "tourism": wtags.get("tourism", ""),
+                    "building": wtags.get("building", ""),
+                }
             )
             continue
-
         ele_m = _parse_ele_m(wtags.get("ele"), sampler, lat, lon)
-        _queue_poi(lat, lon, name, poi_label_name, db_cat, f"poi:way:{way.osm_id}", tier, kind, ele_m)
+        _queue_or_merge_poi(
+            lat,
+            lon,
+            raw_check,
+            f"poi:way:{way.osm_id}",
+            ele_m,
+            footprint_poly_ll=main_poly,
+        )
+
+    # Record raw unnamed toilet positions before nameless deduplication for nearby dining/lodge has_toilets checks
+    unnamed_toilet_coords: list[tuple[float, float, float]] = [
+        (p["lat"], p["lon"], p["ele_m_float"])
+        for p in pending_pois
+        if p["db_cat"] == "toilets" and not p["is_named"]
+    ]
+
+    # Deduplicate same-category nameless clusters (<= 50m parking; <= 25m toilets, information, viewpoint, shuttle, shelter)
+    dedup_radius_by_cat = {
+        "parking": 50.0,
+        "toilets": 25.0,
+        "information": 25.0,
+        "viewpoint": 25.0,
+        "shuttle": 25.0,
+        "shelter": 25.0,
+    }
+    deduped_pois: list[dict] = []
+    nameless_by_cat: dict[str, list[dict]] = {}
+    for p in pending_pois:
+        if not p["is_named"] and p["db_cat"] in dedup_radius_by_cat:
+            nameless_by_cat.setdefault(p["db_cat"], []).append(p)
+        else:
+            deduped_pois.append(p)
+    for cat, items in nameless_by_cat.items():
+        radius_m = dedup_radius_by_cat[cat]
+        used = [False] * len(items)
+        for i in range(len(items)):
+            if used[i]:
+                continue
+            used[i] = True
+            cluster = [items[i]]
+            changed = True
+            while changed:
+                changed = False
+                for j in range(len(items)):
+                    if used[j]:
+                        continue
+                    if any(
+                        haversine_m(items[j]["lat"], items[j]["lon"], m["lat"], m["lon"]) <= radius_m
+                        and abs(items[j]["ele_m_float"] - m["ele_m_float"]) <= 12.0
+                        for m in cluster
+                    ):
+                        used[j] = True
+                        cluster.append(items[j])
+                        changed = True
+            rep = dict(cluster[0])
+            if len(cluster) > 1:
+                rep["lat"] = sum(m["lat"] for m in cluster) / len(cluster)
+                rep["lon"] = sum(m["lon"] for m in cluster) / len(cluster)
+                rep["ele_m_float"] = round(sum(m["ele_m_float"] for m in cluster) / len(cluster), 2)
+                rep["ele_m"] = int(round(rep["ele_m_float"]))
+                rep["has_toilets"] = any(m["has_toilets"] for m in cluster)
+            deduped_pois.append(rep)
+    pending_pois = deduped_pois
 
     # Precompute piste entity index, directed/undirected piste adjacency & degree for 4b/4c
     piste_entities_by_node: dict[int, set[str]] = {}
@@ -2236,12 +3132,42 @@ def build_graph_sqlite(
             total_len = max(target_edge.length_m, 1.0)
             len1 = max(0.5, haversine_m(nu.lat, nu.lon, jn.lat, jn.lon))
             len2 = max(0.5, haversine_m(jn.lat, jn.lon, nv.lat, nv.lon))
-            dur1 = max(0.05, target_edge.base_duration_s * (len1 / total_len))
-            dur2 = max(0.05, target_edge.base_duration_s * (len2 / total_len))
+            subs1 = resample_segment_elevations(
+                nu.lat, nu.lon, nu.ele_m, jn.lat, jn.lon, jn.ele_m, sampler, interval_m=25.0
+            )
+            subs2 = resample_segment_elevations(
+                jn.lat, jn.lon, jn.ele_m, nv.lat, nv.lon, nv.ele_m, sampler, interval_m=25.0
+            )
+            mg1 = _smoothed_max_grade(nu.lat, nu.lon, jn.lat, jn.lon, len1, subs1, sampler)
+            mg2 = _smoothed_max_grade(jn.lat, jn.lon, nv.lat, nv.lon, len2, subs2, sampler)
+            is_tag_cw = target_edge.edge_id in tagged_catwalk_eids
+
+            def _half_catwalk_and_dur(a_n: NodeRec, b_n: NodeRec, h_len: float, h_subs: list[tuple[float, float]]) -> tuple[int, float]:
+                if target_edge.edge_kind != "RUN":
+                    return target_edge.is_catwalk, max(0.05, target_edge.base_duration_s * (h_len / total_len))
+                if is_tag_cw:
+                    return 1, max(0.05, h_len / _piste_speed_mps(target_edge.difficulty, True))
+                if h_len >= 50.0:
+                    h_flat = _compute_sub_is_flat(h_subs, h_len, False)
+                    h_cw = 1 if _is_segment_catwalk(h_len, [(sl, fl) for (sl, _), fl in zip(h_subs, h_flat)], False) else 0
+                    h_dur = max(0.05, sum(sl / _piste_speed_mps(target_edge.difficulty, fl) for (sl, _), fl in zip(h_subs, h_flat)))
+                    return h_cw, h_dur
+                slope = (b_n.ele_m - a_n.ele_m) / max(h_len, 1.0)
+                h_cw = 1 if (target_edge.is_catwalk == 1 and slope > -0.05) else 0
+                return h_cw, max(0.05, h_len / _piste_speed_mps(target_edge.difficulty, bool(h_cw)))
+
+            cw1, dur1 = _half_catwalk_and_dur(nu, jn, len1, subs1)
+            cw2, dur2 = _half_catwalk_and_dur(jn, nv, len2, subs2)
             eid1 = next_edge_id
             next_edge_id += 1
             eid2 = next_edge_id
             next_edge_id += 1
+            if is_tag_cw:
+                tagged_catwalk_eids.add(eid1)
+                tagged_catwalk_eids.add(eid2)
+            if target_edge.edge_id in wood_passable_eids:
+                wood_passable_eids.add(eid1)
+                wood_passable_eids.add(eid2)
             seg1 = EdgeRec(
                 edge_id=eid1,
                 from_node=target_edge.from_node,
@@ -2255,12 +3181,14 @@ def build_graph_sqlite(
                 length_m=round(len1, 2),
                 ele_delta_m=round(jn.ele_m - nu.ele_m, 2),
                 avg_grade=round((jn.ele_m - nu.ele_m) / max(len1, 1.0), 4),
-                is_catwalk=target_edge.is_catwalk,
+                is_catwalk=cw1,
                 is_surface_lift=target_edge.is_surface_lift,
                 allow_download=target_edge.allow_download,
                 geom_wkb=wkb.dumps(LineString([(nu.lon, nu.lat), (jn.lon, jn.lat)])),
                 is_mogul=target_edge.is_mogul,
                 is_gladed=target_edge.is_gladed,
+                is_lit=target_edge.is_lit,
+                max_grade=mg1,
             )
             seg2 = EdgeRec(
                 edge_id=eid2,
@@ -2275,12 +3203,14 @@ def build_graph_sqlite(
                 length_m=round(len2, 2),
                 ele_delta_m=round(nv.ele_m - jn.ele_m, 2),
                 avg_grade=round((nv.ele_m - jn.ele_m) / max(len2, 1.0), 4),
-                is_catwalk=target_edge.is_catwalk,
+                is_catwalk=cw2,
                 is_surface_lift=target_edge.is_surface_lift,
                 allow_download=target_edge.allow_download,
                 geom_wkb=wkb.dumps(LineString([(jn.lon, jn.lat), (nv.lon, nv.lat)])),
                 is_mogul=target_edge.is_mogul,
                 is_gladed=target_edge.is_gladed,
+                is_lit=target_edge.is_lit,
+                max_grade=mg2,
             )
             updated: list[EdgeRec] = []
             for item in edge_list:
@@ -2594,6 +3524,144 @@ def build_graph_sqlite(
         add_edge(best_anchor, pid, f"poi_walk:{pid}", "WALK_CONNECTOR", name, "", "walk", dur, [(an.lon, an.lat), (lon, lat)])
         return pid
 
+    # 5a. Assign poi_id and compute parent lodge consolidation, service_flags, & has_toilets
+    for idx, p in enumerate(pending_pois):
+        p["poi_id"] = idx + 1
+
+    def _build_footprint_rec(p: dict) -> dict:
+        poly_ll = p["footprint_poly_ll"]
+        poly_m = None
+        poly_buf15 = None
+        cos_l = max(math.cos(math.radians(p["lat"])), 0.1)
+        if poly_ll is not None and not poly_ll.is_empty:
+            coords_m = [
+                ((x - p["lon"]) * 111320.0 * cos_l, (y - p["lat"]) * 110540.0)
+                for x, y in poly_ll.exterior.coords
+            ]
+            if len(coords_m) >= 4:
+                pm = Polygon(coords_m)
+                if not pm.is_valid:
+                    pm = pm.buffer(0)
+                if not pm.is_empty:
+                    poly_m = pm
+                    poly_buf15 = pm.buffer(15.0)
+        return {
+            "poi": p,
+            "lat": p["lat"],
+            "lon": p["lon"],
+            "ele": p["ele_m_float"],
+            "cos_l": cos_l,
+            "poly_m": poly_m,
+            "poly_buf15": poly_buf15,
+        }
+
+    lodge_records: list[dict] = [
+        _build_footprint_rec(p)
+        for p in pending_pois
+        if p["db_cat"] == "lodge" and p["is_named"]
+    ]
+
+    def _lodge_dist(lat: float, lon: float, rec: dict) -> tuple[float, float, bool]:
+        d_center = haversine_m(lat, lon, rec["lat"], rec["lon"])
+        pm = rec["poly_m"]
+        pb = rec["poly_buf15"]
+        if pm is not None and pb is not None:
+            pt = Point(
+                (lon - rec["lon"]) * 111320.0 * rec["cos_l"],
+                (lat - rec["lat"]) * 110540.0,
+            )
+            return float(pm.distance(pt)), d_center, bool(pb.contains(pt))
+        return d_center, d_center, False
+
+    attachable_50m = {
+        "toilets",
+        "restaurant",
+        "cafe",
+        "bar",
+        "information",
+        "ticket",
+        "rental",
+        "ski_school",
+    }
+    for p in pending_pois:
+        cat = p["db_cat"]
+        if cat == "lodge" or cat not in SERVICE_FLAG_BY_CATEGORY:
+            continue
+        is_named = p["is_named"]
+        if cat in attachable_50m:
+            max_r = 50.0
+        elif cat in ("patrol", "first_aid") and not is_named:
+            max_r = 50.0
+        elif cat == "shelter" and not is_named:
+            max_r = 35.0
+        elif cat in ("parking", "shuttle") and not is_named:
+            max_r = 65.0
+        else:
+            continue
+
+        best_match: tuple[tuple[float, float, int], dict] | None = None
+        for lrec in lodge_records:
+            if abs(p["ele_m_float"] - lrec["ele"]) > 12.0:
+                continue
+            d_foot, d_center, in_buf15 = _lodge_dist(p["lat"], p["lon"], lrec)
+            if in_buf15 or d_center <= max_r:
+                score = (d_foot, d_center, lrec["poi"]["poi_id"])
+                if best_match is None or score < best_match[0]:
+                    best_match = (score, lrec)
+        if best_match is not None:
+            (d_foot, _, _), lrec = best_match
+            parent_p = lrec["poi"]
+            p["parent_poi_id"] = parent_p["poi_id"]
+            p["dist_to_parent_m"] = d_foot
+            parent_p["service_flags"] |= SERVICE_FLAG_BY_CATEGORY[cat]
+            if cat == "toilets" and not is_named:
+                parent_p["has_toilets"] = True
+
+    # Consolidate remaining unnamed toilets (<=25m or footprint+15m, |dEle|<=12m) onto standalone named dining/shelter POIs
+    dining_shelter_records: list[dict] = [
+        _build_footprint_rec(p)
+        for p in pending_pois
+        if p["db_cat"] in ("restaurant", "cafe", "bar", "shelter")
+        and p["is_named"]
+        and p["parent_poi_id"] is None
+    ]
+    for p in pending_pois:
+        if p["db_cat"] != "toilets" or p["is_named"] or p["parent_poi_id"] is not None:
+            continue
+        best_dining: tuple[tuple[float, float, int], dict] | None = None
+        for drec in dining_shelter_records:
+            if abs(p["ele_m_float"] - drec["ele"]) > 12.0:
+                continue
+            d_foot, d_center, in_buf15 = _lodge_dist(p["lat"], p["lon"], drec)
+            if in_buf15 or d_center <= 25.0:
+                score = (d_foot, d_center, drec["poi"]["poi_id"])
+                if best_dining is None or score < best_dining[0]:
+                    best_dining = (score, drec)
+        if best_dining is not None:
+            (d_foot, _, _), drec = best_dining
+            parent_p = drec["poi"]
+            p["parent_poi_id"] = parent_p["poi_id"]
+            p["dist_to_parent_m"] = d_foot
+            parent_p["service_flags"] |= SERVICE_TOILETS
+            parent_p["has_toilets"] = True
+
+    # Propagate has_toilets & SERVICE_TOILETS from raw unnamed toilets coords to lodges (<=50m / 15m-buf) & standalone dining/shelters (<=25m / 15m-buf)
+    for t_lat, t_lon, t_ele in unnamed_toilet_coords:
+        for lrec in lodge_records:
+            if abs(t_ele - lrec["ele"]) > 12.0:
+                continue
+            _d_foot, d_center, in_buf15 = _lodge_dist(t_lat, t_lon, lrec)
+            if in_buf15 or d_center <= 50.0:
+                lrec["poi"]["has_toilets"] = True
+                lrec["poi"]["service_flags"] |= SERVICE_TOILETS
+        for drec in dining_shelter_records:
+            if abs(t_ele - drec["ele"]) > 12.0:
+                continue
+            _d_foot, d_center, in_buf15 = _lodge_dist(t_lat, t_lon, drec)
+            if in_buf15 or d_center <= 25.0:
+                drec["poi"]["has_toilets"] = True
+                drec["poi"]["service_flags"] |= SERVICE_TOILETS
+
     for poi_idx, p in enumerate(pending_pois):
         pid = _anchor_poi_node(
             p["lat"],
@@ -2601,26 +3669,84 @@ def build_graph_sqlite(
             p["name"],
             preferred_hub_nid=poi_cluster_hub.get(poi_idx),
         )
-        pois_rows.append((next_poi_id, p["name"], p["db_cat"], p["lat"], p["lon"], pid))
-        next_poi_id += 1
-        ski_features.append(
-            {
-                "type": "Feature",
-                "properties": {
-                    "layer_type": "pois",
-                    "logical_entity_id": p["logical_id"],
-                    "name": p["label_name"],
-                    "category": p["db_cat"],
-                    "poi_tier": p["tier"],
-                    "kind": p["kind"],
-                    "ele": p["ele_m"],
-                },
-                "geometry": {"type": "Point", "coordinates": [p["lon"], p["lat"]]},
-            }
+        pois_rows.append(
+            (
+                p["poi_id"],
+                p["name"],
+                p["db_cat"],
+                p["lat"],
+                p["lon"],
+                pid,
+                p["tier"],
+                1 if p["has_toilets"] else 0,
+                1 if p["is_named"] else 0,
+                p["ele_m_float"],
+                p["parent_poi_id"],
+                p["service_flags"],
+            )
         )
+        next_poi_id = max(next_poi_id, p["poi_id"] + 1)
+
+        omit_tile_pin = (
+            p["tier"] == 3
+            and not p["is_named"]
+            and p["parent_poi_id"] is not None
+            and p["dist_to_parent_m"] <= 25.0
+        )
+        if not omit_tile_pin:
+            ski_features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "layer_type": "pois",
+                        "logical_entity_id": p["logical_id"],
+                        "name": p["label_name"],
+                        "category": p["db_cat"],
+                        "poi_tier": p["tier"],
+                        "kind": p["db_cat"],
+                        "ele": p["ele_m"],
+                        "has_toilets": bool(p["has_toilets"]),
+                        "is_named": bool(p["is_named"]),
+                        "parent_poi_id": p["parent_poi_id"],
+                    },
+                    "geometry": {"type": "Point", "coordinates": [p["lon"], p["lat"]]},
+                }
+            )
 
     # 5c. Emit precomputed trees & landcover GeoJSON features
     ski_features.extend(landcover_features)
+
+    # Compute Base-Down ViewportHint strictly from main_scc nodes/edges clipped to bbox
+    all_routable_hint_nodes = [
+        n for n in nodes if n.node_kind != "POI" and (not main_scc_nids or n.node_id in main_scc_nids)
+    ] or [n for n in nodes if n.node_kind != "POI"]
+    routable_nodes_for_hint = [
+        n for n in all_routable_hint_nodes if _in_bbox(n.lat, n.lon)
+    ] or all_routable_hint_nodes
+    scc_node_id_set = {n.node_id for n in all_routable_hint_nodes}
+
+    scc_pts: list[tuple[float, float]] = [(n.lon, n.lat) for n in routable_nodes_for_hint]
+    scc_lift_vectors: list[tuple[float, float, float, float, float]] = []
+    for e in edges:
+        if e.from_node not in scc_node_id_set or e.to_node not in scc_node_id_set:
+            continue
+        nu = nodes[e.from_node - 1]
+        nv = nodes[e.to_node - 1]
+        if e.edge_kind in ("RUN", "LIFT_RIDE", "BOWL_EDGE"):
+            e_geom = wkb.loads(e.geom_wkb)
+            if isinstance(e_geom, LineString):
+                for lon_v, lat_v in e_geom.coords:
+                    if _in_bbox(lat_v, lon_v):
+                        scc_pts.append((float(lon_v), float(lat_v)))
+        if e.edge_kind == "LIFT_RIDE" and (_in_bbox(nu.lat, nu.lon) or _in_bbox(nv.lat, nv.lon)):
+            scc_lift_vectors.append((nu.lat, nu.lon, nv.lat, nv.lon, nv.ele_m - nu.ele_m))
+
+    viewport_hint = _compute_viewport_hint(
+        scc_pts,
+        scc_lift_vectors,
+        routable_nodes_for_hint,
+        bbox,
+    )
 
     # 6. Write SQLite
     conn = sqlite3.connect(out_sqlite)
@@ -2647,21 +3773,36 @@ def build_graph_sqlite(
                 allow_download INTEGER,
                 geom_wkb BLOB,
                 is_mogul INTEGER NOT NULL DEFAULT 0,
-                is_gladed INTEGER NOT NULL DEFAULT 0
+                is_gladed INTEGER NOT NULL DEFAULT 0,
+                is_lit INTEGER NOT NULL DEFAULT 0,
+                max_grade REAL NOT NULL DEFAULT 0.0
             )"""
         )
         conn.execute(
-            "CREATE TABLE bowls (bowl_id INTEGER PRIMARY KEY, logical_entity_id TEXT, name TEXT, difficulty TEXT, poly_wkb BLOB, is_mogul INTEGER NOT NULL DEFAULT 0, is_gladed INTEGER NOT NULL DEFAULT 0)"
+            "CREATE TABLE bowls (bowl_id INTEGER PRIMARY KEY, logical_entity_id TEXT, name TEXT, difficulty TEXT, poly_wkb BLOB, is_mogul INTEGER NOT NULL DEFAULT 0, is_gladed INTEGER NOT NULL DEFAULT 0, is_lit INTEGER NOT NULL DEFAULT 0)"
         )
         conn.execute(
-            "CREATE TABLE pois (poi_id INTEGER PRIMARY KEY, name TEXT, category TEXT, lat REAL, lon REAL, anchor_node_id INTEGER)"
+            """CREATE TABLE pois (
+                poi_id INTEGER PRIMARY KEY,
+                name TEXT,
+                category TEXT,
+                lat REAL,
+                lon REAL,
+                anchor_node_id INTEGER,
+                poi_tier INTEGER NOT NULL DEFAULT 1,
+                has_toilets INTEGER NOT NULL DEFAULT 0,
+                is_named INTEGER NOT NULL DEFAULT 1,
+                ele_m REAL,
+                parent_poi_id INTEGER,
+                service_flags INTEGER NOT NULL DEFAULT 0
+            )"""
         )
         conn.executemany(
             "INSERT INTO nodes VALUES (?, ?, ?, ?, ?)",
             [(n.node_id, n.lat, n.lon, n.ele_m, n.node_kind) for n in nodes],
         )
         conn.executemany(
-            "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     e.edge_id,
@@ -2682,12 +3823,16 @@ def build_graph_sqlite(
                     e.geom_wkb,
                     e.is_mogul,
                     e.is_gladed,
+                    e.is_lit,
+                    e.max_grade,
                 )
                 for e in edges
             ],
         )
-        conn.executemany("INSERT INTO bowls VALUES (?, ?, ?, ?, ?, ?, ?)", bowls_rows)
-        conn.executemany("INSERT INTO pois VALUES (?, ?, ?, ?, ?, ?)", pois_rows)
+        conn.executemany("INSERT INTO bowls VALUES (?, ?, ?, ?, ?, ?, ?, ?)", bowls_rows)
+        conn.executemany(
+            "INSERT INTO pois VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", pois_rows
+        )
         conn.commit()
         runs_count, lifts_count = compute_coalesced_run_lift_counts(conn)
     finally:
@@ -2703,4 +3848,7 @@ def build_graph_sqlite(
             "lifts": lifts_count,
         },
         "ski_features": ski_features,
+        "glacier_polys": glacier_polys,
+        "viewport_hint": viewport_hint,
+        "dropped_hotel_pois": dropped_hotel_pois,
     }

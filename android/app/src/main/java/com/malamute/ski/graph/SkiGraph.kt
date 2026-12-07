@@ -3,6 +3,8 @@ package com.malamute.ski.graph
 import com.malamute.ski.pack.PackManifest
 import com.malamute.ski.routing.GeoMath
 import com.malamute.ski.routing.SearchDestination
+import com.malamute.ski.ui.components.formatPoiCategoryLabel
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -10,32 +12,37 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-private val GENERIC_POI_NAMES = setOf(
-    "information",
-    "info",
-    "station",
-    "lift station",
-    "shelter",
-    "parking",
+private val LODGE_BASE_REGEX = Regex("""\b(lodge|chalet|daylodge|roundhouse|rendezvous)\b""", RegexOption.IGNORE_CASE)
+
+private val ATTACHABLE_50M_CATEGORIES = setOf(
     "toilets",
-    "restroom",
-    "restrooms",
     "restaurant",
     "cafe",
     "bar",
-    "lodge",
-    "tickets",
-    "ticket office",
-    "first aid",
-    "ski school"
+    "information",
+    "ticket",
+    "rental",
+    "ski_school"
 )
 
-private val LODGE_BASE_REGEX = Regex("""\b(lodge|chalet|daylodge)\b""", RegexOption.IGNORE_CASE)
+fun canonicalPoiCategory(category: String): String = when (val cat = category.trim().lowercase()) {
+    "alpine_hut", "chalet" -> "lodge"
+    "fast_food", "food_court" -> "restaurant"
+    "pub" -> "bar"
+    "bus_stop", "bus_station" -> "shuttle"
+    "mountain_rescue" -> "patrol"
+    "clinic", "ambulance_station" -> "first_aid"
+    "ranger_station", "info" -> "information"
+    "restroom", "restrooms", "wc" -> "toilets"
+    "ticket_office" -> "ticket"
+    "ski_rental" -> "rental"
+    else -> cat
+}
 
 private fun effectiveBaseCategory(poi: SkiPoi): String {
-    val cat = poi.category.trim().lowercase()
-    if (cat == "lodge" || cat == "alpine_hut" || cat == "chalet") return "lodge"
-    if ((cat == "building" || cat == "hotel" || cat == "restaurant" || cat == "cafe") &&
+    val cat = canonicalPoiCategory(poi.category)
+    if (cat == "lodge") return "lodge"
+    if (cat in setOf("building", "station", "hotel", "restaurant", "cafe", "bar") &&
         LODGE_BASE_REGEX.containsMatchIn(poi.name)
     ) {
         return "lodge"
@@ -43,12 +50,21 @@ private fun effectiveBaseCategory(poi: SkiPoi): String {
     return cat
 }
 
+private data class LandmarkAnchor(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val poiId: Long,
+    val isPoi: Boolean
+)
+
 class SkiGraph(
     val manifest: PackManifest,
     val nodes: List<GraphNode>,
     val edges: List<GraphEdge>,
     val bowls: List<BowlPolygon>,
-    val pois: List<SkiPoi>
+    pois: List<SkiPoi>,
+    val hasPrecomputedPoiConsolidation: Boolean = false
 ) {
     val nodeCount: Int = nodes.size
     val edgeCount: Int = edges.size
@@ -64,6 +80,12 @@ class SkiGraph(
             put(edges[i].edgeId, i)
         }
     }
+
+    val pois: List<SkiPoi>
+    val poisById: Map<Long, SkiPoi>
+    val childPoisByParentId: Map<Long, List<SkiPoi>>
+    private val landmarkAnchors: List<LandmarkAnchor>
+    private val precomputedNearestLandmarkByPoiId: Map<Long, String>
 
     val outgoingEdgeIndices: Array<IntArray>
     val incomingEdgeIndices: Array<IntArray>
@@ -141,6 +163,55 @@ class SkiGraph(
         surfaceEdgeIndices = surfaceList.toIntArray()
         maxEdgeSpeedMps = max(12.0, observedMaxSpeed * 1.005)
 
+        this.pois = consolidatePoisIfNeeded(pois)
+        this.poisById = this.pois.associateBy { it.poiId }
+        this.childPoisByParentId = this.pois
+            .filter { it.parentPoiId != null }
+            .groupBy { it.parentPoiId!! }
+
+        val anchors = ArrayList<LandmarkAnchor>()
+        for (other in this.pois) {
+            if (!other.isNamed) continue
+            if (other.poiTier !in 1..2 && canonicalPoiCategory(other.category) != "lodge") continue
+            val norm = other.name.trim().lowercase()
+            if (norm in GENERIC_POI_NAMES) continue
+            anchors += LandmarkAnchor(
+                name = other.name.trim(),
+                lat = other.lat,
+                lon = other.lon,
+                poiId = other.poiId,
+                isPoi = true
+            )
+        }
+        val seenLiftPoints = HashSet<String>()
+        for (e in edges) {
+            if (!isNamedLift(e.logicalEntityId, e.edgeKind, e.name)) continue
+            val liftName = e.name.trim()
+            val endpoints = listOfNotNull(e.coords.firstOrNull(), e.coords.lastOrNull())
+            for (pt in endpoints) {
+                val key = "$liftName:${pt.lat}:${pt.lon}"
+                if (seenLiftPoints.add(key)) {
+                    anchors += LandmarkAnchor(
+                        name = liftName,
+                        lat = pt.lat,
+                        lon = pt.lon,
+                        poiId = -1L,
+                        isPoi = false
+                    )
+                }
+            }
+        }
+        this.landmarkAnchors = anchors
+        val precomputedMap = HashMap<Long, String>()
+        for (p in this.pois) {
+            if (!p.isNamed && p.parentPoiId == null) {
+                computeNearestLandmark(p.lat, p.lon, excludePoiId = p.poiId, maxMeters = 250.0)?.let {
+                    precomputedMap[p.poiId] = it
+                }
+            }
+        }
+        this.precomputedNearestLandmarkByPoiId = precomputedMap
+
         val (catalog, base) = buildSearchCatalog()
         searchableDestinations = catalog
         baseDestination = base
@@ -148,6 +219,195 @@ class SkiGraph(
         val (relief, bearing) = computeBaseDownOrientation()
         hasVerticalRelief = relief
         baseDownBearingDeg = bearing
+    }
+
+    private fun poiElevationMeters(poi: SkiPoi): Double =
+        poi.eleM ?: nodeById(poi.anchorNodeId)?.eleM ?: 0.0
+
+    private fun consolidatePoisIfNeeded(rawPois: List<SkiPoi>): List<SkiPoi> {
+        if (rawPois.isEmpty()) return emptyList()
+        val withEle = rawPois.map { p ->
+            if (p.eleM != null) {
+                p
+            } else {
+                val anchor = nodeById(p.anchorNodeId)
+                if (anchor != null && anchor.kind == NodeKind.POI) p.copy(eleM = anchor.eleM) else p
+            }
+        }
+        if (hasPrecomputedPoiConsolidation || withEle.any { it.parentPoiId != null || it.serviceFlags != 0 }) {
+            return withEle
+        }
+
+        // Legacy .skipack / in-memory fallback: mirror compiler colocation onto qualifying named lodges & dining/shelters
+        val mutable = withEle.toMutableList()
+        val lodgeIndices = mutable.indices.filter { idx ->
+            val p = mutable[idx]
+            effectiveBaseCategory(p) == "lodge" && p.isNamed
+        }
+
+        val serviceFlagsByIdx = IntArray(mutable.size) { mutable[it].serviceFlags }
+        val hasToiletsByIdx = BooleanArray(mutable.size) { mutable[it].hasToilets }
+        val parentIdByIdx = arrayOfNulls<Long>(mutable.size)
+
+        if (lodgeIndices.isNotEmpty()) {
+            for (i in mutable.indices) {
+                val p = mutable[i]
+                val cat = canonicalPoiCategory(p.category)
+                if (effectiveBaseCategory(p) == "lodge") continue
+                val flag = PoiServiceFlags.forCategory(cat)
+                if (flag == 0) continue
+
+                val maxRadiusM = when {
+                    cat in ATTACHABLE_50M_CATEGORIES -> 50.0
+                    cat in setOf("patrol", "first_aid") && !p.isNamed -> 50.0
+                    cat == "shelter" && !p.isNamed -> 35.0
+                    cat in setOf("parking", "shuttle") && !p.isNamed -> 65.0
+                    else -> continue
+                }
+
+                val pEle = poiElevationMeters(p)
+                var bestLodgeIdx = -1
+                var bestDist = Double.POSITIVE_INFINITY
+                var bestId = Long.MAX_VALUE
+                for (li in lodgeIndices) {
+                    val lodge = mutable[li]
+                    if (abs(pEle - poiElevationMeters(lodge)) > 12.0) continue
+                    val d = GeoMath.haversineMeters(p.lat, p.lon, lodge.lat, lodge.lon)
+                    if (d <= maxRadiusM && (d < bestDist || (d == bestDist && lodge.poiId < bestId))) {
+                        bestDist = d
+                        bestLodgeIdx = li
+                        bestId = lodge.poiId
+                    }
+                }
+                if (bestLodgeIdx >= 0) {
+                    val parent = mutable[bestLodgeIdx]
+                    parentIdByIdx[i] = parent.poiId
+                    serviceFlagsByIdx[bestLodgeIdx] = serviceFlagsByIdx[bestLodgeIdx] or flag
+                    if (cat == "toilets" && !p.isNamed) {
+                        hasToiletsByIdx[bestLodgeIdx] = true
+                    }
+                }
+            }
+        }
+
+        // Consolidate remaining unnamed toilets (<=25m, |dEle|<=12m) onto standalone named dining/shelter POIs
+        val diningShelterIndices = mutable.indices.filter { idx ->
+            val p = mutable[idx]
+            parentIdByIdx[idx] == null &&
+                p.isNamed &&
+                effectiveBaseCategory(p) != "lodge" &&
+                canonicalPoiCategory(p.category) in setOf("restaurant", "cafe", "bar", "shelter")
+        }
+        for (i in mutable.indices) {
+            val p = mutable[i]
+            if (canonicalPoiCategory(p.category) != "toilets" || p.isNamed || parentIdByIdx[i] != null) continue
+            val tEle = poiElevationMeters(p)
+            var bestDiningIdx = -1
+            var bestDist = Double.POSITIVE_INFINITY
+            var bestId = Long.MAX_VALUE
+            for (di in diningShelterIndices) {
+                val dining = mutable[di]
+                if (abs(tEle - poiElevationMeters(dining)) > 12.0) continue
+                val d = GeoMath.haversineMeters(p.lat, p.lon, dining.lat, dining.lon)
+                if (d <= 25.0 && (d < bestDist || (d == bestDist && dining.poiId < bestId))) {
+                    bestDist = d
+                    bestDiningIdx = di
+                    bestId = dining.poiId
+                }
+            }
+            if (bestDiningIdx >= 0) {
+                parentIdByIdx[i] = mutable[bestDiningIdx].poiId
+                hasToiletsByIdx[bestDiningIdx] = true
+                serviceFlagsByIdx[bestDiningIdx] = serviceFlagsByIdx[bestDiningIdx] or PoiServiceFlags.TOILETS
+            }
+        }
+
+        // Propagate unnamed toilets within <=50m to lodges & <=25m to standalone dining/shelters
+        for (i in mutable.indices) {
+            val p = mutable[i]
+            if (canonicalPoiCategory(p.category) != "toilets" || p.isNamed) continue
+            val tEle = poiElevationMeters(p)
+            for (li in lodgeIndices) {
+                val lodge = mutable[li]
+                if (abs(tEle - poiElevationMeters(lodge)) <= 12.0 &&
+                    GeoMath.haversineMeters(p.lat, p.lon, lodge.lat, lodge.lon) <= 50.0
+                ) {
+                    hasToiletsByIdx[li] = true
+                    serviceFlagsByIdx[li] = serviceFlagsByIdx[li] or PoiServiceFlags.TOILETS
+                }
+            }
+            for (di in diningShelterIndices) {
+                val dining = mutable[di]
+                if (abs(tEle - poiElevationMeters(dining)) <= 12.0 &&
+                    GeoMath.haversineMeters(p.lat, p.lon, dining.lat, dining.lon) <= 25.0
+                ) {
+                    hasToiletsByIdx[di] = true
+                    serviceFlagsByIdx[di] = serviceFlagsByIdx[di] or PoiServiceFlags.TOILETS
+                }
+            }
+        }
+
+        for (i in mutable.indices) {
+            val orig = mutable[i]
+            val finalFlags = if (hasToiletsByIdx[i] && canonicalPoiCategory(orig.category) != "toilets") {
+                serviceFlagsByIdx[i] or PoiServiceFlags.TOILETS
+            } else {
+                serviceFlagsByIdx[i]
+            }
+            mutable[i] = orig.copy(
+                hasToilets = hasToiletsByIdx[i],
+                parentPoiId = parentIdByIdx[i],
+                serviceFlags = finalFlags
+            )
+        }
+        return mutable
+    }
+
+    fun childPoisFor(parentPoiId: Long): List<SkiPoi> =
+        childPoisByParentId[parentPoiId].orEmpty()
+
+    fun poiCapabilities(poi: SkiPoi): List<String> =
+        poi.capabilityLabels(childPoisFor(poi.poiId))
+
+    private fun computeNearestLandmark(
+        lat: Double,
+        lon: Double,
+        excludePoiId: Long = -1L,
+        maxMeters: Double = 250.0
+    ): String? {
+        var bestName: String? = null
+        var bestDist = maxMeters
+        for (anchor in landmarkAnchors) {
+            if (anchor.isPoi && anchor.poiId == excludePoiId) continue
+            val d = GeoMath.haversineMeters(lat, lon, anchor.lat, anchor.lon)
+            if (anchor.isPoi) {
+                if (d <= bestDist) {
+                    bestDist = d
+                    bestName = anchor.name
+                }
+            } else {
+                if (d < bestDist) {
+                    bestDist = d
+                    bestName = anchor.name
+                }
+            }
+        }
+        return bestName
+    }
+
+    fun nearestLandmarkName(
+        lat: Double,
+        lon: Double,
+        excludePoiId: Long = -1L,
+        maxMeters: Double = 250.0
+    ): String? {
+        if (maxMeters == 250.0 && excludePoiId > 0L) {
+            val poi = poisById[excludePoiId]
+            if (poi != null && poi.lat == lat && poi.lon == lon && !poi.isNamed && poi.parentPoiId == null) {
+                return precomputedNearestLandmarkByPoiId[excludePoiId]
+            }
+        }
+        return computeNearestLandmark(lat, lon, excludePoiId = excludePoiId, maxMeters = maxMeters)
     }
 
     private fun computeBaseDownOrientation(): Pair<Boolean, Double> {
@@ -168,6 +428,12 @@ class SkiGraph(
         if (manifestBearing != null) {
             val normalized = ((manifestBearing % 360.0) + 360.0) % 360.0
             return (verticalSpanM >= 20.0 || normalized != 0.0) to normalized
+        }
+
+        val hint = manifest.viewport_hint?.takeIf { it.isValid }
+        if (hint != null && verticalSpanM >= 20.0) {
+            val normalized = ((hint.bearing_deg % 360.0) + 360.0) % 360.0
+            return true to normalized
         }
 
         if (verticalSpanM < 20.0) {
@@ -299,7 +565,8 @@ class SkiGraph(
                 lon = topNode.lon,
                 difficulty = rep.difficulty,
                 pisteRef = rep.pisteRef,
-                isBowl = false
+                isBowl = false,
+                lengthM = totalLenM
             )
         }
 
@@ -328,23 +595,46 @@ class SkiGraph(
             val isGenericStation = poi.category == "station" &&
                 (poi.name.equals("Station", ignoreCase = true) || poi.name.isBlank())
             if (isGenericStation) continue
-            val catLabel = poi.category.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            val catLabel = formatPoiCategoryLabel(poi.category)
+            val parentName = poi.parentPoiId?.let { pid -> poisById[pid]?.name?.takeIf { it.isNotBlank() } }
+            val children = childPoisFor(poi.poiId)
+            val capabilities = poi.capabilityLabels(children)
+            val hostedNames = children.filter { it.isNamed }.map { it.name }.distinct()
+            val ele = poi.eleM ?: nodeById(poi.anchorNodeId)?.eleM
+            val isStandaloneUnnamed = !poi.isNamed && poi.parentPoiId == null
+            val displayTitle = if (isStandaloneUnnamed) {
+                val near = nearestLandmarkName(poi.lat, poi.lon, excludePoiId = poi.poiId, maxMeters = 250.0)
+                if (near != null) "$catLabel · near $near" else catLabel
+            } else {
+                poi.name.ifBlank { catLabel }
+            }
+            val subtitle = when {
+                parentName != null -> "$catLabel · inside $parentName"
+                isStandaloneUnnamed -> "Standalone"
+                else -> catLabel
+            }
             items += SearchDestination.Poi(
                 id = "poi:${poi.poiId}",
                 poi = poi,
-                title = poi.name,
-                subtitle = catLabel
+                title = displayTitle,
+                subtitle = subtitle,
+                capabilities = capabilities,
+                hostedVenueNames = hostedNames,
+                parentPoiName = parentName,
+                eleM = ele
             )
         }
 
         val sorted = items.sortedWith(
             compareBy<SearchDestination> {
                 when (it) {
-                    is SearchDestination.Poi -> 0
-                    is SearchDestination.Lift -> 1
+                    is SearchDestination.Lift -> 0
+                    is SearchDestination.Poi -> 1
                     is SearchDestination.RunOrBowl -> 2
                     is SearchDestination.Coordinates -> 3
                 }
+            }.thenBy {
+                if (it is SearchDestination.Poi) it.poi.poiTier else 0
             }.thenBy { it.title.lowercase() }
         )
 
@@ -393,7 +683,10 @@ class SkiGraph(
                 id = "base_poi:${basePoi.poiId}",
                 poi = basePoi,
                 title = basePoi.name,
-                subtitle = effectiveBaseCategory(basePoi).replace('_', ' ').replaceFirstChar { it.uppercase() }
+                subtitle = formatPoiCategoryLabel(effectiveBaseCategory(basePoi)),
+                capabilities = poiCapabilities(basePoi),
+                hostedVenueNames = childPoisFor(basePoi.poiId).filter { it.isNamed }.map { it.name }.distinct(),
+                eleM = basePoi.eleM ?: nodeById(basePoi.anchorNodeId)?.eleM
             )
         } else {
             items.filterIsInstance<SearchDestination.Lift>().minByOrNull {
@@ -405,5 +698,5 @@ class SkiGraph(
     }
 
     private fun formatMetersShort(m: Double): String =
-        if (m >= 1000.0) "${"%.1f".format(m / 1000.0)} km" else "${m.toInt()} m"
+        if (m >= 1000.0) String.format(java.util.Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
 }

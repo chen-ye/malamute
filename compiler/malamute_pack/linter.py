@@ -16,31 +16,10 @@ import rustworkx as rx
 from shapely import STRtree
 from shapely.geometry import Point
 
-from .graph_builder import is_synthetic_entity_id, is_unnamed_entity_name
+from .graph_builder import GENERIC_POI_NAMES, is_synthetic_entity_id, is_unnamed_entity_name
 from .patches import haversine_m
 
 SEVERITY_ORDER = {"ERROR": 3, "WARN": 2, "INFO": 1}
-
-GENERIC_POI_NAMES = {
-    "",
-    "information",
-    "info",
-    "station",
-    "lift station",
-    "shelter",
-    "parking",
-    "toilets",
-    "restroom",
-    "restrooms",
-    "restaurant",
-    "cafe",
-    "bar",
-    "lodge",
-    "tickets",
-    "ticket office",
-    "first aid",
-    "ski school",
-}
 
 LODGE_BASE_RE = re.compile(r"\b(lodge|chalet|daylodge)\b", re.IGNORECASE)
 GONDOLA_NAME_RE = re.compile(

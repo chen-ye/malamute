@@ -223,8 +223,11 @@ class SkiRouteSimulatorTest {
             "trees",
             "trees-edge",
             "runs-corridor",
+            "runs-gladed-wash",
             "terrain-hillshade",
             "bowls-fill",
+            "bowls-gladed-pattern",
+            "bowls-mogul-pattern",
             "bowls-outline",
             "contours-minor",
             "contours",
@@ -232,6 +235,7 @@ class SkiRouteSimulatorTest {
             "cliffs-casing",
             "cliffs-line",
             "cliffs-teeth",
+            "runs-lit-glow",
             "runs-halo",
             "runs-stroke",
             "runs-double-black-dash",
@@ -240,6 +244,10 @@ class SkiRouteSimulatorTest {
             "lifts",
             "lifts-surface",
             "lifts-arrows",
+            "runs-gladed-icons",
+            "runs-moguls-icons",
+            "runs-lit-icons",
+            "pois-utility-icons",
             "bowls-labels",
             "runs-badges",
             "runs-labels",
@@ -248,8 +256,8 @@ class SkiRouteSimulatorTest {
             "pois-labels",
             "peaks-labels"
         )
-        assertEquals(34, expectedLayers.size)
-        for (fileName in listOf("style_daylight.json", "style_flatlight.json", "style_aerial.json")) {
+        assertEquals(42, expectedLayers.size)
+        for (fileName in listOf("style_daylight.json", "style_flatlight.json", "style_aerial.json", "style_aerial_eu.json")) {
             val styleFile = File(assetsDir, "styles/$fileName")
             assertTrue("Missing $styleFile", styleFile.exists())
             val obj = Json.parseToJsonElement(styleFile.readText()).jsonObject
@@ -268,22 +276,17 @@ class SkiRouteSimulatorTest {
             )
 
             val contoursLayer = layers.first { it["id"]!!.jsonPrimitive.content == "contours" }
-            val expectedMajorWidth = if (fileName == "style_aerial.json") 1.0 else 1.2
-            assertEquals(
-                expectedMajorWidth,
-                contoursLayer["paint"]!!.jsonObject["line-width"]!!.jsonPrimitive.double,
-                1e-6
-            )
+            val contoursLineWidth = contoursLayer["paint"]!!.jsonObject["line-width"]!!.toString()
+            assertTrue("contours must differentiate index contours via nth_line", contoursLineWidth.contains("nth_line"))
 
             val runsBadges = layers.first { it["id"]!!.jsonPrimitive.content == "runs-badges" }
             val badgeImageExpr = runsBadges["layout"]!!.jsonObject["icon-image"].toString()
-            for (badgeId in listOf(
-                "diff-na-green",
-                "diff-na-blue",
-                "diff-na-black",
-                "diff-na-double-black",
-                "diff-na-park"
-            )) {
+            val expectedBadges = if (fileName == "style_aerial_eu.json") {
+                listOf("diff-eu-green", "diff-eu-blue", "diff-eu-red", "diff-eu-black", "diff-eu-park")
+            } else {
+                listOf("diff-na-green", "diff-na-blue", "diff-na-black", "diff-na-double-black", "diff-na-park")
+            }
+            for (badgeId in expectedBadges) {
                 assertTrue("runs-badges missing sprite $badgeId in $fileName", badgeImageExpr.contains(badgeId))
             }
 
@@ -312,7 +315,7 @@ class SkiRouteSimulatorTest {
                     assertTrue("Missing glyph range $pbf", pbf.exists() && pbf.length() > 100)
                 }
             }
-            val isAerial = fileName == "style_aerial.json"
+            val isAerial = fileName.startsWith("style_aerial")
             val liftsArrows = layers.first { it["id"]!!.jsonPrimitive.content == "lifts-arrows" }
             assertEquals(
                 if (isAerial) "lifts-arrows-aerial" else "lift-uphill-chevron",
@@ -324,10 +327,20 @@ class SkiRouteSimulatorTest {
                 peaksLabels["layout"]!!.jsonObject["icon-image"]!!.jsonPrimitive.content
             )
             val poisLabels = layers.first { it["id"]!!.jsonPrimitive.content == "pois-labels" }
-            assertEquals(
-                if (isAerial) "lodge-marker-aerial" else "lodge-marker",
-                poisLabels["layout"]!!.jsonObject["icon-image"]!!.jsonPrimitive.content
-            )
+            val poisIconExpr = poisLabels["layout"]!!.jsonObject["icon-image"].toString()
+            for (poiSprite in listOf("poi-lodge", "poi-patrol", "poi-first-aid", "poi-restaurant", "poi-toilets")) {
+                assertTrue("pois-labels missing $poiSprite in $fileName", poisIconExpr.contains(poiSprite))
+            }
+            val gladeIcons = layers.first { it["id"]!!.jsonPrimitive.content == "runs-gladed-icons" }
+            assertEquals("run-attr-glade", gladeIcons["layout"]!!.jsonObject["icon-image"]!!.jsonPrimitive.content)
+            val mogulIcons = layers.first { it["id"]!!.jsonPrimitive.content == "runs-moguls-icons" }
+            assertEquals("run-attr-mogul", mogulIcons["layout"]!!.jsonObject["icon-image"]!!.jsonPrimitive.content)
+            val litIcons = layers.first { it["id"]!!.jsonPrimitive.content == "runs-lit-icons" }
+            assertEquals("run-attr-lit", litIcons["layout"]!!.jsonObject["icon-image"]!!.jsonPrimitive.content)
+            val bowlGlade = layers.first { it["id"]!!.jsonPrimitive.content == "bowls-gladed-pattern" }
+            assertEquals("pattern-glade", bowlGlade["paint"]!!.jsonObject["fill-pattern"]!!.jsonPrimitive.content)
+            val bowlMogul = layers.first { it["id"]!!.jsonPrimitive.content == "bowls-mogul-pattern" }
+            assertEquals("pattern-mogul", bowlMogul["paint"]!!.jsonObject["fill-pattern"]!!.jsonPrimitive.content)
         }
         val regularDir = File(assetsDir, "glyphs/Roboto Regular")
         assertTrue(File(regularDir, "0-255.pbf").length() > 100)

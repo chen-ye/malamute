@@ -21,7 +21,7 @@ Voice-first turn-by-turn navigation for:
 
 ## Features
 
-- **Offline Maps & Resort Packs:** Self-contained `.skipack` packs store ski runs, lifts, bowls, elevation contours, hillshade, and routing graphs on your phone so maps and routing work without cellular service. Switch between Daylight, Storm Night, and optional online Aerial imagery, with optional out-of-resort roads, towns, lakes, and relief.
+- **Offline Maps & Resort Packs:** Self-contained `.skipack` packs store ski runs (including gladed tree corridors, mogul zones, and night-lit slopes), lifts, bowls, elevation contours, hillshade, 16-category Alpine Signpost POIs, and routing graphs on your phone so maps, pin elevation/slope/aspect readouts, and routing work without cellular service. Switch between Daylight, Storm Night, and optional online Aerial imagery, with optional out-of-resort roads, towns, lakes, and relief.
 - **Route Planning & Personal Detours:** Compare **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats* for snowboarders) routes matched to your **Max Difficulty** cap, **Skier** or **Snowboarder** preset, **Avoid Flats**, **Avoid T-Bars**, **Avoid Moguls**, and **Avoid Glades** rules, plus assumed lift wait estimates (`Quiet 2m`, `Normal 5m`, `Busy 12m`) when a route uses lifts. Mark any run or lift to **Avoid** (`DETOUR` during navigation) with a 5-second **UNDO**, rendered separately from official resort closures.
 - **Turn-by-Turn Navigation & Step Preview:** Spoken turn, lift-boarding, and summit-unload cues with optional Bluetooth headset repeat/mute controls, **Step Preview** (plus **High-Fidelity Sim** and `.gpx` replay) to inspect turns before starting, large corner buttons for gloves, optional lock-screen mode (with map pan locked), **Chairlift Quiet Mode**, and smartwatch-friendly notifications.
 
@@ -117,21 +117,21 @@ adb install -r path/to/malamute.apk
 
 | Resort | Region | Grading | Coverage & Pack Size |
 |---|---|---|---|
-| **Mammoth Mountain** (`mammoth`) | California, USA | `NA` | 160 runs · 26 lifts · 43 POIs · 2.7 MB |
-| **Palisades Tahoe** (`palisades`) | California, USA | `NA` | 193 runs · 41 lifts · 13 bowls · 61 POIs · 3.1 MB |
-| **Heavenly Mountain Resort** (`heavenly`) | California / Nevada, USA | `NA` | 130 runs · 22 lifts · 118 POIs · 2.9 MB |
-| **Northstar California** (`northstar`) | California, USA | `NA` | 91 runs · 18 lifts · 1 bowl · 45 POIs · 1.4 MB |
-| **Kirkwood Mountain Resort** (`kirkwood`) | California, USA | `NA` | 74 runs · 13 lifts · 52 POIs · 2.0 MB |
-| **Sugar Bowl Resort** (`sugar_bowl`) | California, USA | `NA` | 104 runs · 12 lifts · 10 bowls · 25 POIs · 1.6 MB |
-| **Sierra-at-Tahoe** (`sierra_at_tahoe`) | California, USA | `NA` | 47 runs · 13 lifts · 3 bowls · 17 POIs · 1.7 MB |
-| **Mt. Rose Ski Tahoe** (`mt_rose`) | Nevada, USA | `NA` | 74 runs · 8 lifts · 2 bowls · 12 POIs · 1.2 MB |
-| **Crystal Mountain** (`crystal_mountain`) | Washington, USA | `NA` | 137 runs · 11 lifts · 8 bowls · 50 POIs · 2.0 MB |
-| **The Summit at Snoqualmie** (`snoqualmie`) | Washington, USA | `NA` | 82 runs · 19 lifts · 6 bowls · 58 POIs · 1.5 MB |
-| **Alpental** (`alpental`) | Washington, USA | `NA` | 86 runs · 6 lifts · 6 bowls · 18 POIs · 1.5 MB |
-| **Stevens Pass** (`stevens_pass`) | Washington, USA | `NA` | 67 runs · 10 lifts · 12 bowls · 22 POIs · 1.4 MB |
-| **Mt. Baker Ski Area** (`mt_baker`) | Washington, USA | `NA` | 37 runs · 10 lifts · 1 bowl · 49 POIs · 1.3 MB |
-| **Mt. Bachelor** (`mt_bachelor`) | Oregon, USA | `NA` | 112 runs · 15 lifts · 15 bowls · 24 POIs · 2.1 MB |
-| **Whistler Blackcomb** (`whistler`) | British Columbia, Canada | `NA` | 512 runs · 36 lifts · 71 bowls · 264 POIs · 4.3 MB |
+| **Mammoth Mountain** (`mammoth`) | California, USA | `NA` | 160 runs · 26 lifts · 40 POIs · 2.7 MB |
+| **Palisades Tahoe** (`palisades`) | California, USA | `NA` | 193 runs · 41 lifts · 13 bowls · 54 POIs · 3.2 MB |
+| **Heavenly Mountain Resort** (`heavenly`) | California / Nevada, USA | `NA` | 130 runs · 22 lifts · 108 POIs · 3.0 MB |
+| **Northstar California** (`northstar`) | California, USA | `NA` | 91 runs · 18 lifts · 1 bowl · 37 POIs · 1.5 MB |
+| **Kirkwood Mountain Resort** (`kirkwood`) | California, USA | `NA` | 74 runs · 13 lifts · 30 POIs · 2.0 MB |
+| **Sugar Bowl Resort** (`sugar_bowl`) | California, USA | `NA` | 104 runs · 12 lifts · 10 bowls · 31 POIs · 1.7 MB |
+| **Sierra-at-Tahoe** (`sierra_at_tahoe`) | California, USA | `NA` | 47 runs · 13 lifts · 3 bowls · 19 POIs · 1.7 MB |
+| **Mt. Rose Ski Tahoe** (`mt_rose`) | Nevada, USA | `NA` | 74 runs · 8 lifts · 2 bowls · 14 POIs · 1.2 MB |
+| **Crystal Mountain** (`crystal_mountain`) | Washington, USA | `NA` | 137 runs · 11 lifts · 8 bowls · 40 POIs · 2.0 MB |
+| **The Summit at Snoqualmie** (`snoqualmie`) | Washington, USA | `NA` | 82 runs · 19 lifts · 6 bowls · 57 POIs · 1.5 MB |
+| **Alpental** (`alpental`) | Washington, USA | `NA` | 86 runs · 6 lifts · 6 bowls · 19 POIs · 1.5 MB |
+| **Stevens Pass** (`stevens_pass`) | Washington, USA | `NA` | 66 runs · 10 lifts · 12 bowls · 22 POIs · 1.4 MB |
+| **Mt. Baker Ski Area** (`mt_baker`) | Washington, USA | `NA` | 37 runs · 10 lifts · 1 bowl · 28 POIs · 1.4 MB |
+| **Mt. Bachelor** (`mt_bachelor`) | Oregon, USA | `NA` | 112 runs · 15 lifts · 15 bowls · 16 POIs · 2.1 MB |
+| **Whistler Blackcomb** (`whistler`) | British Columbia, Canada | `NA` | 513 runs · 36 lifts · 71 bowls · 230 POIs · 4.5 MB |
 
 See [Architecture & Pack Compiler](./docs/architecture.md) to compile `.skipack` bundles for other resorts or add trail patches.
 

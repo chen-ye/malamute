@@ -87,4 +87,26 @@ object MalamuteColors {
     val HoldAmberContainerNight = Color(0xFF3B2506)
     val HoldAmberOnContainer = Color(0xFF92400E)
     val HoldAmberOnContainerNight = Color(0xFFFCD34D)
+
+    // M3 Expressive Semantic POI Capability Chip Tokens
+    val ChipRestroomsBgDay = Color(0xFFEBF2F8)
+    val ChipRestroomsBorderDay = Color(0xFFC5D6E6)
+    val ChipRestroomsInkDay = Color(0xFF1E3A5F)
+    val ChipRestroomsBgNight = Color(0xFF1A2B3C)
+    val ChipRestroomsBorderNight = Color(0xFF2F4963)
+    val ChipRestroomsInkNight = Color(0xFFBAE6FD)
+
+    val ChipHospitalityBgDay = Color(0xFFFDF2EA)
+    val ChipHospitalityBorderDay = Color(0xFFEBCDB6)
+    val ChipHospitalityInkDay = Color(0xFF7C3812)
+    val ChipHospitalityBgNight = Color(0xFF331F14)
+    val ChipHospitalityBorderNight = Color(0xFF633C26)
+    val ChipHospitalityInkNight = Color(0xFFFDBA74)
+
+    val ChipSafetyBgDay = Color(0xFFFEF2F2)
+    val ChipSafetyBorderDay = Color(0xFFFECACA)
+    val ChipSafetyInkDay = Color(0xFFC81E1E)
+    val ChipSafetyBgNight = Color(0xFF3B1518)
+    val ChipSafetyBorderNight = Color(0xFF7F1D1D)
+    val ChipSafetyInkNight = Color(0xFFFCA5A5)
 }

@@ -163,7 +163,9 @@ data class GraphEdge(
     val allowDownload: Boolean,
     val coords: List<GeoPoint>,
     val isMogul: Boolean = false,
-    val isGladed: Boolean = false
+    val isGladed: Boolean = false,
+    val isLit: Boolean = false,
+    val maxGrade: Double = 0.0
 ) {
     val isPoiWalk: Boolean
         get() = logicalEntityId.startsWith("poi_walk:")
@@ -208,7 +210,8 @@ data class BowlPolygon(
     val difficulty: RawDifficulty,
     val polygons: List<PolygonWithHoles>,
     val isMogul: Boolean = false,
-    val isGladed: Boolean = false
+    val isGladed: Boolean = false,
+    val isLit: Boolean = false
 ) {
     fun contains(lat: Double, lon: Double): Boolean =
         polygons.any { it.contains(lat, lon) }
@@ -232,11 +235,120 @@ data class BowlPolygon(
     }
 }
 
+object PoiServiceFlags {
+    const val TOILETS = 1 shl 0
+    const val RESTAURANT = 1 shl 1
+    const val CAFE = 1 shl 2
+    const val BAR = 1 shl 3
+    const val INFORMATION = 1 shl 4
+    const val TICKET = 1 shl 5
+    const val RENTAL = 1 shl 6
+    const val SKI_SCHOOL = 1 shl 7
+    const val PATROL = 1 shl 8
+    const val SHELTER = 1 shl 9
+    const val PARKING = 1 shl 10
+    const val SHUTTLE = 1 shl 11
+
+    fun forCategory(category: String): Int = when (category.trim().lowercase()) {
+        "toilets", "restroom", "restrooms", "wc" -> TOILETS
+        "restaurant", "fast_food", "food_court" -> RESTAURANT
+        "cafe" -> CAFE
+        "bar", "pub" -> BAR
+        "information", "info", "ranger_station" -> INFORMATION
+        "ticket", "ticket_office" -> TICKET
+        "rental", "ski_rental" -> RENTAL
+        "ski_school" -> SKI_SCHOOL
+        "patrol", "mountain_rescue", "first_aid", "clinic", "ambulance_station" -> PATROL
+        "shelter" -> SHELTER
+        "parking" -> PARKING
+        "shuttle", "bus_stop", "bus_station" -> SHUTTLE
+        else -> 0
+    }
+}
+
+internal val GENERIC_POI_NAMES: Set<String> = setOf(
+    "",
+    "bar",
+    "bus stop",
+    "cafe",
+    "fast food",
+    "fast_food",
+    "first aid",
+    "info",
+    "information",
+    "lift station",
+    "lodge",
+    "parking",
+    "pub",
+    "rental",
+    "rentals",
+    "restaurant",
+    "restroom",
+    "restrooms",
+    "shelter",
+    "shuttle",
+    "ski school",
+    "station",
+    "ticket",
+    "ticket office",
+    "tickets",
+    "toilets",
+    "viewpoint",
+    "wc"
+)
+
+fun inferIsNamedPoi(name: String): Boolean =
+    name.trim().lowercase() !in GENERIC_POI_NAMES
+
+fun inferDefaultPoiTier(category: String, name: String): Int {
+    val cat = category.trim().lowercase()
+    val named = inferIsNamedPoi(name)
+    return when (cat) {
+        "peak" -> 1
+        "lodge", "alpine_hut", "chalet" -> if (named) 1 else 2
+        "patrol", "mountain_rescue", "first_aid", "clinic", "ambulance_station" -> if (named) 1 else 3
+        "toilets", "restroom", "restrooms", "wc" -> 3
+        else -> if (named) 2 else 3
+    }
+}
+
 data class SkiPoi(
     val poiId: Long,
     val name: String,
     val category: String,
     val lat: Double,
     val lon: Double,
-    val anchorNodeId: Long
-)
+    val anchorNodeId: Long,
+    val poiTier: Int = inferDefaultPoiTier(category, name),
+    val hasToilets: Boolean = category.trim().lowercase() in setOf("toilets", "restroom", "restrooms", "wc"),
+    val isNamed: Boolean = inferIsNamedPoi(name),
+    val eleM: Double? = null,
+    val parentPoiId: Long? = null,
+    val serviceFlags: Int = 0
+) {
+    fun capabilityLabels(hostedChildren: List<SkiPoi> = emptyList()): List<String> {
+        val childCats = hostedChildren.map { it.category.trim().lowercase() }.toSet()
+        val labels = ArrayList<String>(12)
+        if ((serviceFlags and PoiServiceFlags.PATROL) != 0) {
+            val hasExplicitPatrol = "patrol" in childCats || "mountain_rescue" in childCats
+            val hasFirstAid = "first_aid" in childCats || "clinic" in childCats || "ambulance_station" in childCats
+            val hasPatrol = hasExplicitPatrol || !hasFirstAid
+            if (hasPatrol) labels += "Ski Patrol"
+            if (hasFirstAid) labels += "First Aid"
+        }
+        if ((serviceFlags and PoiServiceFlags.TOILETS) != 0 || (hasToilets && canonicalPoiCategory(category) != "toilets")) {
+            labels += "Restrooms"
+        }
+        if ((serviceFlags and PoiServiceFlags.RESTAURANT) != 0) labels += "Dining"
+        if ((serviceFlags and PoiServiceFlags.CAFE) != 0) labels += "Cafe"
+        if ((serviceFlags and PoiServiceFlags.BAR) != 0) labels += "Bar"
+        if ((serviceFlags and PoiServiceFlags.PARKING) != 0) labels += "Parking"
+        if ((serviceFlags and PoiServiceFlags.TICKET) != 0) labels += "Tickets"
+        if ((serviceFlags and PoiServiceFlags.RENTAL) != 0) labels += "Ski Shop"
+        if ((serviceFlags and PoiServiceFlags.SKI_SCHOOL) != 0) labels += "Ski School"
+        if ((serviceFlags and PoiServiceFlags.SHUTTLE) != 0) labels += "Shuttle"
+        if ((serviceFlags and PoiServiceFlags.INFORMATION) != 0) labels += "Info"
+        if ((serviceFlags and PoiServiceFlags.SHELTER) != 0) labels += "Shelter"
+        return labels
+    }
+}

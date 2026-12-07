@@ -524,7 +524,7 @@ class Wave15PackAndCameraTest {
 
                 val backBtn = waitForAccessibilityContentDescription("Back to explore")
                 tapRect(Rect().also { backBtn.getBoundsInScreen(it) })
-                waitForAccessibilityBounds("Search lifts, runs, lodges, GPS...", timeoutMs = 8_000L)
+                waitForAccessibilityBounds("Search lifts, runs, lodges, restrooms, GPS...", timeoutMs = 8_000L)
                 waitForAccessibilityBounds("CENTER", timeoutMs = 8_000L)
                 Thread.sleep(300L)
 
@@ -594,7 +594,7 @@ class Wave15PackAndCameraTest {
                 // Backing out via RoutePreviewSheet.onBack still keeps FREE_PAN in Explore
                 val secondBackBtn = waitForAccessibilityContentDescription("Back to explore")
                 tapRect(Rect().also { secondBackBtn.getBoundsInScreen(it) })
-                waitForAccessibilityBounds("Search lifts, runs, lodges, GPS...", timeoutMs = 8_000L)
+                waitForAccessibilityBounds("Search lifts, runs, lodges, restrooms, GPS...", timeoutMs = 8_000L)
                 waitForAccessibilityBounds("CENTER", timeoutMs = 8_000L)
             }
 
@@ -643,7 +643,7 @@ class Wave15PackAndCameraTest {
                 inst.sendPointerSync(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, hx, hy, 0))
                 inst.waitForIdleSync()
 
-                waitForAccessibilityBounds("Search lifts, runs, lodges, GPS...", timeoutMs = 8_000L)
+                waitForAccessibilityBounds("Search lifts, runs, lodges, restrooms, GPS...", timeoutMs = 8_000L)
                 waitForAccessibilityBounds("CENTER", timeoutMs = 8_000L)
                 Thread.sleep(300L)
 

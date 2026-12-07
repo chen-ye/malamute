@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import tempfile
 import zipfile
@@ -13,8 +14,9 @@ import rustworkx as rx
 from shapely import wkb
 from shapely.geometry import LineString
 
+from .graph_builder import CANONICAL_POI_CATEGORY_SET
 from .resorts import RESORTS
-from .styles import EXPECTED_LAYER_IDS
+from .styles import EXPECTED_LAYER_IDS, build_aerial_style
 
 REQUIRED_FILES = {
     "manifest.json",
@@ -41,6 +43,81 @@ def _assert_no_remote_urls(val, style_name: str, path: str) -> None:
     elif isinstance(val, list):
         for idx, item in enumerate(val):
             _assert_no_remote_urls(item, style_name, f"{path}[{idx}]")
+
+
+def validate_style_doc(style: dict, s_name: str) -> None:
+    _assert_no_remote_urls(style.get("sources"), s_name, "sources")
+    _assert_no_remote_urls(style.get("glyphs"), s_name, "glyphs")
+    _assert_no_remote_urls(style.get("sprite"), s_name, "sprite")
+
+    dem_src = style["sources"]["terrain-dem"]
+    if not str(dem_src.get("url", "")).startswith("mbtiles:///"):
+        raise ValidationError(f"{s_name} terrain-dem url must start with mbtiles:///")
+    if dem_src.get("encoding") != "terrarium" or dem_src.get("tileSize") != 256:
+        raise ValidationError(f"{s_name} terrain-dem must use terrarium encoding & tileSize=256")
+    dem_min = dem_src.get("minzoom")
+    if (
+        not isinstance(dem_min, (int, float))
+        or isinstance(dem_min, bool)
+        or dem_min > 8
+        or dem_src.get("maxzoom") != 13
+    ):
+        raise ValidationError(f"{s_name} terrain-dem must have minzoom<=8, maxzoom=13")
+    vec_src = style["sources"]["ski-vector"]
+    if not str(vec_src.get("url", "")).startswith("mbtiles:///"):
+        raise ValidationError(f"{s_name} ski-vector url must start with mbtiles:///")
+    if style.get("glyphs") != "asset://glyphs/{fontstack}/{range}.pbf":
+        raise ValidationError(f"{s_name} must declare offline glyphs URL")
+
+    layers_by_id = {lyr["id"]: lyr for lyr in style.get("layers", [])}
+    layer_ids = [lyr["id"] for lyr in style.get("layers", [])]
+    if layer_ids != EXPECTED_LAYER_IDS:
+        raise ValidationError(f"{s_name} layer order mismatch: {layer_ids}")
+
+    required_labels = (
+        "contours-labels",
+        "bowls-labels",
+        "runs-labels",
+        "lifts-labels",
+        "pois-secondary-labels",
+        "peaks-labels",
+        "pois-labels",
+    )
+    for lid in required_labels:
+        if lid not in layers_by_id:
+            raise ValidationError(f"{s_name} missing symbol layer '{lid}'")
+        lyr = layers_by_id[lid]
+        if lyr.get("type") != "symbol":
+            raise ValidationError(f"{s_name} layer '{lid}' must have type 'symbol'")
+        font = lyr.get("layout", {}).get("text-font", [])
+        if not isinstance(font, list) or len(font) != 1:
+            raise ValidationError(f"{s_name} layer '{lid}' must use single-element text-font")
+
+    if not (layer_ids.index("contours") < layer_ids.index("contours-labels") < layer_ids.index("runs-halo")):
+        raise ValidationError(f"{s_name} contours-labels must sit between contours and runs-halo")
+    if not (layer_ids.index("runs-lit-glow") < layer_ids.index("runs-halo")):
+        raise ValidationError(f"{s_name} runs-lit-glow must sit below runs-halo")
+    for micro_id in ("runs-gladed-icons", "runs-moguls-icons", "runs-lit-icons"):
+        if not (
+            layer_ids.index(micro_id) < layer_ids.index("runs-badges")
+            and layer_ids.index(micro_id) < layer_ids.index("runs-labels")
+        ):
+            raise ValidationError(f"{s_name} {micro_id} must sit below runs-badges and runs-labels")
+    for lbl_id in ("bowls-labels", "runs-labels", "lifts-labels"):
+        if not (layer_ids.index("pois-utility-icons") < layer_ids.index(lbl_id)):
+            raise ValidationError(f"{s_name} pois-utility-icons must sit below {lbl_id}")
+
+    for poi_lid in ("pois-utility-icons", "pois-secondary-labels", "pois-labels"):
+        icon_expr = layers_by_id[poi_lid].get("layout", {}).get("icon-image")
+        if not (
+            isinstance(icon_expr, list)
+            and len(icon_expr) >= 4
+            and icon_expr[0] == "match"
+            and icon_expr[1] == ["get", "category"]
+        ):
+            raise ValidationError(f"{s_name} {poi_lid} must match icon-image on ['get', 'category']")
+    if "text-field" in layers_by_id["pois-utility-icons"].get("layout", {}):
+        raise ValidationError(f"{s_name} pois-utility-icons must be icon-only")
 
 
 def validate_skipack(skipack_path: Path, cliff_geoms: list | None = None) -> dict:
@@ -73,6 +150,35 @@ def validate_skipack(skipack_path: Path, cliff_geoms: list | None = None) -> dic
             raise ValidationError("manifest.dem_tile_size must be 256")
         if manifest.get("grading_system") not in ("NA", "EU"):
             raise ValidationError(f"Invalid grading_system: {manifest.get('grading_system')}")
+        if "viewport_hint" in manifest and manifest["viewport_hint"] is not None:
+            vh = manifest["viewport_hint"]
+            if not isinstance(vh, dict):
+                raise ValidationError("manifest.viewport_hint must be a JSON object")
+
+            def _finite_num(val, label: str) -> float:
+                if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+                    raise ValidationError(f"manifest.viewport_hint.{label} must be a finite number: {val!r}")
+                return float(val)
+
+            c_lat = _finite_num(vh.get("center_lat"), "center_lat")
+            c_lon = _finite_num(vh.get("center_lon"), "center_lon")
+            _finite_num(vh.get("bearing_deg"), "bearing_deg")
+            w_m = _finite_num(vh.get("width_m"), "width_m")
+            h_m = _finite_num(vh.get("height_m"), "height_m")
+            if not (-90.0 <= c_lat <= 90.0) or not (-180.0 <= c_lon <= 180.0):
+                raise ValidationError(f"manifest.viewport_hint center out of range: ({c_lat}, {c_lon})")
+            if w_m < 0.0 or h_m < 0.0:
+                raise ValidationError(f"manifest.viewport_hint negative extent: width_m={w_m}, height_m={h_m}")
+            corners = vh.get("corners")
+            if not isinstance(corners, list) or len(corners) != 4:
+                raise ValidationError("manifest.viewport_hint.corners must contain 4 [lat, lon] points")
+            for idx, pt in enumerate(corners):
+                if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                    raise ValidationError(f"manifest.viewport_hint.corners[{idx}] invalid: {pt!r}")
+                p_lat = _finite_num(pt[0], f"corners[{idx}][0]")
+                p_lon = _finite_num(pt[1], f"corners[{idx}][1]")
+                if not (-90.0 <= p_lat <= 90.0) or not (-180.0 <= p_lon <= 180.0):
+                    raise ValidationError(f"manifest.viewport_hint.corners[{idx}] out of range: ({p_lat}, {p_lon})")
         h = hashlib.sha256()
         for payload in (
             "graph.sqlite",
@@ -88,54 +194,18 @@ def validate_skipack(skipack_path: Path, cliff_geoms: list | None = None) -> dic
                 f"manifest.pack_hash mismatch: {manifest.get('pack_hash')} != {expected_pack_hash}"
             )
 
-        # Validate styles
+        # Validate styles (daylight, flatlight, plus aerial style contract)
         for s_name in ("style_daylight.json", "style_flatlight.json"):
             style = json.loads((tmp_dir / s_name).read_text(encoding="utf-8"))
-            _assert_no_remote_urls(style.get("sources"), s_name, "sources")
-            _assert_no_remote_urls(style.get("glyphs"), s_name, "glyphs")
-            _assert_no_remote_urls(style.get("sprite"), s_name, "sprite")
-
-            dem_src = style["sources"]["terrain-dem"]
-            if not str(dem_src.get("url", "")).startswith("mbtiles:///"):
-                raise ValidationError(f"{s_name} terrain-dem url must start with mbtiles:///")
-            if dem_src.get("encoding") != "terrarium" or dem_src.get("tileSize") != 256:
-                raise ValidationError(f"{s_name} terrain-dem must use terrarium encoding & tileSize=256")
-            dem_min = dem_src.get("minzoom")
-            if (
-                not isinstance(dem_min, (int, float))
-                or isinstance(dem_min, bool)
-                or dem_min > 8
-                or dem_src.get("maxzoom") != 13
-            ):
-                raise ValidationError(f"{s_name} terrain-dem must have minzoom<=8, maxzoom=13")
-            vec_src = style["sources"]["ski-vector"]
-            if not str(vec_src.get("url", "")).startswith("mbtiles:///"):
-                raise ValidationError(f"{s_name} ski-vector url must start with mbtiles:///")
-            if style.get("glyphs") != "asset://glyphs/{fontstack}/{range}.pbf":
-                raise ValidationError(f"{s_name} must declare offline glyphs URL")
-            layer_ids = [lyr["id"] for lyr in style.get("layers", [])]
-            if layer_ids != EXPECTED_LAYER_IDS:
-                raise ValidationError(f"{s_name} layer order mismatch: {layer_ids}")
-            required_labels = (
-                "contours-labels",
-                "bowls-labels",
-                "runs-labels",
-                "lifts-labels",
-                "pois-secondary-labels",
-                "peaks-labels",
-                "pois-labels",
+            validate_style_doc(style, s_name)
+        aerial_path = tmp_dir / "style_aerial.json"
+        if aerial_path.exists():
+            validate_style_doc(json.loads(aerial_path.read_text(encoding="utf-8")), "style_aerial.json")
+        else:
+            validate_style_doc(
+                build_aerial_style(str(manifest.get("grading_system", "NA"))),
+                "style_aerial.json",
             )
-            for lid in required_labels:
-                if lid not in layer_ids:
-                    raise ValidationError(f"{s_name} missing symbol layer '{lid}'")
-                lyr = next(x for x in style["layers"] if x["id"] == lid)
-                if lyr.get("type") != "symbol":
-                    raise ValidationError(f"{s_name} layer '{lid}' must have type 'symbol'")
-                font = lyr.get("layout", {}).get("text-font", [])
-                if not isinstance(font, list) or len(font) != 1:
-                    raise ValidationError(f"{s_name} layer '{lid}' must use single-element text-font")
-            if not (layer_ids.index("contours") < layer_ids.index("contours-labels") < layer_ids.index("runs-halo")):
-                raise ValidationError(f"{s_name} contours-labels must sit between contours and runs-halo")
 
         # Validate MBTiles zoom floors (minzoom <= 8)
         for mb_name in ("vector.mbtiles", "terrain_dem.mbtiles"):
@@ -225,13 +295,46 @@ def validate_skipack(skipack_path: Path, cliff_geoms: list | None = None) -> dic
                         f"Main SCC vertical drop {summit_ele - base_ele:.1f}m < 60% of global {global_drop:.1f}m"
                     )
 
-            # Assert 100% of POIs have anchor_node_id in main_comp
-            pois = conn.execute("SELECT poi_id, name, anchor_node_id FROM pois").fetchall()
-            for poi_id, poi_name, anchor_nid in pois:
+            # Assert 100% of POIs have canonical category, anchor_node_id in main_comp, and valid parent_poi_id
+            poi_cols = {r[1] for r in conn.execute("PRAGMA table_info(pois)").fetchall()}
+            has_parent_col = "parent_poi_id" in poi_cols
+            poi_select = (
+                "SELECT poi_id, name, category, anchor_node_id, parent_poi_id FROM pois"
+                if has_parent_col
+                else "SELECT poi_id, name, category, anchor_node_id, NULL FROM pois"
+            )
+            pois = conn.execute(poi_select).fetchall()
+            poi_parent_by_id: dict[int, int | None] = {}
+            for poi_id, poi_name, poi_cat, anchor_nid, parent_poi_id in pois:
+                if poi_cat not in CANONICAL_POI_CATEGORY_SET:
+                    raise ValidationError(
+                        f"POI {poi_id} ({poi_name}) has non-canonical category={poi_cat!r}"
+                    )
                 if anchor_nid not in nid_to_idx or nid_to_idx[anchor_nid] not in main_comp:
                     raise ValidationError(
                         f"POI {poi_id} ({poi_name}) anchor_node_id={anchor_nid} is not in main_scc"
                     )
+                poi_parent_by_id[poi_id] = parent_poi_id
+            for poi_id, poi_name, _poi_cat, _anchor_nid, parent_poi_id in pois:
+                if parent_poi_id is None:
+                    continue
+                if parent_poi_id == poi_id:
+                    raise ValidationError(
+                        f"POI {poi_id} ({poi_name}) has self-referential parent_poi_id"
+                    )
+                if parent_poi_id not in poi_parent_by_id:
+                    raise ValidationError(
+                        f"POI {poi_id} ({poi_name}) references missing parent_poi_id={parent_poi_id}"
+                    )
+                seen_ancestors = {poi_id}
+                cur_parent: int | None = parent_poi_id
+                while cur_parent is not None:
+                    if cur_parent in seen_ancestors:
+                        raise ValidationError(
+                            f"POI {poi_id} ({poi_name}) has cyclic parent_poi_id chain"
+                        )
+                    seen_ancestors.add(cur_parent)
+                    cur_parent = poi_parent_by_id.get(cur_parent)
             if not rx.has_path(g, base_idx, summit_idx) or not rx.has_path(g, summit_idx, base_idx):
                 raise ValidationError("No directed path between base and summit")
         finally:

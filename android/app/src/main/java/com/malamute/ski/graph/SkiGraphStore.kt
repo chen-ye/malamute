@@ -53,6 +53,7 @@ object SkiGraphStore {
         val edges = ArrayList<GraphEdge>(manifest.stats.edges.coerceAtLeast(64))
         val bowls = ArrayList<BowlPolygon>(manifest.stats.bowls.coerceAtLeast(8))
         val pois = ArrayList<SkiPoi>(manifest.stats.pois.coerceAtLeast(8))
+        var hasPrecomputedColocation = false
 
         driver.openReadOnly(graphSqliteFile).use { conn ->
             conn.query("SELECT node_id, lat, lon, ele_m, node_kind FROM nodes") { row ->
@@ -73,6 +74,8 @@ object SkiGraphStore {
             }
             val hasEdgeMogul = "is_mogul" in edgeColumns
             val hasEdgeGladed = "is_gladed" in edgeColumns
+            val hasEdgeLit = "is_lit" in edgeColumns
+            val hasEdgeMaxGrade = "max_grade" in edgeColumns
             val edgeSql = buildString {
                 append(
                     """SELECT edge_id, from_node, to_node, logical_entity_id, edge_kind, name,
@@ -81,6 +84,8 @@ object SkiGraphStore {
                 )
                 if (hasEdgeMogul) append(", is_mogul")
                 if (hasEdgeGladed) append(", is_gladed")
+                if (hasEdgeLit) append(", is_lit")
+                if (hasEdgeMaxGrade) append(", max_grade")
                 append(" FROM edges")
             }
 
@@ -103,7 +108,9 @@ object SkiGraphStore {
                 }
                 var colIdx = 16
                 val isMogul = if (hasEdgeMogul) row.getLong(colIdx++) != 0L else false
-                val isGladed = if (hasEdgeGladed) row.getLong(colIdx) != 0L else false
+                val isGladed = if (hasEdgeGladed) row.getLong(colIdx++) != 0L else false
+                val isLit = if (hasEdgeLit) row.getLong(colIdx++) != 0L else false
+                val maxGrade = if (hasEdgeMaxGrade) row.getDouble(colIdx) else 0.0
                 edges.add(
                     GraphEdge(
                         edgeId = row.getLong(0),
@@ -125,7 +132,9 @@ object SkiGraphStore {
                         allowDownload = row.getLong(14) != 0L,
                         coords = coords,
                         isMogul = isMogul,
-                        isGladed = isGladed
+                        isGladed = isGladed,
+                        isLit = isLit,
+                        maxGrade = maxGrade
                     )
                 )
             }
@@ -136,10 +145,12 @@ object SkiGraphStore {
             }
             val hasBowlMogul = "is_mogul" in bowlColumns
             val hasBowlGladed = "is_gladed" in bowlColumns
+            val hasBowlLit = "is_lit" in bowlColumns
             val bowlSql = buildString {
                 append("SELECT bowl_id, logical_entity_id, name, difficulty, poly_wkb")
                 if (hasBowlMogul) append(", is_mogul")
                 if (hasBowlGladed) append(", is_gladed")
+                if (hasBowlLit) append(", is_lit")
                 append(" FROM bowls")
             }
 
@@ -152,7 +163,8 @@ object SkiGraphStore {
                 }
                 var colIdx = 5
                 val isMogul = if (hasBowlMogul) row.getLong(colIdx++) != 0L else false
-                val isGladed = if (hasBowlGladed) row.getLong(colIdx) != 0L else false
+                val isGladed = if (hasBowlGladed) row.getLong(colIdx++) != 0L else false
+                val isLit = if (hasBowlLit) row.getLong(colIdx) != 0L else false
                 bowls.add(
                     BowlPolygon(
                         bowlId = row.getLong(0),
@@ -161,23 +173,97 @@ object SkiGraphStore {
                         difficulty = RawDifficulty.parse(row.getString(3)),
                         polygons = polygons,
                         isMogul = isMogul,
-                        isGladed = isGladed
+                        isGladed = isGladed,
+                        isLit = isLit
                     )
                 )
             }
 
-            conn.query("SELECT poi_id, name, category, lat, lon, anchor_node_id FROM pois") { row ->
+            val poiColumns = HashSet<String>()
+            conn.query("PRAGMA table_info(pois)") { row ->
+                poiColumns.add(row.getString(1).lowercase())
+            }
+            val hasPoiTier = "poi_tier" in poiColumns
+            val hasPoiToilets = "has_toilets" in poiColumns
+            val hasPoiNamed = "is_named" in poiColumns
+            val hasPoiEle = "ele_m" in poiColumns
+            val hasPoiParent = "parent_poi_id" in poiColumns
+            val hasPoiServiceFlags = "service_flags" in poiColumns
+            val poiSql = buildString {
+                append("SELECT poi_id, name, category, lat, lon, anchor_node_id")
+                if (hasPoiTier) append(", poi_tier")
+                if (hasPoiToilets) append(", has_toilets")
+                if (hasPoiNamed) append(", is_named")
+                if (hasPoiEle) append(", ele_m")
+                if (hasPoiParent) append(", parent_poi_id")
+                if (hasPoiServiceFlags) append(", service_flags")
+                append(" FROM pois")
+            }
+
+            conn.query(poiSql) { row ->
+                val name = row.getString(1)
+                val category = row.getString(2)
+                val anchorNodeId = row.getLong(5)
+                var colIdx = 6
+                val poiTier = if (hasPoiTier) {
+                    row.getLong(colIdx++).toInt().takeIf { it in 1..3 }
+                        ?: inferDefaultPoiTier(category, name)
+                } else {
+                    inferDefaultPoiTier(category, name)
+                }
+                val hasToilets = if (hasPoiToilets) {
+                    row.getLong(colIdx++) != 0L
+                } else {
+                    category.trim().lowercase() in setOf("toilets", "restroom", "restrooms", "wc")
+                }
+                val isNamed = if (hasPoiNamed) {
+                    row.getLong(colIdx++) != 0L
+                } else {
+                    inferIsNamedPoi(name)
+                }
+                val eleM = if (hasPoiEle) {
+                    if (row.isNull(colIdx)) {
+                        colIdx++
+                        null
+                    } else {
+                        row.getDouble(colIdx++).takeIf { it.isFinite() }
+                    }
+                } else {
+                    nodeIndexById[anchorNodeId]?.let { nodes.getOrNull(it)?.eleM }
+                }
+                val parentPoiId = if (hasPoiParent) {
+                    if (row.isNull(colIdx)) {
+                        colIdx++
+                        null
+                    } else {
+                        row.getLong(colIdx++).takeIf { it > 0L }
+                    }
+                } else {
+                    null
+                }
+                val serviceFlags = if (hasPoiServiceFlags) {
+                    row.getLong(colIdx).toInt()
+                } else {
+                    0
+                }
                 pois.add(
                     SkiPoi(
                         poiId = row.getLong(0),
-                        name = row.getString(1),
-                        category = row.getString(2),
+                        name = name,
+                        category = category,
                         lat = row.getDouble(3),
                         lon = row.getDouble(4),
-                        anchorNodeId = row.getLong(5)
+                        anchorNodeId = anchorNodeId,
+                        poiTier = poiTier,
+                        hasToilets = hasToilets,
+                        isNamed = isNamed,
+                        eleM = eleM,
+                        parentPoiId = parentPoiId,
+                        serviceFlags = serviceFlags
                     )
                 )
             }
+            hasPrecomputedColocation = hasPoiParent && hasPoiServiceFlags
         }
 
         val enrichedManifest = if (manifest.stats.runs == 0 && manifest.stats.lifts == 0 && edges.isNotEmpty()) {
@@ -209,7 +295,8 @@ object SkiGraphStore {
             nodes = nodes,
             edges = edges,
             bowls = bowls,
-            pois = pois
+            pois = pois,
+            hasPrecomputedPoiConsolidation = hasPrecomputedColocation
         )
     }
 

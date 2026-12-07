@@ -1,11 +1,19 @@
 package com.malamute.ski.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,9 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,11 +39,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ConfirmationNumber
+import androidx.compose.material.icons.outlined.DirectionsBus
+import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.LocalParking
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Wc
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +59,9 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -54,20 +71,38 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.malamute.ski.graph.GraphOverlay
 import com.malamute.ski.pack.GradingSystem
+import com.malamute.ski.routing.BrowseSectionTotals
+import com.malamute.ski.routing.PoiSearchFilter
 import com.malamute.ski.routing.SearchDestination
+import com.malamute.ski.routing.SearchSectionTotals
 import com.malamute.ski.ui.theme.MalamuteColors
+import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
 import kotlinx.coroutines.delay
 import java.util.Locale
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 /**
  * Full-screen OS-themed (Android System Light/Dark) destination search overlay.
@@ -89,11 +124,18 @@ fun SearchOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onSelectBaseDestination: (SearchDestination) -> Unit = onSelectDestination,
-    backHandlerEnabled: Boolean = true
+    backHandlerEnabled: Boolean = true,
+    availablePoiFilters: List<PoiSearchFilter> = emptyList(),
+    selectedPoiFilter: PoiSearchFilter? = null,
+    onSelectPoiFilter: (PoiSearchFilter?) -> Unit = {},
+    browseTotals: BrowseSectionTotals? = null,
+    sectionTotals: SearchSectionTotals? = null,
+    isVisible: Boolean = true
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    val reduceMotion = MalamuteMotion.rememberReduceMotion()
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -126,9 +168,33 @@ fun SearchOverlay(
 
     MalamuteTheme(followSystemTheme = true) {
         val isDark = isSystemInDarkTheme()
+        val view = LocalView.current
+        if (!LocalInspectionMode.current) {
+            DisposableEffect(view, isVisible, isDark) {
+                val window = view.context.findActivity()?.window
+                if (!isVisible || window == null) {
+                    return@DisposableEffect onDispose {}
+                }
+                val decorController = WindowCompat.getInsetsController(window, window.decorView)
+                val viewController = WindowCompat.getInsetsController(window, view)
+                val prevLightStatus = decorController.isAppearanceLightStatusBars
+                val prevLightNav = decorController.isAppearanceLightNavigationBars
+                decorController.isAppearanceLightStatusBars = !isDark
+                decorController.isAppearanceLightNavigationBars = !isDark
+                viewController.isAppearanceLightStatusBars = !isDark
+                viewController.isAppearanceLightNavigationBars = !isDark
+                onDispose {
+                    decorController.isAppearanceLightStatusBars = prevLightStatus
+                    decorController.isAppearanceLightNavigationBars = prevLightNav
+                    viewController.isAppearanceLightStatusBars = prevLightStatus
+                    viewController.isAppearanceLightNavigationBars = prevLightNav
+                }
+            }
+        }
+        val isBrowseMode = query.isBlank() && selectedPoiFilter == null
         val lifts = remember(items) { items.filterIsInstance<SearchDestination.Lift>() }
-        val runs = remember(items) { items.filterIsInstance<SearchDestination.RunOrBowl>() }
         val pois = remember(items) { items.filterIsInstance<SearchDestination.Poi>() }
+        val runs = remember(items) { items.filterIsInstance<SearchDestination.RunOrBowl>() }
 
         Surface(
             modifier = modifier.fillMaxSize(),
@@ -174,7 +240,7 @@ fun SearchOverlay(
                             .focusRequester(focusRequester),
                         placeholder = {
                             Text(
-                                text = "Search lifts, runs, lodges, GPS...",
+                                text = "Search lifts, runs, lodges, restrooms, GPS...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -220,8 +286,8 @@ fun SearchOverlay(
                             onSearch = {
                                 val first = parsedGpsMatch
                                     ?: lifts.firstOrNull()
-                                    ?: runs.firstOrNull()
                                     ?: pois.firstOrNull()
+                                    ?: runs.firstOrNull()
                                 if (first != null) {
                                     selectAndHideKeyboard(first)
                                 }
@@ -288,9 +354,40 @@ fun SearchOverlay(
                         }
                     }
 
+                    // Contextual M3 Expressive POI quick-filter chips (only chips with >=1 match)
+                    if (availablePoiFilters.isNotEmpty()) {
+                        item(key = "poi_filter_chips") {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(availablePoiFilters, key = { it.name }) { filter ->
+                                    val isSelected = selectedPoiFilter == filter
+                                    PoiQuickFilterChip(
+                                        filter = filter,
+                                        selected = isSelected,
+                                        reduceMotion = reduceMotion,
+                                        onClick = {
+                                            clearFocusAndHideKeyboard()
+                                            val next = if (isSelected) null else filter
+                                            if (next != null && query.isNotBlank()) {
+                                                onQueryChange("")
+                                            }
+                                            onSelectPoiFilter(next)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (lifts.isNotEmpty()) {
                         item(key = "hdr_lifts") {
-                            SearchSectionHeader(title = "Lifts", count = lifts.size)
+                            SearchSectionHeader(
+                                title = "Lifts",
+                                count = lifts.size,
+                                totalCount = sectionTotals?.totalLifts ?: if (isBrowseMode) browseTotals?.lifts else null
+                            )
                         }
                         items(lifts, key = { "lift_${it.id}" }) { lift ->
                             SearchDestinationRow(
@@ -305,9 +402,36 @@ fun SearchOverlay(
                         }
                     }
 
+                    if (pois.isNotEmpty()) {
+                        item(key = "hdr_pois") {
+                            val headerTitle = when {
+                                selectedPoiFilter != null -> selectedPoiFilter.label
+                                isBrowseMode -> "Lodges & Landmarks"
+                                else -> "Lodges & Places"
+                            }
+                            SearchSectionHeader(
+                                title = headerTitle,
+                                count = pois.size,
+                                totalCount = sectionTotals?.totalPois ?: if (isBrowseMode) browseTotals?.pois else null
+                            )
+                        }
+                        items(pois, key = { "poi_${it.id}" }) { poi ->
+                            SearchDestinationRow(
+                                item = poi,
+                                gradingSystem = gradingSystem,
+                                isDark = isDark,
+                                onClick = { selectAndHideKeyboard(poi) }
+                            )
+                        }
+                    }
+
                     if (runs.isNotEmpty()) {
                         item(key = "hdr_runs") {
-                            SearchSectionHeader(title = "Runs & Bowls", count = runs.size)
+                            SearchSectionHeader(
+                                title = "Runs & Bowls",
+                                count = runs.size,
+                                totalCount = sectionTotals?.totalRunsAndBowls ?: if (isBrowseMode) browseTotals?.runs else null
+                            )
                         }
                         items(runs, key = { "run_${it.id}" }) { run ->
                             SearchDestinationRow(
@@ -322,21 +446,7 @@ fun SearchOverlay(
                         }
                     }
 
-                    if (pois.isNotEmpty()) {
-                        item(key = "hdr_pois") {
-                            SearchSectionHeader(title = "Lodges & POIs", count = pois.size)
-                        }
-                        items(pois, key = { "poi_${it.id}" }) { poi ->
-                            SearchDestinationRow(
-                                item = poi,
-                                gradingSystem = gradingSystem,
-                                isDark = isDark,
-                                onClick = { selectAndHideKeyboard(poi) }
-                            )
-                        }
-                    }
-
-                    if (items.isEmpty() && parsedGpsMatch == null && query.isNotBlank()) {
+                    if (items.isEmpty() && parsedGpsMatch == null && (query.isNotBlank() || selectedPoiFilter != null)) {
                         item(key = "empty_search") {
                             Surface(
                                 modifier = Modifier
@@ -351,12 +461,12 @@ fun SearchOverlay(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "No matching lifts, runs, or lodges",
+                                        text = "No matching lifts, runs, or places",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Try another trail name or paste GPS coordinates such as 50.1163, -122.9574.",
+                                        text = "Try another trail name, amenity, or paste GPS coordinates such as 50.1163, -122.9574.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -365,6 +475,87 @@ fun SearchOverlay(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun filterChipIconFor(filter: PoiSearchFilter): ImageVector = when (filter) {
+    PoiSearchFilter.RESTROOMS -> Icons.Outlined.Wc
+    PoiSearchFilter.FOOD_LODGES -> Icons.Outlined.Restaurant
+    PoiSearchFilter.PATROL_AID -> Icons.Outlined.HealthAndSafety
+    PoiSearchFilter.PARKING -> Icons.Outlined.LocalParking
+    PoiSearchFilter.SHUTTLE -> Icons.Outlined.DirectionsBus
+    PoiSearchFilter.TICKETS_SHOP -> Icons.Outlined.ConfirmationNumber
+}
+
+@Composable
+private fun PoiQuickFilterChip(
+    filter: PoiSearchFilter,
+    selected: Boolean,
+    reduceMotion: Boolean,
+    onClick: () -> Unit
+) {
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 18.dp else 12.dp,
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 160),
+        label = "poiFilterChipCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Box(
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            onClick = onClick,
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .semantics {
+                    role = Role.Checkbox
+                    toggleableState = ToggleableState(selected)
+                },
+            shape = shape,
+            color = containerColor,
+            border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (selected) Icons.Default.Check else filterChipIconFor(filter),
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = filter.label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -505,8 +696,14 @@ private fun QuickDestinationCard(
 @Composable
 private fun SearchSectionHeader(
     title: String,
-    count: Int
+    count: Int,
+    totalCount: Int? = null
 ) {
+    val countLabel = if (totalCount != null && totalCount > count) {
+        "$count of $totalCount"
+    } else {
+        "$count"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -520,13 +717,14 @@ private fun SearchSectionHeader(
             color = MaterialTheme.colorScheme.onBackground
         )
         Text(
-            text = "$count",
+            text = countLabel,
             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchDestinationRow(
     item: SearchDestination,
@@ -585,16 +783,30 @@ private fun SearchDestinationRow(
                     }
                 }
                 is SearchDestination.Poi -> {
+                    val isSafety = isSafetyPoiCategory(item.poi.category)
                     Surface(
                         modifier = Modifier.size(36.dp),
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                        color = if (isSafety) {
+                            if (isDark) Color(0xFF3F161D) else Color(0xFFFEE2E2)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = if (isSafety) {
+                            BorderStroke(1.dp, if (isDark) Color(0xFFFCA5A5) else Color(0xFFC81E1E))
+                        } else {
+                            null
+                        }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = poiIconFor(item.poi.category),
+                            SkiPoiIcon(
+                                category = item.poi.category,
                                 contentDescription = item.subtitle,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (isSafety) {
+                                    if (isDark) Color(0xFFFCA5A5) else Color(0xFFC81E1E)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -620,7 +832,7 @@ private fun SearchDestinationRow(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = item.title,
@@ -639,6 +851,21 @@ private fun SearchDestinationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (item is SearchDestination.Poi && item.capabilities.isNotEmpty()) {
+                    val visibleCaps = item.capabilities.take(3)
+                    val overflow = item.capabilities.size - visibleCaps.size
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (cap in visibleCaps) {
+                            PoiCapabilityChip(label = cap, isDark = isDark, compact = true)
+                        }
+                        if (overflow > 0) {
+                            PoiCapabilityChip(label = "+$overflow", isDark = isDark, compact = true)
+                        }
+                    }
+                }
             }
 
             when {

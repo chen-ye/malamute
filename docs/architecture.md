@@ -59,9 +59,9 @@ malamute/
 │   │   └── linter.py                    # Graph topology, dead-end, stranded-lift & chalet linter
 │   ├── fixtures/                        # Pinned raw OSM XML (.osm.xml.gz) for all 15 resorts
 │   ├── patches/                         # Per-resort curation patches (<resort_id>.yaml)
-│   └── tests/                           # 33-test pytest topology, linter & .osc round-trip suite
+│   └── tests/                           # 41-test pytest topology, linter & .osc round-trip suite
 ├── android/                             # Native Kotlin + Jetpack Compose Android app
-│   ├── gradle/libs.versions.toml        # AGP 8.9.2, Kotlin 2.3.21, Ferrostar 0.60.0, MapLibre 13.8.0
+│   ├── gradle/libs.versions.toml        # AGP 8.13.2, Kotlin 2.3.21, Ferrostar 0.60.0, MapLibre 13.8.0
 │   └── app/
 │       ├── build.gradle.kts             # compileSdk 36, minSdk 28, JVM 21, release signing config
 │       └── src/
@@ -91,7 +91,7 @@ malamute/
 
 ## `.skipack` Archive & SQLite Graph Contract
 
-Every `<resort_id>.skipack` is a `ZIP_DEFLATED` archive capped at `12 MiB` globally (`8 MiB` for Mammoth and Palisades; `12 MiB` for Whistler). On Android, `PackExtractor` validates entry count (`<= 32`), zip-slip path safety, uncompressed size (`<= 64 MiB`), and SHA-256 content hash, then extracts atomically into an immutable directory:
+Every `<resort_id>.skipack` is a `ZIP_DEFLATED` archive capped at `12 MiB` globally (`8 MiB` for the 14 non-Whistler resorts; `12 MiB` for Whistler). On Android, `PackExtractor` validates entry count (`<= 32`), zip-slip path safety, uncompressed size (`<= 64 MiB`), and SHA-256 content hash, then extracts atomically into an immutable directory:
 
 ```
 filesDir/packs/<resort_id>/<pack_hash>/
@@ -103,25 +103,25 @@ Using a hash-scoped immutable directory prevents SQLite handle corruption during
 
 | File | Role & Contract |
 |---|---|
-| `manifest.json` | `resort_id`, `name`, `pack_hash` (`SHA-256[:12]` over the 5 payload files below in canonical order), `bbox` `[minLon, minLat, maxLon, maxLat]`, `grading_system` (`NA` \| `EU`), `dem_tile_size` (`256`), and `stats` (`nodes`, `edges`, `runs`, `lifts`, `bowls`, `pois`). |
+| `manifest.json` | `resort_id`, `name`, `pack_hash` (`SHA-256[:12]` over the 5 payload files below in canonical order), `bbox` `[minLon, minLat, maxLon, maxLat]`, optional `viewport_hint` (`center_lat`, `center_lon`, `bearing_deg`, `width_m`, `height_m`, `corners`), `grading_system` (`NA` \| `EU`), `dem_tile_size` (`256`), and `stats` (`nodes`, `edges`, `runs`, `lifts`, `bowls`, `pois`). |
 | `graph.sqlite` | Routing database containing `nodes`, `edges`, `bowls`, and `pois`. |
-| `vector.mbtiles` | `z8..z14` ski runs, lifts, bowls, POIs, trees, landcover, cliffs, `z12..z14` 10 m / 50 m contours, plus optional `pmtiles extract` basemap features sharing `logical_entity_id` with `graph.sqlite`. |
-| `terrain_dem.mbtiles` | `z8..z13` AWS Terrarium PNG tiles (`tileSize = 256`, TMS `tile_row`) providing seamless offline GPU hillshade across overview and active zoom levels. |
-| `style_daylight.json` | Offline Alpine Daylight MapLibre v8 style (34 ordered layers, `mbtiles:///` placeholder sources, `asset://glyphs/{fontstack}/{range}.pbf`, zero `http(s)://` URLs). |
-| `style_flatlight.json` | Offline Storm / Flat-Light (`NIGHT`) MapLibre v8 style sharing the exact 34-layer order and offline constraints. |
+| `vector.mbtiles` | `z8..z14` ski runs (`is_mogul`, `is_gladed`, `lit`, `max_grade`), lifts, bowls, 16-category tiered `pois` (`poi_tier`, `has_toilets`, `is_named`, `parent_poi_id`), trees, landcover, cliffs, `z12..z14` 10 m / 50 m / 100 m (`nth_line`) contours, plus optional `pmtiles extract` basemap features sharing `logical_entity_id` with `graph.sqlite`. |
+| `terrain_dem.mbtiles` | `z8..z13` AWS Terrarium PNG tiles (`tileSize = 256`, TMS `tile_row`) providing seamless offline GPU hillshade and Horn 3×3 pin elevation/slope/aspect sampling. |
+| `style_daylight.json` | Offline Alpine Daylight MapLibre v8 style (42 ordered layers, `mbtiles:///` placeholder sources, `asset://glyphs/{fontstack}/{range}.pbf`, zero `http(s)://` URLs). |
+| `style_flatlight.json` | Offline Storm / Flat-Light (`NIGHT`) MapLibre v8 style sharing the exact 42-layer order and offline constraints. |
 
 *(Online `AERIAL` styles—`style_aerial.json` for `NA` and `style_aerial_eu.json` for `EU`—live in Android app assets so the 6-file `.skipack` manifest schema stays invariant.)*
 
 ### `graph.sqlite` Schema & Topology Guarantees
 
 - **`nodes(node_id, lat, lon, ele_m, node_kind)`**: `node_kind` is one of `PISTE`, `BOWL_PORTAL`, `BOWL_INTERIOR`, `GROUND_STATION`, `CABIN_STATION`, `HUB_PLAZA`, or `POI`.
-- **`edges(edge_id, from_node, to_node, logical_entity_id, edge_kind, name, piste_ref, difficulty, base_duration_s, length_m, ele_delta_m, avg_grade, is_catwalk, is_surface_lift, allow_download, geom_wkb, is_mogul, is_gladed)`**: `edge_kind` is one of `RUN`, `BOWL_EDGE`, `LIFT_BOARD`, `LIFT_RIDE`, `LIFT_ALIGHT`, `LIFT_STAY_ON`, or `WALK_CONNECTOR`. `is_mogul` and `is_gladed` are parsed from `piste:grooming` tokens (`mogul`, `gladed`) and `gladed=yes|no` overrides.
+- **`edges(edge_id, from_node, to_node, logical_entity_id, edge_kind, name, piste_ref, difficulty, base_duration_s, length_m, ele_delta_m, avg_grade, is_catwalk, is_surface_lift, allow_download, geom_wkb, is_mogul, is_gladed, is_lit, max_grade)`**: `edge_kind` is one of `RUN`, `BOWL_EDGE`, `LIFT_BOARD`, `LIFT_RIDE`, `LIFT_ALIGHT`, `LIFT_STAY_ON`, or `WALK_CONNECTOR`. `is_mogul`, `is_gladed`, `is_lit`, and `max_grade` capture grooming/night-lit tags and 25 m-resampled max slope grade (with `PRAGMA table_info` backward-compatible defaults on legacy packs).
   - **Station gadget:** Multi-leg lifts split only at terminals and `aerialway=station` nodes (never at `aerialway=pylon`). `GROUND_STATION` ↔ `CABIN_STATION` edges (`LIFT_BOARD` / `LIFT_ALIGHT`) separate boarding queue costs from `LIFT_RIDE` ride durations; `LIFT_STAY_ON` links allow riding straight through mid-stations (`15 s`, zero queue wait). Downhill `LIFT_RIDE` edges (`allow_download = 1`) emit only when OSM `oneway=no` or a patch sets `allow_download: true`.
   - **Non-planar crossings:** 2D piste intersections split only when `effective_layer(a) == effective_layer(b)` and neither edge is a `bridge=yes` / `tunnel=yes`.
   - **Bowls & cliffs:** `area=yes` ski bowls triangulate via Constrained Delaunay Triangulation (`shapely`), subtracting 5 m-buffered `natural=cliff` barriers.
-  - **Snapping, wood-guard & strong connectivity:** Ingests `highway=footway`, clusters base/mid hubs into `HUB_PLAZA` nodes, snaps lift plazas within ~120 m and endpoints within ~30 m under Option A `natural=wood`/`landuse=forest` guards (blocking non-gladed off-trail wood hops), applies `local_only` synthetic connectors and multi-wave `<= 185 m` gladed polyline snapping (`non_planar_nodes`-safe), bridges disconnected components, and anchors tiered `pois` (`1` peaks/lodges, `2` dining/parking/info, `3` generic) to `main_scc`.
-- **`bowls(bowl_id, logical_entity_id, name, difficulty, poly_wkb, is_mogul, is_gladed)`**: Polygon containment surfaces for off-line bowl pin drops.
-- **`pois(poi_id, name, category, lat, lon, anchor_node_id)`**: Searchable mountain landmarks linked to `main_scc`.
+  - **Snapping, wood-guard & strong connectivity:** Ingests `highway=footway`, clusters base/mid hubs into `HUB_PLAZA` nodes, snaps lift plazas within ~120 m and endpoints within ~30 m under Option A `natural=wood`/`landuse=forest` guards (blocking non-gladed off-trail wood hops), applies `local_only` synthetic connectors and multi-wave `<= 185 m` gladed polyline snapping (`non_planar_nodes`-safe), bridges disconnected components, and anchors tiered `pois` (`1` peaks/lodges/named safety, `2` dining/parking/info/services, `3` generic/toilets) to `main_scc`.
+- **`bowls(bowl_id, logical_entity_id, name, difficulty, poly_wkb, is_mogul, is_gladed, is_lit)`**: Polygon containment surfaces for off-line bowl pin drops and fill patterns.
+- **`pois(poi_id, name, category, lat, lon, anchor_node_id, poi_tier, has_toilets, is_named, ele_m, parent_poi_id, service_flags)`**: Canonical 16-category searchable landmarks (`peak`, `lodge`, `patrol`, `first_aid`, `shelter`, `restaurant`, `cafe`, `bar`, `ticket`, `rental`, `ski_school`, `shuttle`, `viewpoint`, `parking`, `information`, `toilets`) linked to `main_scc`, with 12-bit consolidated `service_flags` and `parent_poi_id` colocation (with Kotlin fallback colocation in `SkiGraph` when reading legacy packs).
 
 ---
 
@@ -170,7 +170,7 @@ Both `.github/workflows/ci.yml` and `.github/workflows/packs.yml` enforce `uv ru
 
 ### Building Core Test Packs & All Supported Resorts
 
-Several Android unit and instrumentation tests read core `.skipack` files (`mammoth`, `palisades`, `whistler`, `heavenly`) from `compiler/build/`. To build, validate, and lint them locally from `compiler/`:
+Several Android unit and instrumentation tests read core `.skipack` files (`mammoth`, `palisades`, `whistler`, `heavenly`, `stevens_pass`) from `compiler/build/`. To build, validate, and lint them locally from `compiler/`:
 
 ```bash
 cd compiler
@@ -180,18 +180,22 @@ python3 -c '
 import gzip
 from pathlib import Path
 Path("cache/osm").mkdir(parents=True, exist_ok=True)
-for rid in ("mammoth", "palisades", "whistler", "heavenly"):
+for rid in ("mammoth", "palisades", "whistler", "heavenly", "stevens_pass"):
     gz = Path(f"fixtures/{rid}.osm.xml.gz").read_bytes()
     Path(f"cache/osm/{rid}.osm.xml").write_bytes(gzip.decompress(gz))
 '
 
-for rid in mammoth palisades whistler heavenly; do
+for rid in mammoth palisades whistler heavenly stevens_pass; do
   uv run malamute-pack fetch "$rid" --cache-dir cache
-  uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build --patches "patches/${rid}.yaml"
+  patch_args=()
+  if [ -f "patches/${rid}.yaml" ]; then
+    patch_args=(--patches "patches/${rid}.yaml")
+  fi
+  uv run malamute-pack build "$rid" --osm-xml "cache/osm/${rid}.osm.xml" --dem-cache cache/dem --out-dir build "${patch_args[@]}"
   uv run malamute-pack validate "build/${rid}.skipack"
 done
 
-uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack --format text --fail-on error
+uv run malamute-pack lint build/mammoth.skipack build/palisades.skipack build/whistler.skipack build/heavenly.skipack build/stevens_pass.skipack --format text --fail-on error
 uv run malamute-pack manifest --build-dir build --out build/manifest.json
 ```
 
@@ -203,21 +207,21 @@ Built-in resorts live in `compiler/malamute_pack/resorts.py` (`RESORTS`):
 
 | ID | Resort Name | BBox `(min_lon, min_lat, max_lon, max_lat)` | Grading | Size Cap | Built Stats (`manifest.json`) |
 |---|---|---|---|---|---|
-| `mammoth` | Mammoth Mountain | `(-119.070, 37.610, -118.990, 37.665)` | `NA` | `8 MiB` | `3,074` nodes · `4,659` edges · `0` bowls · `43` POIs (`2,786,559 B`) |
-| `palisades` | Palisades Tahoe | `(-120.295, 39.155, -120.215, 39.210)` | `NA` | `8 MiB` | `4,006` nodes · `6,420` edges · `13` bowls · `61` POIs (`3,266,717 B`) |
-| `heavenly` | Heavenly Mountain Resort | `(-119.946, 38.911, -119.878, 38.970)` | `NA` | `8 MiB` | `3,817` nodes · `5,766` edges · `0` bowls · `118` POIs (`3,054,781 B`) |
-| `northstar` | Northstar California | `(-120.172, 39.235, -120.115, 39.281)` | `NA` | `8 MiB` | `1,881` nodes · `2,821` edges · `1` bowl · `45` POIs (`1,500,365 B`) |
-| `kirkwood` | Kirkwood Mountain Resort | `(-120.091, 38.655, -120.041, 38.696)` | `NA` | `8 MiB` | `921` nodes · `1,195` edges · `0` bowls · `52` POIs (`2,067,724 B`) |
-| `sugar_bowl` | Sugar Bowl Resort | `(-120.357, 39.285, -120.314, 39.316)` | `NA` | `8 MiB` | `1,325` nodes · `2,057` edges · `10` bowls · `25` POIs (`1,719,192 B`) |
-| `sierra_at_tahoe` | Sierra-at-Tahoe | `(-120.103, 38.785, -120.049, 38.807)` | `NA` | `8 MiB` | `721` nodes · `1,040` edges · `3` bowls · `17` POIs (`1,750,344 B`) |
-| `mt_rose` | Mt. Rose Ski Tahoe | `(-119.898, 39.308, -119.868, 39.3302)` | `NA` | `8 MiB` | `939` nodes · `1,096` edges · `2` bowls · `12` POIs (`1,263,748 B`) |
-| `crystal_mountain` | Crystal Mountain | `(-121.511, 46.907, -121.465, 46.965)` | `NA` | `8 MiB` | `1,389` nodes · `1,868` edges · `8` bowls · `50` POIs (`2,066,895 B`) |
-| `snoqualmie` | The Summit at Snoqualmie | `(-121.431, 47.379, -121.393, 47.428)` | `NA` | `8 MiB` | `1,519` nodes · `2,139` edges · `6` bowls · `58` POIs (`1,573,210 B`) |
-| `alpental` | Alpental | `(-121.464, 47.432, -121.416, 47.460)` | `NA` | `8 MiB` | `1,176` nodes · `1,625` edges · `6` bowls · `18` POIs (`1,587,241 B`) |
-| `stevens_pass` | Stevens Pass | `(-121.113, 47.723, -121.065, 47.748)` | `NA` | `8 MiB` | `1,306` nodes · `2,403` edges · `12` bowls · `22` POIs (`1,419,315 B`) |
-| `mt_baker` | Mt. Baker Ski Area | `(-121.688, 48.844, -121.644, 48.867)` | `NA` | `8 MiB` | `729` nodes · `1,032` edges · `1` bowl · `49` POIs (`1,410,365 B`) |
-| `mt_bachelor` | Mt. Bachelor | `(-121.725, 43.957, -121.643, 44.020)` | `NA` | `8 MiB` | `3,163` nodes · `4,547` edges · `15` bowls · `24` POIs (`2,185,649 B`) |
-| `whistler` | Whistler Blackcomb | `(-123.005, 50.045, -122.875, 50.130)` | `NA` | `12 MiB` | `21,157` nodes · `34,166` edges · `71` bowls · `264` POIs (`4,485,699 B`) |
+| `mammoth` | Mammoth Mountain | `(-119.070, 37.610, -118.990, 37.6650)` | `NA` | `8 MiB` | `3,072` nodes · `4,603` edges · `0` bowls · `40` POIs (`2,824,927 B`) |
+| `palisades` | Palisades Tahoe | `(-120.295, 39.155, -120.215, 39.2100)` | `NA` | `8 MiB` | `3,995` nodes · `6,313` edges · `13` bowls · `54` POIs (`3,314,049 B`) |
+| `heavenly` | Heavenly Mountain Resort | `(-119.946, 38.911, -119.878, 38.9700)` | `NA` | `8 MiB` | `3,806` nodes · `5,700` edges · `0` bowls · `108` POIs (`3,094,154 B`) |
+| `northstar` | Northstar California | `(-120.172, 39.235, -120.115, 39.2810)` | `NA` | `8 MiB` | `1,873` nodes · `2,767` edges · `1` bowl · `37` POIs (`1,525,061 B`) |
+| `kirkwood` | Kirkwood Mountain Resort | `(-120.091, 38.655, -120.041, 38.6960)` | `NA` | `8 MiB` | `899` nodes · `1,125` edges · `0` bowls · `30` POIs (`2,081,413 B`) |
+| `sugar_bowl` | Sugar Bowl Resort | `(-120.357, 39.285, -120.314, 39.3160)` | `NA` | `8 MiB` | `1,329` nodes · `2,041` edges · `10` bowls · `31` POIs (`1,743,176 B`) |
+| `sierra_at_tahoe` | Sierra-at-Tahoe | `(-120.103, 38.785, -120.049, 38.8070)` | `NA` | `8 MiB` | `723` nodes · `1,018` edges · `3` bowls · `19` POIs (`1,764,332 B`) |
+| `mt_rose` | Mt. Rose Ski Tahoe | `(-119.898, 39.308, -119.868, 39.3302)` | `NA` | `8 MiB` | `941` nodes · `1,084` edges · `2` bowls · `14` POIs (`1,281,344 B`) |
+| `crystal_mountain` | Crystal Mountain | `(-121.511, 46.907, -121.465, 46.9650)` | `NA` | `8 MiB` | `1,380` nodes · `1,831` edges · `8` bowls · `40` POIs (`2,091,281 B`) |
+| `snoqualmie` | The Summit at Snoqualmie | `(-121.431, 47.379, -121.393, 47.4280)` | `NA` | `8 MiB` | `1,517` nodes · `2,097` edges · `6` bowls · `57` POIs (`1,597,596 B`) |
+| `alpental` | Alpental | `(-121.464, 47.432, -121.416, 47.4600)` | `NA` | `8 MiB` | `1,177` nodes · `1,614` edges · `6` bowls · `19` POIs (`1,607,763 B`) |
+| `stevens_pass` | Stevens Pass | `(-121.113, 47.723, -121.065, 47.7480)` | `NA` | `8 MiB` | `1,264` nodes · `2,331` edges · `12` bowls · `22` POIs (`1,441,337 B`) |
+| `mt_baker` | Mt. Baker Ski Area | `(-121.688, 48.844, -121.644, 48.8670)` | `NA` | `8 MiB` | `708` nodes · `968` edges · `1` bowl · `28` POIs (`1,424,428 B`) |
+| `mt_bachelor` | Mt. Bachelor | `(-121.725, 43.957, -121.643, 44.0200)` | `NA` | `8 MiB` | `3,155` nodes · `4,501` edges · `15` bowls · `16` POIs (`2,219,084 B`) |
+| `whistler` | Whistler Blackcomb | `(-123.005, 50.045, -122.875, 50.1300)` | `NA` | `12 MiB` | `21,130` nodes · `34,190` edges · `71` bowls · `230` POIs (`4,666,231 B`) |
 
 To add a new resort:
 
@@ -234,7 +238,7 @@ Each patch entry enforces mutually exclusive `osm_safe: true` or `local_only: tr
 ## Android Package Architecture (`com.malamute.ski`)
 
 Pinned core libraries in `android/gradle/libs.versions.toml` and `android/app/build.gradle.kts`:
-- **Kotlin** `2.3.21` · **AGP** `8.9.2` · **Compose BOM** `2026.12.00` (`material3:1.5.0`) · **SDK** `minSdk 28` / `compileSdk 36` / `targetSdk 36`
+- **Kotlin** `2.3.21` · **AGP** `8.13.2` · **Compose BOM** `2026.12.00` (`material3:1.5.0`) · **SDK** `minSdk 28` / `compileSdk 36` / `targetSdk 36`
 - **Ferrostar** `0.60.0` (`ferrostar-core`, `ferrostar-ui-compose`, `ferrostar-ui-formatters`)
 - **MapLibre** `maplibre-compose-android:0.13.1` with forced `org.maplibre.gl:android-sdk-opengl:13.8.0`
 
@@ -242,7 +246,7 @@ Pinned core libraries in `android/gradle/libs.versions.toml` and `android/app/bu
 |---|---|
 | `graph/` | Loads immutable `SkiGraph` from `graph.sqlite` (`androidx.sqlite:sqlite-bundled` on Android, `xerial:sqlite-jdbc` in JVM tests) via `SkiGraphStore` + `WkbReader`. `GraphOverlay` maintains immutable runtime separation across personal `avoidedEntityIds`, temporary live holds, official live closures, and queue wait overrides. |
 | `routing/` | `VirtualEdgeSplitter` snaps GPS/pin origins and destinations exclusively onto surface edges (`RUN`, `WALK_CONNECTOR`, `BOWL_EDGE`) and `area=yes` bowl polygons. `SkiRouter` runs admissible A* passes for `FASTEST`, `EASIER`, and `FEWEST_LIFTS` (*No Flats*). `RouteStepBuilder` coalesces curve bends, excludes synthetic connectors from competing-fork checks, surfaces diverging branches (`DivergingBranch`), and powers `DestinationSearch` (including pasted GPS coordinate parsing). |
-| `map/` | `SkiMapView` wraps MapLibre Native `13.8.0` (`pitch = 0.0` locked) across `FOLLOW_COURSE_UP`, `FOLLOW_NORTH_UP`, `FOLLOW_BASE_DOWN`, and `FREE_PAN` camera modes plus `DAYLIGHT`, `AERIAL`, and `FLAT_LIGHT` lighting modes. Injects runtime out-of-resort OpenFreeMap vector + AWS Terrarium DEM layers (masked over active resort `bbox`) and runtime Esri `aerial-imagery` raster underlays strictly beneath offline ski vector layers, alongside hit-testing via `logical_entity_id`. |
+| `map/` | `SkiMapView` wraps MapLibre Native `13.8.0` (`pitch = 0.0` locked) across `FOLLOW_COURSE_UP`, `FOLLOW_NORTH_UP`, `FOLLOW_BASE_DOWN`, and `FREE_PAN` camera modes plus `DAYLIGHT`, `AERIAL`, and `FLAT_LIGHT` lighting modes, registers 16-category Alpine Signpost POI squircle plates (`ms_home` 1:1 lodge parity), run attribute micro-glyphs, and bowl fill patterns, updates contour/peak labels live for `UnitSystem`, and hosts `TerrainDemSampler` (4-tile LRU Horn 3×3 `terrain_dem.mbtiles` elevation/slope/aspect sampling). Injects runtime out-of-resort OpenFreeMap vector + AWS Terrarium DEM layers (masked over active resort `bbox`) and runtime Esri `aerial-imagery` raster underlays strictly beneath offline ski vector layers, alongside hit-testing via `logical_entity_id` and `pois-utility-icons`. |
 | `nav/` | `SkiNavigationSession` integrates `FerrostarCore` (configured with `OfflineOnlyHttpClientProvider` and `spokenInstructionObserver = null`) via `SkiRouteAdapter` (`CustomRouteProvider`), `SkiLocationProvider` (raw speed tee + `[0, 360)` bearing normalization), `HardwareLocationDataSource` (`ResortBoundedLocationSource`), `SkiRouteDeviationDetector`, and `SkiRouteDeviationHandler` (`DoNothing` on lifts; `Cabin(i+1)` mid-lift rerouting). Host-owned `SkiCueScheduler` + `AndroidCueSpeaker` drive `TextToSpeech` (`USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, `180 ms` BT wake silence, `10 s` watchdog, PCM mute earcons). `MalamuteNavService` + `GarminNotificationManager` + `GarminAlertFormatter` enforce the 2-channel notification split (`malamute_nav_status` static FGS vs. `malamute_watch_turns` `<= 26` / `<= 55` char discrete alerts). `BtMediaButtonController` registers an optional `MediaSession` only when enabled. `SkiRouteSimulator` and `GpxReplayLocationProvider` drive `STEP_PREVIEW` and `HIGH_FIDELITY_SIM` / `.gpx` replay. |
 | `pack/` | `PackRepository` syncs the GitHub Releases `packs` `manifest.json` catalog (with `prerelease` fallback, HTTPS redirect downgrade protection, and `32 MB` size limit) and verifies SHA-256 checksums before delegating to `PackExtractor` for safe zip extraction and `mbtiles:///` style templating. |
 | `settings/` | `MalamutePreferencesStore` persists `MalamuteSettings` (watch alerts/format, lock-screen nav, BT capture, manifest URL, lighting mode, preview mode, sim speed, world basemap toggle, `showDifficultyOnRoute`, `dimOffRouteTrails`) and normalized `RiderProfile` (`riderType`, `maxDifficulty`, `avoidCatwalks`, `avoidSurfaceLifts`, `avoidMoguls`, `avoidGlades`, `queueWaitPreset`, `unitSystem`) in `SharedPreferences`. |

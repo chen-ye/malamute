@@ -14,8 +14,46 @@ import contourpy
 import httpx
 import numpy as np
 from PIL import Image
+from shapely.geometry import LineString
+from shapely.ops import unary_union
+from shapely.prepared import prep
 
 TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def resample_segment_elevations(
+    lat0: float,
+    lon0: float,
+    ele0: float,
+    lat1: float,
+    lon1: float,
+    ele1: float,
+    sampler: "ElevationSampler",
+    interval_m: float = 25.0,
+) -> list[tuple[float, float]]:
+    """Resample a segment at <= interval_m steps, returning [(sub_len_m, sub_ele_delta_m), ...]."""
+    seg_len = _haversine_m(lat0, lon0, lat1, lon1)
+    if seg_len <= interval_m or seg_len < 1.0:
+        return [(max(seg_len, 0.5), ele1 - ele0)]
+    n_steps = max(2, int(math.ceil(seg_len / interval_m)))
+    sub_len = seg_len / n_steps
+    eles = [ele0]
+    for k in range(1, n_steps):
+        frac = k / n_steps
+        lat_k = lat0 + frac * (lat1 - lat0)
+        lon_k = lon0 + frac * (lon1 - lon0)
+        eles.append(round(sampler.sample(lat_k, lon_k), 2))
+    eles.append(ele1)
+    return [(sub_len, eles[k + 1] - eles[k]) for k in range(n_steps)]
 
 
 def deg2num(lat_deg: float, lon_deg: float, zoom: int) -> tuple[int, int]:
@@ -275,13 +313,26 @@ def build_terrain_dem_mbtiles(
     return out_mbtiles
 
 
+def _iter_linestrings(geom) -> list[LineString]:
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, LineString):
+        return [geom] if len(geom.coords) >= 2 and geom.length > 0 else []
+    out: list[LineString] = []
+    if hasattr(geom, "geoms"):
+        for g in geom.geoms:
+            out.extend(_iter_linestrings(g))
+    return out
+
+
 def extract_contours_geojson(
     bbox: tuple[float, float, float, float],
     sampler: ElevationSampler,
     interval_m: float = 10.0,
     grid_size: int | None = None,
+    glacier_polys: list | None = None,
 ) -> dict:
-    """Extract z14-derived elevation contours using contourpy."""
+    """Extract z14-derived elevation contours using contourpy with nth_line & glacier splitting."""
     min_lon, min_lat, max_lon, max_lat = bbox
     if grid_size is None:
         mid_lat = (min_lat + max_lat) / 2.0
@@ -303,28 +354,81 @@ def extract_contours_geojson(
     if z_max <= z_min:
         return {"type": "FeatureCollection", "features": []}
 
+    glacier_union = unary_union(glacier_polys) if glacier_polys else None
+    if glacier_union is not None and glacier_union.is_empty:
+        glacier_union = None
+    glacier_prep = prep(glacier_union) if glacier_union is not None else None
+
     cg = contourpy.contour_generator(x=lons, y=lats, z=z_grid)
     features = []
     level = z_min
     while level <= z_max:
         lines = cg.lines(level)
-        is_major = int(round(level)) % 50 == 0
+        ele_int = int(round(level))
+        is_major = ele_int % 50 == 0
+        nth_line = 10 if ele_int % 100 == 0 else (5 if ele_int % 50 == 0 else 1)
         for line in lines:
             if len(line) < 2:
                 continue
             coords = [[round(float(pt[0]), 6), round(float(pt[1]), 6)] for pt in line]
-            features.append(
-                {
-                    "type": "Feature",
-                    "properties": {
-                        "ele": int(round(level)),
-                        "is_major": is_major,
-                    },
-                    "geometry": {
-                        "type": "LineString",
-                        "coordinates": coords,
-                    },
-                }
-            )
+            if glacier_union is None or glacier_prep is None:
+                features.append(
+                    {
+                        "type": "Feature",
+                        "properties": {
+                            "ele": ele_int,
+                            "is_major": is_major,
+                            "nth_line": nth_line,
+                            "is_glacier": False,
+                        },
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": coords,
+                        },
+                    }
+                )
+                continue
+
+            ls = LineString(coords)
+            if not glacier_prep.intersects(ls):
+                features.append(
+                    {
+                        "type": "Feature",
+                        "properties": {
+                            "ele": ele_int,
+                            "is_major": is_major,
+                            "nth_line": nth_line,
+                            "is_glacier": False,
+                        },
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": coords,
+                        },
+                    }
+                )
+                continue
+
+            inside_parts = _iter_linestrings(ls.intersection(glacier_union))
+            outside_parts = _iter_linestrings(ls.difference(glacier_union))
+            for is_glac, parts in ((True, inside_parts), (False, outside_parts)):
+                for part in parts:
+                    p_coords = [[round(float(pt[0]), 6), round(float(pt[1]), 6)] for pt in part.coords]
+                    if len(p_coords) < 2:
+                        continue
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "ele": ele_int,
+                                "is_major": is_major,
+                                "nth_line": nth_line,
+                                "is_glacier": is_glac,
+                            },
+                            "geometry": {
+                                "type": "LineString",
+                                "coordinates": p_coords,
+                            },
+                        }
+                    )
         level += interval_m
     return {"type": "FeatureCollection", "features": features}

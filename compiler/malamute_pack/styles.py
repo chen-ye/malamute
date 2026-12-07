@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Literal
 
+from .graph_builder import GENERIC_POI_NAMES
+
 StyleMode = Literal["daylight", "flatlight", "aerial"]
 
 EXPECTED_LAYER_IDS = [
@@ -19,8 +21,11 @@ EXPECTED_LAYER_IDS = [
     "trees",
     "trees-edge",
     "runs-corridor",
+    "runs-gladed-wash",
     "terrain-hillshade",
     "bowls-fill",
+    "bowls-gladed-pattern",
+    "bowls-mogul-pattern",
     "bowls-outline",
     "contours-minor",
     "contours",
@@ -28,6 +33,7 @@ EXPECTED_LAYER_IDS = [
     "cliffs-casing",
     "cliffs-line",
     "cliffs-teeth",
+    "runs-lit-glow",
     "runs-halo",
     "runs-stroke",
     "runs-double-black-dash",
@@ -36,6 +42,10 @@ EXPECTED_LAYER_IDS = [
     "lifts",
     "lifts-surface",
     "lifts-arrows",
+    "runs-gladed-icons",
+    "runs-moguls-icons",
+    "runs-lit-icons",
+    "pois-utility-icons",
     "bowls-labels",
     "runs-badges",
     "runs-labels",
@@ -45,17 +55,45 @@ EXPECTED_LAYER_IDS = [
     "peaks-labels",
 ]
 
-GENERIC_POI_NAMES_LIST = [
-    "",
-    "station",
-    "information",
-    "parking",
-    "toilets",
-    "restaurant",
-    "cafe",
-    "lift station",
-    "shelter",
-]
+GENERIC_POI_NAMES_LIST = sorted(GENERIC_POI_NAMES)
+
+
+def _poi_icon_expr(default_sprite: str) -> list:
+    return [
+        "match",
+        ["get", "category"],
+        ["lodge", "alpine_hut", "chalet", "station", "building"],
+        "poi-lodge",
+        ["patrol", "mountain_rescue"],
+        "poi-patrol",
+        ["first_aid", "clinic", "ambulance_station"],
+        "poi-first-aid",
+        "shelter",
+        "poi-shelter",
+        ["restaurant", "fast_food", "food_court"],
+        "poi-restaurant",
+        "cafe",
+        "poi-cafe",
+        ["bar", "pub"],
+        "poi-bar",
+        ["ticket", "ticket_office"],
+        "poi-ticket",
+        ["rental", "ski_rental"],
+        "poi-rental",
+        "ski_school",
+        "poi-ski-school",
+        ["shuttle", "bus_stop", "bus_station"],
+        "poi-shuttle",
+        "viewpoint",
+        "poi-viewpoint",
+        "parking",
+        "poi-parking",
+        ["information", "info", "ranger_station"],
+        "poi-information",
+        ["toilets", "restroom", "restrooms", "wc"],
+        "poi-toilets",
+        default_sprite,
+    ]
 
 GONDOLA_AERIALWAY_TYPES = ["gondola", "cable_car", "mixed_lift"]
 SURFACE_AERIALWAY_TYPES = [
@@ -156,7 +194,11 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         hill_accent = "#0A1018"
         hill_exag = 0.65
         contour_ink = "#E2E8F0"
+        contour_index_ink = "#F8FAFC"
         contour_label_ink = "#E2E8F0"
+        glacier_contour_minor_ink = "#93D5FA"
+        glacier_contour_major_ink = "#BAE6FD"
+        glacier_contour_label_ink = "#BAE6FD"
         green = "#2EE07D"
         blue = "#3B82F6"
         red = "#FF4D4D"
@@ -176,14 +218,15 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         cliff_ink = "#F8FAFC"
         halo = "#0B1017"
         run_halo = "#FFFFFF"
-        double_black_dash = "#F59E0B"
+        double_black_dash = "#FFFFFF"
+        lit_glow_color = "#F59E0B"
+        gladed_wash_color = "#142921"
         poi_ink = "#F8FAFC"
         poi_sec_ink = "#E2E8F0"
         label_halo_width = 2.8
         label_halo_blur = 0.35
         lift_arrow_sprite = "lifts-arrows-aerial"
         peak_sprite = "peak-triangle-aerial"
-        lodge_sprite = "lodge-marker-aerial"
     elif is_night:
         bg = "#10151C"
         hill_light = "#2C3E52"
@@ -191,7 +234,11 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         hill_accent = "#0A1018"
         hill_exag = 0.65
         contour_ink = "#2B3849"
+        contour_index_ink = "#43566E"
         contour_label_ink = "#5F7083"
+        glacier_contour_minor_ink = "#3D7BA6"
+        glacier_contour_major_ink = "#5AA3D8"
+        glacier_contour_label_ink = "#6BB2E4"
         green = "#31C274"
         blue = "#4E9AFF"
         red = "#F25A5A"
@@ -211,14 +258,15 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         cliff_ink = "#A87B6C"
         halo = "#0B1017"
         run_halo = "#0B1017"
-        double_black_dash = "#F59E0B"
+        double_black_dash = "#0B1017"
+        lit_glow_color = "#FBBF24"
+        gladed_wash_color = "#142921"
         poi_ink = "#F2F5F8"
         poi_sec_ink = "#C6D1DE"
         label_halo_width = 2.4
         label_halo_blur = 0.0
         lift_arrow_sprite = "lift-uphill-chevron"
         peak_sprite = "peak-triangle"
-        lodge_sprite = "lodge-marker"
     else:
         bg = "#F2F5F7"
         hill_light = "#FFFFFF"
@@ -226,7 +274,11 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         hill_accent = "#7E94AA"
         hill_exag = 0.58
         contour_ink = "#B8C4CE"
+        contour_index_ink = "#8FA0B0"
         contour_label_ink = "#7B8A99"
+        glacier_contour_minor_ink = "#6FAED4"
+        glacier_contour_major_ink = "#3B82B6"
+        glacier_contour_label_ink = "#3B82B6"
         green = "#15844A"
         blue = "#0E63E5"
         red = "#D92626"
@@ -247,13 +299,14 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         halo = "#FFFFFF"
         run_halo = "#FFFFFF"
         double_black_dash = "#FFFFFF"
+        lit_glow_color = "#F59E0B"
+        gladed_wash_color = "#AFCFB5"
         poi_ink = "#111821"
         poi_sec_ink = "#364152"
         label_halo_width = 2.2
         label_halo_blur = 0.0
         lift_arrow_sprite = "lift-uphill-chevron"
         peak_sprite = "peak-triangle"
-        lodge_sprite = "lodge-marker"
 
     difficulty_color = _difficulty_color_expr(
         green, blue, red, black, snow_park, grading_system
@@ -262,6 +315,11 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
         label_green, label_blue, label_red, label_black, label_park, grading_system
     )
     badge_image_expr = _difficulty_badge_expr(grading_system)
+    nth_expr = [
+        "coalesce",
+        ["get", "nth_line"],
+        ["case", ["==", ["get", "is_major"], True], 5, 1],
+    ]
 
     hidden_layout = {"visibility": "none"} if is_aerial else {}
 
@@ -415,6 +473,7 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "source": "ski-vector",
                 "source-layer": "runs",
                 "minzoom": 11.5,
+                "filter": ["!=", ["get", "is_gladed"], True],
                 "layout": {
                     **({"visibility": "none"} if is_aerial else {}),
                     "line-cap": "round",
@@ -436,6 +495,37 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                         22.0,
                     ],
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.55, 13, 0.85, 15, 0.92],
+                    "line-blur": ["interpolate", ["linear"], ["zoom"], 11.5, 0.5, 14, 1.5, 16, 2.5],
+                },
+            },
+            {
+                "id": "runs-gladed-wash",
+                "type": "line",
+                "source": "ski-vector",
+                "source-layer": "runs",
+                "minzoom": 11.5,
+                "filter": ["==", ["get", "is_gladed"], True],
+                "layout": {
+                    **({"visibility": "none"} if is_aerial else {}),
+                    "line-cap": "round",
+                    "line-join": "round",
+                },
+                "paint": {
+                    "line-color": gladed_wash_color,
+                    "line-width": [
+                        "interpolate",
+                        ["exponential", 1.5],
+                        ["zoom"],
+                        11.5,
+                        4.5,
+                        13,
+                        8.5,
+                        14.5,
+                        14.0,
+                        16,
+                        22.0,
+                    ],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.36, 13, 0.52, 15, 0.60],
                     "line-blur": ["interpolate", ["linear"], ["zoom"], 11.5, 0.5, 14, 1.5, 16, 2.5],
                 },
             },
@@ -473,6 +563,30 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 },
             },
             {
+                "id": "bowls-gladed-pattern",
+                "type": "fill",
+                "source": "ski-vector",
+                "source-layer": "bowls",
+                "minzoom": 11.8,
+                "filter": ["==", ["get", "is_gladed"], True],
+                "paint": {
+                    "fill-pattern": "pattern-glade",
+                    "fill-opacity": 0.45 if is_aerial else (0.55 if is_night else 0.50),
+                },
+            },
+            {
+                "id": "bowls-mogul-pattern",
+                "type": "fill",
+                "source": "ski-vector",
+                "source-layer": "bowls",
+                "minzoom": 11.8,
+                "filter": ["==", ["get", "is_mogul"], True],
+                "paint": {
+                    "fill-pattern": "pattern-mogul",
+                    "fill-opacity": 0.45 if is_aerial else (0.55 if is_night else 0.50),
+                },
+            },
+            {
                 "id": "bowls-outline",
                 "type": "line",
                 "source": "ski-vector",
@@ -491,9 +605,14 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "source": "ski-vector",
                 "source-layer": "contours",
                 "minzoom": 13.2,
-                "filter": ["!=", ["get", "is_major"], True],
+                "filter": ["<", nth_expr, 5],
                 "paint": {
-                    "line-color": contour_ink,
+                    "line-color": [
+                        "case",
+                        ["==", ["get", "is_glacier"], True],
+                        glacier_contour_minor_ink,
+                        contour_ink,
+                    ],
                     "line-width": 0.6,
                     "line-opacity": (
                         ["interpolate", ["linear"], ["zoom"], 13.2, 0.0, 14.0, 0.18, 15.5, 0.28]
@@ -508,14 +627,26 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "source": "ski-vector",
                 "source-layer": "contours",
                 "minzoom": 12,
-                "filter": ["==", ["get", "is_major"], True],
+                "filter": [">=", nth_expr, 5],
                 "paint": {
-                    "line-color": contour_ink,
-                    "line-width": 1.0 if is_aerial else 1.2,
+                    "line-color": [
+                        "case",
+                        ["==", ["get", "is_glacier"], True],
+                        glacier_contour_major_ink,
+                        ["==", nth_expr, 10],
+                        contour_index_ink,
+                        contour_ink,
+                    ],
+                    "line-width": [
+                        "case",
+                        ["==", nth_expr, 10],
+                        1.3 if is_aerial else 1.5,
+                        1.0 if is_aerial else 1.1,
+                    ],
                     "line-opacity": (
-                        ["interpolate", ["linear"], ["zoom"], 12.0, 0.22, 13.5, 0.32, 15.0, 0.40]
+                        ["interpolate", ["linear"], ["zoom"], 12.0, 0.22, 13.5, 0.34, 15.0, 0.44]
                         if is_aerial
-                        else ["interpolate", ["linear"], ["zoom"], 12.0, 0.45, 13.5, 0.65, 15.0, 0.75]
+                        else ["interpolate", ["linear"], ["zoom"], 12.0, 0.45, 13.5, 0.65, 15.0, 0.78]
                     ),
                 },
             },
@@ -525,7 +656,11 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "source": "ski-vector",
                 "source-layer": "contours",
                 "minzoom": 13.5,
-                "filter": ["==", ["get", "is_major"], True],
+                "filter": [
+                    "all",
+                    [">=", nth_expr, 5],
+                    ["any", ["==", nth_expr, 10], ["!", ["has", "nth_line"]]],
+                ],
                 "layout": {
                     "symbol-placement": "line",
                     "symbol-spacing": 420,
@@ -536,7 +671,12 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                     "text-padding": 8,
                 },
                 "paint": {
-                    "text-color": contour_label_ink,
+                    "text-color": [
+                        "case",
+                        ["==", ["get", "is_glacier"], True],
+                        glacier_contour_label_ink,
+                        contour_label_ink,
+                    ],
                     "text-opacity": 0.85,
                     "text-halo-color": "#0B1017" if is_aerial else bg,
                     "text-halo-width": 2.8 if is_aerial else 1.8,
@@ -598,6 +738,21 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                     ),
                     "line-dasharray": [0.32, 1.25],
                     "line-opacity": 0.88 if is_aerial else (0.74 if is_night else 0.76),
+                },
+            },
+            {
+                "id": "runs-lit-glow",
+                "type": "line",
+                "source": "ski-vector",
+                "source-layer": "runs",
+                "minzoom": 11.0,
+                "filter": ["==", ["get", "lit"], True],
+                "layout": {"line-cap": "round", "line-join": "round"},
+                "paint": {
+                    "line-color": lit_glow_color,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7.5, 13, 10.5, 15.5, 13.5],
+                    "line-opacity": 0.38 if is_night else (0.34 if is_aerial else 0.28),
+                    "line-blur": ["interpolate", ["linear"], ["zoom"], 11, 1.8, 14, 3.0, 16, 4.0],
                 },
             },
             {
@@ -742,6 +897,80 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 },
             },
             {
+                "id": "runs-gladed-icons",
+                "type": "symbol",
+                "source": "ski-vector",
+                "source-layer": "runs",
+                "minzoom": 13.4,
+                "filter": ["==", ["get", "is_gladed"], True],
+                "layout": {
+                    "symbol-placement": "line",
+                    "symbol-spacing": 120,
+                    "icon-image": "run-attr-glade",
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 13.4, 0.72, 15.5, 0.90],
+                    "icon-rotation-alignment": "viewport",
+                    "icon-pitch-alignment": "viewport",
+                    "icon-keep-upright": True,
+                    "icon-allow-overlap": False,
+                    "icon-padding": 2,
+                },
+            },
+            {
+                "id": "runs-moguls-icons",
+                "type": "symbol",
+                "source": "ski-vector",
+                "source-layer": "runs",
+                "minzoom": 13.4,
+                "filter": ["==", ["get", "is_mogul"], True],
+                "layout": {
+                    "symbol-placement": "line",
+                    "symbol-spacing": 120,
+                    "icon-image": "run-attr-mogul",
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 13.4, 0.72, 15.5, 0.90],
+                    "icon-rotation-alignment": "viewport",
+                    "icon-pitch-alignment": "viewport",
+                    "icon-keep-upright": True,
+                    "icon-allow-overlap": False,
+                    "icon-padding": 2,
+                },
+            },
+            {
+                "id": "runs-lit-icons",
+                "type": "symbol",
+                "source": "ski-vector",
+                "source-layer": "runs",
+                "minzoom": 13.4,
+                "filter": ["==", ["get", "lit"], True],
+                "layout": {
+                    "symbol-placement": "line",
+                    "symbol-spacing": 120,
+                    "icon-image": "run-attr-lit",
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 13.4, 0.72, 15.5, 0.90],
+                    "icon-rotation-alignment": "viewport",
+                    "icon-pitch-alignment": "viewport",
+                    "icon-keep-upright": True,
+                    "icon-allow-overlap": False,
+                    "icon-padding": 2,
+                },
+            },
+            {
+                "id": "pois-utility-icons",
+                "type": "symbol",
+                "source": "ski-vector",
+                "source-layer": "pois",
+                "minzoom": 14.8,
+                "filter": ["==", ["get", "poi_tier"], 3],
+                "layout": {
+                    "symbol-placement": "point",
+                    "symbol-sort-key": 4,
+                    "icon-image": _poi_icon_expr("poi-information"),
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 14.8, 0.78, 16.0, 0.92],
+                    "icon-padding": 10,
+                    "icon-allow-overlap": False,
+                    "icon-ignore-placement": False,
+                },
+            },
+            {
                 "id": "bowls-labels",
                 "type": "symbol",
                 "source": "ski-vector",
@@ -862,15 +1091,22 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "type": "symbol",
                 "source": "ski-vector",
                 "source-layer": "pois",
-                "minzoom": 14.2,
+                "minzoom": 13.8,
                 "filter": ["==", ["get", "poi_tier"], 2],
                 "layout": {
                     "symbol-placement": "point",
-                    "text-field": ["get", "name"],
+                    "symbol-sort-key": 3,
+                    "icon-image": _poi_icon_expr("poi-restaurant"),
+                    "icon-anchor": "bottom",
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 13.8, 0.85, 15.5, 1.0],
+                    "icon-padding": 6,
+                    "text-optional": True,
+                    "text-field": ["step", ["zoom"], "", 14.2, ["get", "name"]],
                     "text-font": ["Roboto Medium"],
                     "text-size": ["interpolate", ["linear"], ["zoom"], 14.2, 10.5, 15.5, 11.5],
                     "text-padding": 6,
-                    "text-anchor": "center",
+                    "text-anchor": "top",
+                    "text-offset": [0, 0.25],
                     "text-max-width": 9,
                 },
                 "paint": {
@@ -890,6 +1126,7 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                     "all",
                     ["==", ["coalesce", ["get", "poi_tier"], 1], 1],
                     ["!=", ["get", "kind"], "peak"],
+                    ["!=", ["get", "category"], "peak"],
                     [
                         "!",
                         [
@@ -902,7 +1139,7 @@ def _build_style(name: str, mode: StyleMode, grading_system: str) -> dict:
                 "layout": {
                     "symbol-placement": "point",
                     "symbol-sort-key": 2,
-                    "icon-image": lodge_sprite,
+                    "icon-image": _poi_icon_expr("poi-lodge"),
                     "icon-anchor": "bottom",
                     "text-anchor": "top",
                     "text-offset": [0, 0.3],

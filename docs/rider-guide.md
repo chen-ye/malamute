@@ -71,12 +71,13 @@ Tap the top button on the right-edge map rail to change how the map rotates:
 ### Picking a Destination
 
 - **Quick Base shortcut:** Tap the bottom-right **`Base · <Lot/Lodge>`** capsule in Explore to immediately preview routes back to the resort base or parking area.
-- **Tap on the map:** Tap any trail, lift, lodge, restaurant, peak, or parking icon/label directly on the 2D map to open its card. Trails and lifts offer **Avoid** and **Route here** (**Route anyway** if previously avoided or on hold); lodges and landmarks show their category and elevation (such as `Lodge · 2,628 m`) with a full-width **Route here** button. Press Android Back to dismiss.
-- **Search Overlay:** Tap `"Search lifts, runs, lodges, GPS..."` at the top of Explore to access:
+- **Tap on the map:** Tap any trail, lift, lodge, restaurant, peak, or parking icon/label directly on the 2D map to open its card. Trails and lifts display attribute badges (**Gladed**, **Moguls**, **Lit**) plus **Avoid** and **Route here** (**Route anyway** if previously avoided or on hold); lodges and landmarks show their category, elevation (such as `Lodge · 684 m`), semantic capability badges (**Restrooms**, **Dining**, **Ski Patrol**, **First Aid**, **Info**, etc.), and hosted venues (`Inside: ...`) with a full-width **Route here** button; bare terrain taps display an offline elevation, slope, and aspect readout (`ELEV`, `SLOPE`, `ASPECT` in 3 columns, shifting to `ELEV`/`ASPECT` above `SLOPE` at `1.1×+` text scale) sampled from the resort pack DEM. Press Android Back to dismiss.
+- **Search Overlay:** Tap `"Search lifts, runs, lodges, restrooms, GPS..."` at the top of Explore to access:
   - **Back to Base / Car** quick card
-  - **Pick Pin on Map** (`Tap any trail, lift, or spot on the map`)
+  - **Pick Pin on Map** (`Tap any trail or spot`)
+  - **Quick Category Chips** (`Restrooms`, `Food & Lodges`, `Patrol & Aid`, `Parking`, `Shuttle`, `Tickets & Shop`, automatically hiding categories absent from the active resort)
   - **Pasted GPS Coordinates** (paste `lat, lon` directly into search to route to a meeting point)
-  - Categorized **Lifts**, **Runs & Bowls**, and **Lodges & POIs** (annotated with `CLOSED`, `ON HOLD`, or `AVOIDED` badges where active)
+  - Categorized **Lifts**, **Runs & Bowls**, and **Lodges & Landmarks** (or nearest-first consolidated lodges, eateries with restrooms, and standalone facilities with distance and elevation, plus `CLOSED`, `ON HOLD`, or `AVOIDED` badges where active)
 
 ### Route Preview & Trade-Off Cards
 

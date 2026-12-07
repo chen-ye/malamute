@@ -261,7 +261,8 @@ sealed interface SearchDestination {
         override val lon: Double,
         val difficulty: RawDifficulty,
         val pisteRef: String,
-        val isBowl: Boolean
+        val isBowl: Boolean,
+        val lengthM: Double = 0.0
     ) : SearchDestination {
         override fun toRouteDestination(): RouteDestination =
             RouteDestination.LogicalEntityTarget(logicalEntityId, title, preferTop = true)
@@ -271,7 +272,11 @@ sealed interface SearchDestination {
         override val id: String,
         val poi: SkiPoi,
         override val title: String,
-        override val subtitle: String
+        override val subtitle: String,
+        val capabilities: List<String> = emptyList(),
+        val hostedVenueNames: List<String> = emptyList(),
+        val parentPoiName: String? = null,
+        val eleM: Double? = poi.eleM
     ) : SearchDestination {
         override val lat: Double get() = poi.lat
         override val lon: Double get() = poi.lon
