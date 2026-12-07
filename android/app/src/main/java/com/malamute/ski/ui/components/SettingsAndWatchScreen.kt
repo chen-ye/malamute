@@ -10,6 +10,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -76,13 +79,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -309,11 +315,27 @@ fun SettingsAndWatchScreen(
 
                     // Section 3: Rider & Routing
                     SettingsSection(title = "Rider & Routing") {
-                        SettingsCard {
+                        SettingsCard(
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 2.dp,
+                                bottom = 16.dp
+                            ),
+                            verticalArrangement = Arrangement.Top
+                        ) {
+                            val isCustomised = riderProfile.isCustomisedFromPreset
+                            val resetAlpha by animateFloatAsState(
+                                targetValue = if (isCustomised) 1f else 0f,
+                                animationSpec = if (reduceMotion) snap() else tween(120),
+                                label = "settingsResetAlpha"
+                            )
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "Rider Preset",
@@ -321,22 +343,30 @@ fun SettingsAndWatchScreen(
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                if (riderProfile.isCustomisedFromPreset) {
-                                    TextButton(
-                                        onClick = { onRiderProfileChange(riderProfile.resetToPreset()) },
-                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    ) {
-                                        Text(
-                                            text = "Reset",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
+                                TextButton(
+                                    onClick = { onRiderProfileChange(riderProfile.resetToPreset()) },
+                                    enabled = isCustomised,
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .alpha(resetAlpha)
+                                        .then(if (isCustomised) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() })
+                                ) {
+                                    Text(
+                                        text = "Reset",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             MalamuteSegmentedControl(
@@ -347,19 +377,11 @@ fun SettingsAndWatchScreen(
                                 selected = riderProfile.riderType,
                                 onSelect = { type -> onRiderProfileChange(riderProfile.applyPreset(type)) }
                             )
-                            Text(
-                                text = riderRoutingHelperCaption(riderProfile),
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 14.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -383,6 +405,7 @@ fun SettingsAndWatchScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
                             MaxDifficultySegmentedBar(
                                 selected = riderProfile.maxDifficulty,
                                 gradingSystem = gradingSystem,
@@ -390,45 +413,64 @@ fun SettingsAndWatchScreen(
                                 isNight = isDark
                             )
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 14.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
 
                             SettingsSwitchRow(
                                 title = "Avoid Flats / Catwalks",
-                                subtitle = "Penalize flat traverses and narrow run-outs",
+                                subtitle = "Skip flat traverses & run-outs",
                                 checked = riderProfile.avoidCatwalks,
                                 onCheckedChange = { checked ->
                                     onRiderProfileChange(riderProfile.copy(avoidCatwalks = checked))
-                                }
+                                },
+                                verticalPadding = 6.dp
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
                             SettingsSwitchRow(
                                 title = "Avoid T-Bars & Surface Lifts",
-                                subtitle = "Skip T-bars, platters, and rope tows when possible",
+                                subtitle = "Skip platters & rope tows",
                                 checked = riderProfile.avoidSurfaceLifts,
                                 onCheckedChange = { checked ->
                                     onRiderProfileChange(riderProfile.copy(avoidSurfaceLifts = checked))
-                                }
+                                },
+                                verticalPadding = 6.dp
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
                             SettingsSwitchRow(
                                 title = "Avoid Mapped Moguls",
-                                subtitle = "Prefer groomed runs over mapped mogul slopes",
+                                subtitle = "Prefer groomed slopes",
                                 checked = riderProfile.avoidMoguls,
                                 onCheckedChange = { checked ->
                                     onRiderProfileChange(riderProfile.copy(avoidMoguls = checked))
-                                }
+                                },
+                                verticalPadding = 6.dp
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
                             SettingsSwitchRow(
                                 title = "Avoid Glades",
-                                subtitle = "Prefer open runs over tree runs and gladed terrain",
+                                subtitle = "Skip tree runs",
                                 checked = riderProfile.avoidGlades,
                                 onCheckedChange = { checked ->
                                     onRiderProfileChange(riderProfile.copy(avoidGlades = checked))
-                                }
+                                },
+                                verticalPadding = 6.dp
                             )
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 14.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
 
                             Text(
                                 text = "Default Lift Wait",
@@ -438,6 +480,7 @@ fun SettingsAndWatchScreen(
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            Spacer(modifier = Modifier.height(8.dp))
                             MalamuteSegmentedControl(
                                 options = QueueWaitPreset.entries.map { SegmentedOption(it, it.shortLabel) },
                                 selected = riderProfile.queueWaitPreset,
@@ -446,7 +489,10 @@ fun SettingsAndWatchScreen(
                                 }
                             )
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 14.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
 
                             Text(
                                 text = "Units",
@@ -456,6 +502,7 @@ fun SettingsAndWatchScreen(
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            Spacer(modifier = Modifier.height(8.dp))
                             MalamuteSegmentedControl(
                                 options = listOf(
                                     SegmentedOption(UnitSystem.METRIC, "Metric (m, km)"),
@@ -749,6 +796,8 @@ private fun SettingsSection(
 
 @Composable
 private fun SettingsCard(
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(8.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
@@ -761,8 +810,8 @@ private fun SettingsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(contentPadding),
+            verticalArrangement = verticalArrangement,
             content = content
         )
     }
@@ -1096,7 +1145,8 @@ private fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    verticalPadding: Dp = 2.dp
 ) {
     Row(
         modifier = Modifier
@@ -1108,13 +1158,13 @@ private fun SettingsSwitchRow(
                 onValueChange = onCheckedChange,
                 role = Role.Switch
             )
-            .padding(vertical = 2.dp),
+            .padding(vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
                 text = title,

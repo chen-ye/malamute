@@ -117,7 +117,7 @@ fun <T> MalamuteSegmentedControl(
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = labelFontSize,
                                     lineHeight = labelLineHeight,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontFeatureSettings = "tnum"
                                 ),
                                 color = if (isSelected) selectedTextColor else unselectedTextColor,

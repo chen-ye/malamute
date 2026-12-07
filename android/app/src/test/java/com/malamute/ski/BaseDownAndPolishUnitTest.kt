@@ -1624,4 +1624,22 @@ class BaseDownAndPolishUnitTest {
         assertEquals(MalamuteColors.RibbonWalkNight, MalamuteColors.SegmentedThumbBorderNight)
         assertEquals(Color(0xFF8FA3B8), MalamuteColors.SegmentedThumbBorderNight)
     }
+
+    @Test
+    fun riderRoutingHelperCaptionProducesCompactSingleLineStatuses() {
+        val skierDefault = com.malamute.ski.routing.RiderProfile()
+        assertEquals("Skier defaults", com.malamute.ski.ui.components.riderRoutingHelperCaption(skierDefault))
+
+        val boardDefault = skierDefault.applyPreset(com.malamute.ski.routing.RiderType.SNOWBOARDER)
+        assertEquals("Snowboarder defaults", com.malamute.ski.ui.components.riderRoutingHelperCaption(boardDefault))
+
+        val boardZeroRules = boardDefault.copy(avoidCatwalks = false, avoidSurfaceLifts = false)
+        assertEquals("Customised", com.malamute.ski.ui.components.riderRoutingHelperCaption(boardZeroRules))
+
+        val skierOneRule = skierDefault.copy(avoidMoguls = true)
+        assertEquals("Customised · 1 rule", com.malamute.ski.ui.components.riderRoutingHelperCaption(skierOneRule))
+
+        val boardThreeRules = boardDefault.copy(avoidMoguls = true)
+        assertEquals("Customised · 3 rules", com.malamute.ski.ui.components.riderRoutingHelperCaption(boardThreeRules))
+    }
 }

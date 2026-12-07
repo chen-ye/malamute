@@ -6,6 +6,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -15,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -70,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -87,7 +90,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -580,7 +585,9 @@ fun RoutePreviewSheet(
                             }
 
                             Surface(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 128.dp),
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -1047,6 +1054,11 @@ private fun RoutingRulesTray(
     val resetInk = if (isNight) MalamuteColors.AlpenglowOnContainerNight else MalamuteColors.AlpenglowOnContainer
     val isCustomised = riderProfile.isCustomisedFromPreset
     val caption = riderRoutingHelperCaption(riderProfile)
+    val resetAlpha by animateFloatAsState(
+        targetValue = if (isCustomised) 1f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(120),
+        label = "trayResetAlpha"
+    )
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1057,88 +1069,93 @@ private fun RoutingRulesTray(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 0.dp)
         ) {
-            MalamuteSegmentedControl(
-                options = listOf(
-                    SegmentedOption(RiderType.SKIER, "Skier"),
-                    SegmentedOption(RiderType.SNOWBOARDER, "Snowboarder")
-                ),
-                selected = riderProfile.riderType,
-                onSelect = { type -> onRiderProfileChange(riderProfile.applyPreset(type)) },
-                compact = true,
-                isDark = isNight
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                RoutingRuleToggleChip(
-                    label = "Avoid Flats",
-                    checked = riderProfile.avoidCatwalks,
-                    isNight = isNight,
-                    reduceMotion = reduceMotion,
-                    onToggle = {
-                        onRiderProfileChange(riderProfile.copy(avoidCatwalks = !riderProfile.avoidCatwalks))
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
+                MalamuteSegmentedControl(
+                    options = listOf(
+                        SegmentedOption(RiderType.SKIER, "Skier"),
+                        SegmentedOption(RiderType.SNOWBOARDER, "Snowboarder")
+                    ),
+                    selected = riderProfile.riderType,
+                    onSelect = { type -> onRiderProfileChange(riderProfile.applyPreset(type)) },
+                    compact = true,
+                    isDark = isNight
                 )
-                RoutingRuleToggleChip(
-                    label = "Avoid T-Bars",
-                    checked = riderProfile.avoidSurfaceLifts,
-                    isNight = isNight,
-                    reduceMotion = reduceMotion,
-                    onToggle = {
-                        onRiderProfileChange(riderProfile.copy(avoidSurfaceLifts = !riderProfile.avoidSurfaceLifts))
-                    },
+
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RoutingRuleToggleChip(
+                        label = "Avoid Flats",
+                        checked = riderProfile.avoidCatwalks,
+                        isNight = isNight,
+                        reduceMotion = reduceMotion,
+                        onToggle = {
+                            onRiderProfileChange(riderProfile.copy(avoidCatwalks = !riderProfile.avoidCatwalks))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    RoutingRuleToggleChip(
+                        label = "Avoid T-Bars",
+                        checked = riderProfile.avoidSurfaceLifts,
+                        isNight = isNight,
+                        reduceMotion = reduceMotion,
+                        onToggle = {
+                            onRiderProfileChange(riderProfile.copy(avoidSurfaceLifts = !riderProfile.avoidSurfaceLifts))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RoutingRuleToggleChip(
+                        label = "Avoid Moguls",
+                        checked = riderProfile.avoidMoguls,
+                        isNight = isNight,
+                        reduceMotion = reduceMotion,
+                        onToggle = {
+                            onRiderProfileChange(riderProfile.copy(avoidMoguls = !riderProfile.avoidMoguls))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    RoutingRuleToggleChip(
+                        label = "Avoid Glades",
+                        checked = riderProfile.avoidGlades,
+                        isNight = isNight,
+                        reduceMotion = reduceMotion,
+                        onToggle = {
+                            onRiderProfileChange(riderProfile.copy(avoidGlades = !riderProfile.avoidGlades))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                RoutingRuleToggleChip(
-                    label = "Avoid Moguls",
-                    checked = riderProfile.avoidMoguls,
-                    isNight = isNight,
-                    reduceMotion = reduceMotion,
-                    onToggle = {
-                        onRiderProfileChange(riderProfile.copy(avoidMoguls = !riderProfile.avoidMoguls))
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
-                RoutingRuleToggleChip(
-                    label = "Avoid Glades",
-                    checked = riderProfile.avoidGlades,
-                    isNight = isNight,
-                    reduceMotion = reduceMotion,
-                    onToggle = {
-                        onRiderProfileChange(riderProfile.copy(avoidGlades = !riderProfile.avoidGlades))
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(start = 6.dp, end = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1150,32 +1167,33 @@ private fun RoutingRulesTray(
                         fontFeatureSettings = "tnum"
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (isCustomised) {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button) {
-                                onRiderProfileChange(riderProfile.resetToPreset())
-                            }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Reset",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = resetInk,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .alpha(resetAlpha)
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(if (isCustomised) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() })
+                        .clickable(enabled = isCustomised, role = Role.Button) {
+                            onRiderProfileChange(riderProfile.resetToPreset())
+                        }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = resetInk,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -1230,9 +1248,9 @@ private fun RoutingRuleToggleChip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(start = 10.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (checked) {
                 Icon(
@@ -1241,38 +1259,46 @@ private fun RoutingRuleToggleChip(
                     tint = inkColor,
                     modifier = Modifier.size(16.dp)
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .padding(1.5.dp)
+                        .border(
+                            width = 1.5.dp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                alpha = if (isNight) 0.45f else 0.58f
+                            ),
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 12.5.sp,
                     lineHeight = 16.sp,
-                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = inkColor,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
-internal fun riderRoutingHelperCaption(profile: RiderProfile): String {
-    val presetLabel = if (profile.riderType == RiderType.SNOWBOARDER) "Snowboarder" else "Skier"
-    return when {
-        profile.isCustomisedFromPreset -> {
-            val n = profile.activeRuleCount
-            when {
-                n <= 0 -> "$presetLabel · Customised"
-                n == 1 -> "$presetLabel · Customised (1 rule)"
-                else -> "$presetLabel · Customised ($n rules)"
-            }
+internal fun riderRoutingHelperCaption(profile: RiderProfile): String = when {
+    profile.isCustomisedFromPreset -> {
+        val n = profile.activeRuleCount
+        when {
+            n <= 0 -> "Customised"
+            n == 1 -> "Customised · 1 rule"
+            else -> "Customised · $n rules"
         }
-        profile.riderType == RiderType.SNOWBOARDER ->
-            "Avoids flats & surface lifts · \"No Flats\" card"
-        else ->
-            "Standard routing for groomed & off-piste runs"
     }
+    profile.riderType == RiderType.SNOWBOARDER -> "Snowboarder defaults"
+    else -> "Skier defaults"
 }
 
 internal fun formatRouteCardTitle(
@@ -1319,18 +1345,26 @@ private fun RouteTradeOffCard(
         columnCount == 3 -> 9.dp
         else -> 10.dp
     }
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
     val liftLabel = when (route.liftCount) {
         0 -> "0 lifts"
         1 -> "1 lift"
         else -> "${route.liftCount} lifts"
     }
+    val metaFontSize = if (columnCount == 3) 11.sp else 11.5.sp
+    val metaLineHeight = if (columnCount == 3) 14.sp else 14.5.sp
     val metaStyle = MaterialTheme.typography.bodyMedium.copy(
-        fontSize = 11.5.sp,
-        lineHeight = 14.5.sp,
+        fontSize = metaFontSize,
+        lineHeight = metaLineHeight,
         fontWeight = FontWeight.Medium,
         fontFeatureSettings = "tnum"
     )
+    val titleBoxMinHeight = if (columnCount >= 2 && fontScale >= 1.2f) {
+        with(density) { (13.5.sp * 2).toDp() }
+    } else {
+        18.dp
+    }
 
     val cardContent: @Composable () -> Unit = {
         Column(
@@ -1348,22 +1382,27 @@ private fun RouteTradeOffCard(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 18.dp),
-                        contentAlignment = Alignment.CenterStart
+                            .defaultMinSize(minHeight = titleBoxMinHeight),
+                        contentAlignment = Alignment.TopStart
                     ) {
-                        Text(
-                            text = formatRouteCardTitle(route, riderProfile.riderType),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.SansSerif,
-                                fontSize = 12.sp,
-                                lineHeight = 13.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.em
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier.defaultMinSize(minHeight = 18.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = formatRouteCardTitle(route, riderProfile.riderType),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.sp,
+                                    lineHeight = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.em
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     DifficultyBadge(
@@ -1375,8 +1414,8 @@ private fun RouteTradeOffCard(
                     )
                 }
 
-                val etaFontSize = if (columnCount == 3 && fontScale >= 1.2f) 20.sp else 22.sp
-                val etaLineHeight = if (columnCount == 3 && fontScale >= 1.2f) 23.sp else 25.sp
+                val etaFontSize = if (fontScale >= 1.2f) 20.sp else 22.sp
+                val etaLineHeight = if (fontScale >= 1.2f) 23.sp else 25.sp
                 Text(
                     text = UnitFormatter.formatEtaMinutesShort(route.totalDurationSeconds),
                     style = MaterialTheme.typography.headlineMedium.copy(
@@ -1403,7 +1442,7 @@ private fun RouteTradeOffCard(
                         text = "$liftLabel · ${UnitFormatter.formatDistance(route.totalDistanceMeters, riderProfile.unitSystem)}",
                         style = metaStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = if (fontScale >= 1.2f) 2 else 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
@@ -1428,9 +1467,10 @@ private fun RouteTradeOffCard(
         }
     }
 
+    val cardModifier = modifier.defaultMinSize(minHeight = 128.dp)
     if (columnCount == 1) {
         Surface(
-            modifier = modifier,
+            modifier = cardModifier,
             shape = cardShape,
             color = bgColor,
             border = BorderStroke(borderWidth, borderColor),
@@ -1440,7 +1480,7 @@ private fun RouteTradeOffCard(
         Surface(
             selected = selected,
             onClick = onClick,
-            modifier = modifier.semantics { role = Role.RadioButton },
+            modifier = cardModifier.semantics { role = Role.RadioButton },
             shape = cardShape,
             color = bgColor,
             border = BorderStroke(borderWidth, borderColor),

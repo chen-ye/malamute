@@ -653,25 +653,25 @@ class Wave16ProtoCTest {
             // 4. Snowboarder preset sets Avoid Flats + Avoid T-Bars while preserving Avoid Moguls; Reset restores
             tapRect(waitForAccessibilityBounds("Avoid Moguls"))
             assertTrue(profileState.avoidMoguls)
-            waitForAccessibilityBounds("Skier · Customised (1 rule)")
+            waitForAccessibilityBounds("Customised · 1 rule")
 
             tapRect(waitForAccessibilityBounds("Snowboarder"))
             assertTrue(profileState.avoidCatwalks)
             assertTrue(profileState.avoidSurfaceLifts)
             assertTrue("Preset switch must preserve Avoid Moguls", profileState.avoidMoguls)
-            waitForAccessibilityBounds("Snowboarder · Customised (3 rules)")
+            waitForAccessibilityBounds("Customised · 3 rules")
 
             // Unchecking Avoid T-Bars updates profile honestly
             tapRect(waitForAccessibilityBounds("Avoid T-Bars"))
             assertFalse(profileState.avoidSurfaceLifts)
-            waitForAccessibilityBounds("Snowboarder · Customised (2 rules)")
+            waitForAccessibilityBounds("Customised · 2 rules")
 
             tapRect(waitForAccessibilityBounds("Reset"))
             assertEquals(RiderType.SNOWBOARDER, profileState.riderType)
             assertTrue(profileState.avoidCatwalks)
             assertTrue(profileState.avoidSurfaceLifts)
             assertFalse(profileState.avoidMoguls)
-            waitForAccessibilityBounds("Avoids flats & surface lifts · \"No Flats\" card")
+            waitForAccessibilityBounds("Snowboarder defaults")
 
             // 5. Predictive Back collapses Routing Tray FIRST without calling onBack!
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -885,6 +885,8 @@ class Wave16ProtoCTest {
             ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
                 scenario.onActivity { it.setContent { MalamuteApp(launchIntent = lightPreviewIntent) } }
                 waitForText(scenario, "Start Navigation", prefixMatch = true, timeoutMs = 15_000L)
+                inst.waitForIdleSync()
+                Thread.sleep(350L)
                 val tuneRect = waitForContentDescriptionBounds(scenario, "Routing rules", prefixMatch = true)
                 tapRect(tuneRect)
                 waitForText(scenario, "Avoid Moguls", timeoutMs = 6_000L)
@@ -918,6 +920,8 @@ class Wave16ProtoCTest {
             ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
                 scenario.onActivity { it.setContent { MalamuteApp(launchIntent = nightPreviewIntent) } }
                 waitForText(scenario, "Start Navigation", prefixMatch = true, timeoutMs = 15_000L)
+                inst.waitForIdleSync()
+                Thread.sleep(350L)
                 val tuneRect = waitForContentDescriptionBounds(scenario, "Routing rules", prefixMatch = true)
                 tapRect(tuneRect)
                 waitForText(scenario, "Avoid Glades", timeoutMs = 6_000L)
@@ -1344,6 +1348,8 @@ class Wave16ProtoCTest {
             ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
                 scenario.onActivity { it.setContent { MalamuteApp(launchIntent = trayLightIntent) } }
                 waitForText(scenario, "Start Navigation", prefixMatch = true, timeoutMs = 15_000L)
+                inst.waitForIdleSync()
+                Thread.sleep(350L)
                 val tuneRect = waitForContentDescriptionBounds(scenario, "Routing rules", prefixMatch = true)
                 tapRect(tuneRect)
                 waitForText(scenario, "Avoid Moguls", timeoutMs = 6_000L)
@@ -1377,6 +1383,8 @@ class Wave16ProtoCTest {
             ActivityScenario.launch(DebugMapTestActivity::class.java).use { scenario ->
                 scenario.onActivity { it.setContent { MalamuteApp(launchIntent = trayDarkIntent) } }
                 waitForText(scenario, "Start Navigation", prefixMatch = true, timeoutMs = 15_000L)
+                inst.waitForIdleSync()
+                Thread.sleep(350L)
                 val tuneRect = waitForContentDescriptionBounds(scenario, "Routing rules", prefixMatch = true)
                 tapRect(tuneRect)
                 waitForText(scenario, "Avoid Glades", timeoutMs = 6_000L)
@@ -1413,33 +1421,37 @@ class Wave16ProtoCTest {
                 val minVisibleTop = (120f * dm.density).toInt()
                 Thread.sleep(300L)
                 var maxDifficultyVisible = false
-                for (attempt in 0 until 8) {
+                for (attempt in 0 until 20) {
                     val items = readLiveSemantics(scenario)
                     val maxItem = items.firstOrNull { "Max Difficulty" in it.texts }
                     val waitItem = items.firstOrNull { "Default Lift Wait" in it.texts }
                     if (maxItem != null &&
+                        maxItem.boundsInScreen.height() > 0 &&
                         maxItem.boundsInScreen.top in minVisibleTop..safeBottom &&
                         waitItem != null &&
+                        waitItem.boundsInScreen.height() > 0 &&
                         waitItem.boundsInScreen.bottom in minVisibleTop..safeBottom
                     ) {
                         maxDifficultyVisible = true
                         break
                     }
                     val sx = dm.widthPixels * 0.5f
-                    val y1 = dm.heightPixels * 0.65f
-                    val y2 = dm.heightPixels * 0.35f
+                    val (y1, y2) = if (maxItem != null && maxItem.boundsInScreen.height() > 0 && maxItem.boundsInScreen.top < minVisibleTop) {
+                        dm.heightPixels * 0.45f to dm.heightPixels * 0.58f
+                    } else {
+                        dm.heightPixels * 0.64f to dm.heightPixels * 0.44f
+                    }
                     val down = SystemClock.uptimeMillis()
                     inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, sx, y1, 0))
-                    for (step in 1..10) {
-                        Thread.sleep(20L)
-                        val t = SystemClock.uptimeMillis()
-                        val y = y1 + (y2 - y1) * (step / 10f)
-                        inst.sendPointerSync(MotionEvent.obtain(down, t, MotionEvent.ACTION_MOVE, sx, y, 0))
+                    for (step in 1..8) {
+                        val y = y1 + (y2 - y1) * (step / 8f)
+                        inst.sendPointerSync(MotionEvent.obtain(down, down + step * 25L, MotionEvent.ACTION_MOVE, sx, y, 0))
                     }
-                    Thread.sleep(20L)
-                    inst.sendPointerSync(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, sx, y2, 0))
+                    val settleTime = down + 8 * 25L + 120L
+                    inst.sendPointerSync(MotionEvent.obtain(down, settleTime, MotionEvent.ACTION_MOVE, sx, y2, 0))
+                    inst.sendPointerSync(MotionEvent.obtain(down, settleTime + 20L, MotionEvent.ACTION_UP, sx, y2, 0))
                     inst.waitForIdleSync()
-                    Thread.sleep(200L)
+                    Thread.sleep(150L)
                 }
                 assertTrue("Expected Max Difficulty and Default Lift Wait scrolled cleanly into viewport", maxDifficultyVisible)
                 waitForText(scenario, "Rider & Routing", timeoutMs = 8_000L)
