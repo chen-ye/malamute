@@ -92,6 +92,7 @@ class SkiGraph(
     val edgesByLogicalEntityId: Map<String, IntArray>
     val bowlsByLogicalEntityId: Map<String, BowlPolygon>
     val surfaceEdgeIndices: IntArray
+    val liftRideEdgeIndices: IntArray
 
     // Tight bbox arrays per edge for O(1) spatial pre-rejection during snapping
     val edgeMinLat = DoubleArray(edges.size)
@@ -110,6 +111,7 @@ class SkiGraph(
         val inCounts = IntArray(nodes.size)
         val logicalBuckets = HashMap<String, MutableList<Int>>()
         val surfaceList = ArrayList<Int>(edges.size)
+        val liftRideList = ArrayList<Int>(edges.size / 10 + 8)
         var observedMaxSpeed = 12.0
 
         for (ei in edges.indices) {
@@ -120,6 +122,9 @@ class SkiGraph(
 
             if (e.edgeKind.isSurface && !e.isPoiWalk) {
                 surfaceList.add(ei)
+            }
+            if (e.edgeKind == EdgeKind.LIFT_RIDE) {
+                liftRideList.add(ei)
             }
 
             if (e.baseDurationS > 0.0 && e.lengthM > 0.0) {
@@ -161,6 +166,7 @@ class SkiGraph(
         edgesByLogicalEntityId = logicalBuckets.mapValues { (_, list) -> list.toIntArray() }
         bowlsByLogicalEntityId = bowls.associateBy { it.logicalEntityId }
         surfaceEdgeIndices = surfaceList.toIntArray()
+        liftRideEdgeIndices = liftRideList.toIntArray()
         maxEdgeSpeedMps = max(12.0, observedMaxSpeed * 1.005)
 
         this.pois = consolidatePoisIfNeeded(pois)

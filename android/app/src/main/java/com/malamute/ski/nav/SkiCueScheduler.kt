@@ -79,6 +79,7 @@ class SkiCueScheduler(
     private val highestFiredStage = HashMap<Pair<String, String>, CueStage>()
     private val firedLiftBoarding = HashSet<Pair<String, String>>()
     private val firedArrivals = HashSet<String>()
+    private var suppressArrivalCues = false
 
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
@@ -93,6 +94,11 @@ class SkiCueScheduler(
     fun configurePreferences(gradingSystem: GradingSystem, unitSystem: UnitSystem) {
         this.gradingSystem = gradingSystem
         this.unitSystem = unitSystem
+    }
+
+    @Synchronized
+    fun configureLapMode(suppressArrival: Boolean) {
+        this.suppressArrivalCues = suppressArrival
     }
 
     fun setMuted(muted: Boolean) {
@@ -120,6 +126,7 @@ class SkiCueScheduler(
         highestFiredStage.clear()
         firedLiftBoarding.clear()
         firedArrivals.clear()
+        suppressArrivalCues = false
         _lastCue.value = null
         cueSpeaker?.stop()
     }
@@ -216,6 +223,9 @@ class SkiCueScheduler(
         val next = remainingSteps.getOrNull(1)
 
         if (current.kind == StepKind.ARRIVE) {
+            if (suppressArrivalCues) {
+                return null
+            }
             if (firedArrivals.add(routeUuid)) {
                 val target = current.destinationLabel.ifBlank { current.name }
                 val evt = CueEvent(
@@ -243,8 +253,17 @@ class SkiCueScheduler(
                 highestFiredStage[key] = CueStage.ACTION
                 firedLiftBoarding.add(key)
                 val unloadTarget = resolveTargetDisplay(current, next, remainingSteps)
-                val unloadDiff = next?.takeIf { it.kind != StepKind.ARRIVE && it.kind != StepKind.LIFT }?.difficulty
-                    ?: current.maneuver.nextDifficulty
+                val isUnnamedWalkNext = next != null &&
+                    next.kind == StepKind.WALK &&
+                    RouteStepBuilder.isUnnamedEntity(next.name)
+                val unloadDiff = when {
+                    next?.kind == StepKind.ARRIVE || next?.kind == StepKind.LIFT -> null
+                    isUnnamedWalkNext ->
+                        current.lookahead?.targetDifficulty ?: findLookaheadDifficultyFromRemaining(remainingSteps)
+                    else ->
+                        next?.takeIf { it.kind != StepKind.ARRIVE && it.kind != StepKind.LIFT }?.difficulty
+                            ?: current.maneuver.nextDifficulty
+                }
                 val unloadDiffLabel = difficultyParenthetical(unloadDiff)
                 val sideWord = unloadSideWord(current.maneuver.modifier)
                 val sidePhrase = unloadSidePhrase(current.maneuver.modifier)

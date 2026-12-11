@@ -393,11 +393,13 @@ class ReadmeScreenshotCaptureTest {
         val testCtx = inst.context
         val targetCtx = inst.targetContext
         val packsRoot = File(targetCtx.filesDir, "packs")
+        val breadcrumbsRoot = File(targetCtx.noBackupFilesDir, "breadcrumbs")
         val prefs = MalamutePreferencesStore(targetCtx)
         val originalSettings = prefs.load()
         val originalProfile = prefs.loadRiderProfile()
 
         if (packsRoot.exists()) packsRoot.deleteRecursively()
+        if (breadcrumbsRoot.exists()) breadcrumbsRoot.deleteRecursively()
         testCtx.assets.open(assetName).use { input ->
             PackExtractor.extractSkipack(targetCtx, input, verifyContentHash = true)
         }
@@ -426,6 +428,7 @@ class ReadmeScreenshotCaptureTest {
             prefs.save(originalSettings)
             prefs.saveRiderProfile(originalProfile)
             packsRoot.deleteRecursively()
+            breadcrumbsRoot.deleteRecursively()
         }
     }
 

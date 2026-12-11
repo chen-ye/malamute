@@ -1,5 +1,6 @@
 package com.malamute.ski
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Rect
 import android.os.SystemClock
@@ -85,8 +86,16 @@ class Wave5UxAndVoiceTest {
         @JvmStatic
         @BeforeClass
         fun setUp() {
-            val testCtx = InstrumentationRegistry.getInstrumentation().context
-            val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val testCtx = inst.context
+            val targetCtx = inst.targetContext
+            listOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.POST_NOTIFICATIONS
+            ).forEach { perm ->
+                runCatching { inst.uiAutomation.grantRuntimePermission(targetCtx.packageName, perm) }
+            }
             val outDir = File(targetCtx.cacheDir, "wave5-ux-pack")
             if (outDir.exists()) outDir.deleteRecursively()
             testCtx.assets.open("mammoth.skipack").use { input ->
@@ -157,7 +166,7 @@ class Wave5UxAndVoiceTest {
                 Thread.sleep(500L)
                 tapPoint(screenWidth * 0.5f, screenHeight * 0.45f)
                 waitForAccessibilityNodeMatching(timeoutMs = 8_000L) { text ->
-                    text == "Route here" || text == "Route anyway"
+                    text == "Route here" || text == "Route to Lift" || text == "Route anyway"
                 }
                 waitUntilAccessibilityGone(timeoutMs = 2_500L) { text ->
                     text.startsWith("Base ·") || text == "Base / Car"
@@ -172,13 +181,13 @@ class Wave5UxAndVoiceTest {
                     text.startsWith("Base ·") || text == "Base / Car"
                 }
                 waitUntilAccessibilityGone(timeoutMs = 2_500L) { text ->
-                    text == "Route here" || text == "Route anyway"
+                    text == "Route here" || text == "Route to Lift" || text == "Route anyway"
                 }
 
                 // 4. Tap map and trigger Avoid -> AvoidUndoSnackbar (UNDO 5s) exclusively replaces Base 1A pill
                 tapPoint(screenWidth * 0.5f, screenHeight * 0.45f)
                 waitForAccessibilityNodeMatching(timeoutMs = 8_000L) { text ->
-                    text == "Route here" || text == "Route anyway"
+                    text == "Route here" || text == "Route to Lift" || text == "Route anyway"
                 }
                 val avoidBtn = findAllAccessibilityNodes().firstOrNull { it.text?.toString() == "Avoid" }
                 if (avoidBtn != null) {

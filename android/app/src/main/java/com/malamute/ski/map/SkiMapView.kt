@@ -228,7 +228,11 @@ private const val SRC_AVOIDED_EDGES = "avoided-edges-source"
 private const val SRC_ALT_ROUTES = "alt-routes-source"
 private const val SRC_ACTIVE_ROUTE = "active-route-source"
 private const val SRC_ROUTE_PINS = "route-pins-source"
+internal const val SRC_BREADCRUMBS = "breadcrumbs-source"
 
+internal const val LAYER_BREADCRUMBS_CASING = "breadcrumbs-casing"
+internal const val LAYER_BREADCRUMBS_THREAD = "breadcrumbs-thread"
+internal const val LAYER_BREADCRUMBS_BEADS = "breadcrumbs-beads"
 private const val LAYER_CLOSED_BACKING = "closed-edges-backing"
 private const val LAYER_CLOSED_HATCH = "closed-edges-hatch"
 private const val LAYER_CLOSED_BADGE = "closed-edges-badge"
@@ -273,6 +277,7 @@ private const val IMG_ROUTE_CHEVRON = "route-chevron"
 private const val IMG_DEST_PIN = "dest-pin"
 private const val IMG_ORIGIN_PUCK = "origin-puck"
 private const val IMG_ORIGIN_PUCK_DIR = "origin-puck-dir"
+internal const val IMG_BREADCRUMB_BEAD = "breadcrumb-bead"
 
 private const val IMG_POI_LODGE = "poi-lodge"
 private const val IMG_POI_PATROL = "poi-patrol"
@@ -541,7 +546,9 @@ fun SkiMapView(
     showDifficultyOnRoute: Boolean = true,
     dimOffRouteTrails: Boolean = true,
     activeStepIndex: Int? = null,
-    unitSystem: UnitSystem = UnitSystem.METRIC
+    unitSystem: UnitSystem = UnitSystem.METRIC,
+    breadcrumbFeatures: FeatureCollection? = null,
+    showBreadcrumbs: Boolean = true
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -564,6 +571,8 @@ fun SkiMapView(
     val latestDimOffRouteTrails by rememberUpdatedState(dimOffRouteTrails)
     val latestActiveStepIndex by rememberUpdatedState(activeStepIndex)
     val latestUnitSystem by rememberUpdatedState(unitSystem)
+    val latestBreadcrumbFeatures by rememberUpdatedState(breadcrumbFeatures)
+    val latestShowBreadcrumbs by rememberUpdatedState(showBreadcrumbs)
     val latestOnCameraModeChange by rememberUpdatedState(onCameraModeChange)
     val latestOnFeatureTap by rememberUpdatedState(onMapFeatureTap)
     val latestGesturesLocked by rememberUpdatedState(gesturesLocked)
@@ -924,6 +933,11 @@ fun SkiMapView(
                 pinnedLocation = latestPinnedLocation,
                 userLocation = latestUserLocation,
                 userBearingDeg = latestUserBearingDeg
+            )
+            updateBreadcrumbsSource(
+                style = style,
+                showBreadcrumbs = latestShowBreadcrumbs,
+                features = latestBreadcrumbFeatures
             )
             applyRouteFocusToSkiVector(style, focusKey)
             applyLiveUnitSystemToStyle(style, latestUnitSystem)
@@ -1303,6 +1317,26 @@ fun SkiMapView(
                 pinnedLocation = pinnedLocation,
                 userLocation = userLocation,
                 userBearingDeg = userBearingDeg
+            )
+        }
+    }
+
+    LaunchedEffect(mapLibreMap, styleGeneration, showBreadcrumbs, breadcrumbFeatures) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (styleGeneration == 0) return@LaunchedEffect
+        map.getStyle { style ->
+            if (destroyed.get() || !style.isFullyLoaded) return@getStyle
+            ensureOverlayLayers(
+                style = style,
+                context = context,
+                lightingMode = latestLightingMode,
+                gradingSystem = activeGradingSystem,
+                showDifficultyOnRoute = latestShowDifficultyOnRoute
+            )
+            updateBreadcrumbsSource(
+                style = style,
+                showBreadcrumbs = showBreadcrumbs,
+                features = breadcrumbFeatures
             )
         }
     }
@@ -2425,7 +2459,8 @@ private fun styleSpriteBuilders(
         IMG_ROUTE_CHEVRON to { drawRouteChevronBitmap(density, lightingMode) },
         IMG_DEST_PIN to { drawDestPinBitmap(context, density, lightingMode) },
         IMG_ORIGIN_PUCK to { drawOriginPuckBitmap(density, lightingMode) },
-        IMG_ORIGIN_PUCK_DIR to { drawOriginPuckDirBitmap(density, lightingMode) }
+        IMG_ORIGIN_PUCK_DIR to { drawOriginPuckDirBitmap(density, lightingMode) },
+        IMG_BREADCRUMB_BEAD to { drawBreadcrumbBeadBitmap(density, lightingMode) }
     )
     for ((id, cat) in PLATED_POI_SPRITE_IDS) {
         map[id] = { drawPlatedPoiBitmap(context, density, cat, lightingMode) }
@@ -2499,6 +2534,23 @@ private fun activeLiftCoreHexFor(lightingMode: MapLightingMode): String = when (
 private fun activeLiftLabelHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
     MapLightingMode.DAYLIGHT -> "#9E1444"
     MapLightingMode.FLAT_LIGHT, MapLightingMode.AERIAL -> "#FFA3C2"
+}
+
+private fun breadcrumbTealHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#006D75"
+    MapLightingMode.FLAT_LIGHT -> "#1ED4D8"
+    MapLightingMode.AERIAL -> "#2CE6D8"
+}
+
+private fun breadcrumbHaloHexFor(lightingMode: MapLightingMode): String = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> "#FFFFFF"
+    MapLightingMode.FLAT_LIGHT, MapLightingMode.AERIAL -> "#0B1017"
+}
+
+private fun breadcrumbCasingOpacityMultiplier(lightingMode: MapLightingMode): Float = when (lightingMode) {
+    MapLightingMode.DAYLIGHT -> 0.72f
+    MapLightingMode.FLAT_LIGHT -> 0.85f
+    MapLightingMode.AERIAL -> 0.90f
 }
 
 private fun buildRouteDifficultyColorExpression(
@@ -2625,6 +2677,9 @@ private fun ensureOverlayLayers(
         }
     }
 
+    if (style.getSource(SRC_BREADCRUMBS) == null) {
+        style.addSource(GeoJsonSource(SRC_BREADCRUMBS, FeatureCollection.fromFeatures(emptyArray())))
+    }
     if (style.getSource(SRC_CLOSED_EDGES) == null) {
         style.addSource(GeoJsonSource(SRC_CLOSED_EDGES, FeatureCollection.fromFeatures(emptyArray())))
     }
@@ -2715,6 +2770,88 @@ private fun ensureOverlayLayers(
     val collarHex = collarHexFor(lightingMode)
     val isDaylight = lightingMode == MapLightingMode.DAYLIGHT
     val isAerial = lightingMode == MapLightingMode.AERIAL
+    val breadcrumbCasingMul = breadcrumbCasingOpacityMultiplier(lightingMode)
+
+    // 0. Daily location breadcrumbs (strictly above lifts-arrows / runs-stroke, below closed/avoid/route/labels)
+    addUnderLabelLayer(
+        LineLayer(LAYER_BREADCRUMBS_CASING, SRC_BREADCRUMBS).withProperties(
+            PropertyFactory.visibility(Property.NONE),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            PropertyFactory.lineColor(AndroidColor.parseColor(breadcrumbHaloHexFor(lightingMode))),
+            PropertyFactory.lineWidth(
+                Expression.interpolate(
+                    Expression.linear(),
+                    Expression.zoom(),
+                    Expression.stop(11f, 2.8f),
+                    Expression.stop(13f, 3.4f),
+                    Expression.stop(15f, 4.2f),
+                    Expression.stop(17f, 5.0f)
+                )
+            ),
+            PropertyFactory.lineOpacity(
+                Expression.product(
+                    Expression.coalesce(Expression.get("thread_opacity"), Expression.literal(0.55f)),
+                    Expression.literal(breadcrumbCasingMul)
+                )
+            )
+        )
+    )
+    addUnderLabelLayer(
+        LineLayer(LAYER_BREADCRUMBS_THREAD, SRC_BREADCRUMBS).withProperties(
+            PropertyFactory.visibility(Property.NONE),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            PropertyFactory.lineColor(AndroidColor.parseColor(breadcrumbTealHexFor(lightingMode))),
+            PropertyFactory.lineWidth(
+                Expression.interpolate(
+                    Expression.linear(),
+                    Expression.zoom(),
+                    Expression.stop(11f, 1.2f),
+                    Expression.stop(13f, 1.6f),
+                    Expression.stop(15f, 2.0f),
+                    Expression.stop(17f, 2.5f)
+                )
+            ),
+            PropertyFactory.lineOpacity(
+                Expression.coalesce(Expression.get("thread_opacity"), Expression.literal(0.55f))
+            )
+        )
+    )
+    addUnderLabelLayer(
+        SymbolLayer(LAYER_BREADCRUMBS_BEADS, SRC_BREADCRUMBS).withProperties(
+            PropertyFactory.visibility(Property.NONE),
+            PropertyFactory.iconImage(IMG_BREADCRUMB_BEAD),
+            PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_LINE),
+            PropertyFactory.iconAllowOverlap(true),
+            PropertyFactory.iconIgnorePlacement(true),
+            PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+            PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+            PropertyFactory.iconSize(
+                Expression.interpolate(
+                    Expression.linear(),
+                    Expression.zoom(),
+                    Expression.stop(11f, 0.54f),
+                    Expression.stop(13f, 0.70f),
+                    Expression.stop(15f, 0.86f),
+                    Expression.stop(17f, 1.00f)
+                )
+            ),
+            PropertyFactory.symbolSpacing(
+                Expression.interpolate(
+                    Expression.linear(),
+                    Expression.zoom(),
+                    Expression.stop(11f, 10f),
+                    Expression.stop(13f, 13f),
+                    Expression.stop(15f, 16f),
+                    Expression.stop(17f, 20f)
+                )
+            ),
+            PropertyFactory.iconOpacity(
+                Expression.coalesce(Expression.get("recency_opacity"), Expression.literal(1.0f))
+            )
+        )
+    )
 
     // 1. Live closed edges line layers (below bowls-labels)
     addUnderLabelLayer(
@@ -3014,7 +3151,15 @@ private fun applyOverlayThemeColors(
         style.addImage(IMG_DEST_PIN, drawDestPinBitmap(context, density, lightingMode))
         style.addImage(IMG_ORIGIN_PUCK, drawOriginPuckBitmap(density, lightingMode))
         style.addImage(IMG_ORIGIN_PUCK_DIR, drawOriginPuckDirBitmap(density, lightingMode))
+        style.addImage(IMG_BREADCRUMB_BEAD, drawBreadcrumbBeadBitmap(density, lightingMode))
     }
+
+    style.getLayerAs<LineLayer>(LAYER_BREADCRUMBS_CASING)?.setProperties(
+        PropertyFactory.lineColor(AndroidColor.parseColor(breadcrumbHaloHexFor(lightingMode)))
+    )
+    style.getLayerAs<LineLayer>(LAYER_BREADCRUMBS_THREAD)?.setProperties(
+        PropertyFactory.lineColor(AndroidColor.parseColor(breadcrumbTealHexFor(lightingMode)))
+    )
 
     style.getLayerAs<LineLayer>(LAYER_CLOSED_HATCH)?.setProperties(
         PropertyFactory.lineColor(AndroidColor.parseColor(if (isDarkOverlay) "#F25A5A" else "#D92626"))
@@ -3412,6 +3557,33 @@ private fun applyRouteFocusToSkiVector(style: Style, key: RouteFocusKey) {
         style.getLayerAs<SymbolLayer>("runs-moguls-icons")?.setProperties(PropertyFactory.iconOpacity(1.0f))
         style.getLayerAs<SymbolLayer>("runs-lit-icons")?.setProperties(PropertyFactory.iconOpacity(1.0f))
     }
+
+    val breadcrumbScale = if (hasActiveRoute && key.dimOffRouteTrails) 0.72f else 1.0f
+    val casingMul = breadcrumbCasingOpacityMultiplier(key.lightingMode)
+    style.getLayerAs<LineLayer>(LAYER_BREADCRUMBS_CASING)?.setProperties(
+        PropertyFactory.lineOpacity(
+            Expression.product(
+                Expression.coalesce(Expression.get("thread_opacity"), Expression.literal(0.55f)),
+                Expression.literal(casingMul * breadcrumbScale)
+            )
+        )
+    )
+    style.getLayerAs<LineLayer>(LAYER_BREADCRUMBS_THREAD)?.setProperties(
+        PropertyFactory.lineOpacity(
+            Expression.product(
+                Expression.coalesce(Expression.get("thread_opacity"), Expression.literal(0.55f)),
+                Expression.literal(breadcrumbScale)
+            )
+        )
+    )
+    style.getLayerAs<SymbolLayer>(LAYER_BREADCRUMBS_BEADS)?.setProperties(
+        PropertyFactory.iconOpacity(
+            Expression.product(
+                Expression.coalesce(Expression.get("recency_opacity"), Expression.literal(1.0f)),
+                Expression.literal(breadcrumbScale)
+            )
+        )
+    )
 }
 
 internal fun buildContourLabelTextExpression(unitSystem: UnitSystem): Expression = when (unitSystem) {
@@ -3716,6 +3888,22 @@ private fun updateRoutePinsSource(
     }
     style.getSourceAs<GeoJsonSource>(SRC_ROUTE_PINS)
         ?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
+}
+
+private fun updateBreadcrumbsSource(
+    style: Style,
+    showBreadcrumbs: Boolean,
+    features: FeatureCollection?
+) {
+    val featureList = features?.features().orEmpty()
+    val visible = showBreadcrumbs && featureList.isNotEmpty()
+    style.getSourceAs<GeoJsonSource>(SRC_BREADCRUMBS)?.setGeoJson(
+        if (visible && features != null) features else FeatureCollection.fromFeatures(emptyArray())
+    )
+    val visProp = PropertyFactory.visibility(if (visible) Property.VISIBLE else Property.NONE)
+    style.getLayer(LAYER_BREADCRUMBS_CASING)?.setProperties(visProp)
+    style.getLayer(LAYER_BREADCRUMBS_THREAD)?.setProperties(visProp)
+    style.getLayer(LAYER_BREADCRUMBS_BEADS)?.setProperties(visProp)
 }
 
 private fun appendEntityOverlayFeatures(
@@ -4696,6 +4884,30 @@ private fun drawOriginPuckDirBitmap(density: Float, lightingMode: MapLightingMod
         style = Paint.Style.FILL
     }
     canvas.drawPath(arrow, arrowFillPaint)
+    return bitmap
+}
+
+/**
+ * Draws a 10x10 dp circular breadcrumb bead sprite: 5.0 dp outer keyline halo (#FFFFFF / #0B1017)
+ * framing a 2.9 dp inner Glacier Teal circle.
+ */
+internal fun drawBreadcrumbBeadBitmap(density: Float, lightingMode: MapLightingMode): Bitmap {
+    val size = (10f * density).roundToInt().coerceAtLeast(10)
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val c = size / 2f
+
+    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(breadcrumbHaloHexFor(lightingMode))
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(c, c, size * 0.5f, haloPaint)
+
+    val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(breadcrumbTealHexFor(lightingMode))
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(c, c, (2.9f * density).coerceAtMost(size * 0.42f), corePaint)
     return bitmap
 }
 

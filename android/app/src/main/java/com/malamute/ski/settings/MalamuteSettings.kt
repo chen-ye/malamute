@@ -30,7 +30,9 @@ data class MalamuteSettings(
     val defaultSimSpeed: Double = 1.0,
     val worldBasemapEnabled: Boolean = true,
     val showDifficultyOnRoute: Boolean = true,
-    val dimOffRouteTrails: Boolean = true
+    val dimOffRouteTrails: Boolean = true,
+    val pocketTrackingEnabled: Boolean = false,
+    val showBreadcrumbs: Boolean = true
 ) {
     companion object {
         const val DEFAULT_MANIFEST_URL =
@@ -74,8 +76,17 @@ class MalamutePreferencesStore(context: Context) {
             defaultSimSpeed = defaultSimSpeed,
             worldBasemapEnabled = prefs.getBoolean(KEY_WORLD_BASEMAP_ENABLED, true),
             showDifficultyOnRoute = prefs.getBoolean(KEY_SHOW_DIFFICULTY_ON_ROUTE, true),
-            dimOffRouteTrails = prefs.getBoolean(KEY_DIM_OFF_ROUTE_TRAILS, true)
+            dimOffRouteTrails = prefs.getBoolean(KEY_DIM_OFF_ROUTE_TRAILS, true),
+            pocketTrackingEnabled = prefs.getBoolean(KEY_POCKET_TRACKING_ENABLED, false),
+            showBreadcrumbs = prefs.getBoolean(KEY_SHOW_BREADCRUMBS, true)
         )
+    }
+
+    fun hasPromptedLocationOnStart(): Boolean =
+        prefs.getBoolean(KEY_PROMPTED_LOCATION_ON_START, false)
+
+    fun markLocationPromptedOnStart() {
+        prefs.edit().putBoolean(KEY_PROMPTED_LOCATION_ON_START, true).apply()
     }
 
     fun save(settings: MalamuteSettings) {
@@ -93,6 +104,8 @@ class MalamutePreferencesStore(context: Context) {
             .putBoolean(KEY_WORLD_BASEMAP_ENABLED, settings.worldBasemapEnabled)
             .putBoolean(KEY_SHOW_DIFFICULTY_ON_ROUTE, settings.showDifficultyOnRoute)
             .putBoolean(KEY_DIM_OFF_ROUTE_TRAILS, settings.dimOffRouteTrails)
+            .putBoolean(KEY_POCKET_TRACKING_ENABLED, settings.pocketTrackingEnabled)
+            .putBoolean(KEY_SHOW_BREADCRUMBS, settings.showBreadcrumbs)
             .apply()
     }
 
@@ -151,6 +164,9 @@ class MalamutePreferencesStore(context: Context) {
         private const val KEY_WORLD_BASEMAP_ENABLED = "world_basemap_enabled"
         private const val KEY_SHOW_DIFFICULTY_ON_ROUTE = "show_difficulty_on_route"
         private const val KEY_DIM_OFF_ROUTE_TRAILS = "dim_off_route_trails"
+        private const val KEY_POCKET_TRACKING_ENABLED = "pocket_tracking_enabled"
+        private const val KEY_SHOW_BREADCRUMBS = "show_breadcrumbs"
+        private const val KEY_PROMPTED_LOCATION_ON_START = "prompted_location_on_start"
 
         private const val KEY_RIDER_TYPE = "rider_type"
         private const val KEY_MAX_DIFFICULTY = "max_difficulty"

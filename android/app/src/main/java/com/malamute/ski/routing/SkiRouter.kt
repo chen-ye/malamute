@@ -30,6 +30,10 @@ object SkiRouter {
         profile: RiderProfile = RiderProfile(),
         overlay: GraphOverlay = GraphOverlay()
     ): RouteSearchResult {
+        if (destination is RouteDestination.LiftLapTarget) {
+            return routeLiftLap(graph, origin, destination, profile, overlay)
+        }
+
         val split = VirtualEdgeSplitter.prepareSplitQuery(graph, origin, destination, overlay)
         if (split.failureReason != null) {
             return RouteSearchResult(routes = emptyList(), failureReason = split.failureReason)
@@ -77,6 +81,248 @@ object SkiRouter {
             )
         }
         return RouteSearchResult(routes = routes)
+    }
+
+    private fun routeLiftLap(
+        graph: SkiGraph,
+        origin: RouteOrigin,
+        destination: RouteDestination.LiftLapTarget,
+        profile: RiderProfile,
+        overlay: GraphOverlay
+    ): RouteSearchResult {
+        val endpoints = VirtualEdgeSplitter.resolveLiftLapEndpoints(graph, destination.liftEntityId)
+            ?: return RouteSearchResult(
+                routes = emptyList(),
+                failureReason = "Destination ${destination.label} has no routable graph node"
+            )
+        val blockedId = endpoints.chainEntityIds.firstOrNull { overlay.isBlocked(it) }
+        if (blockedId != null) {
+            val reason = if (overlay.isLiveClosed(blockedId)) {
+                "${destination.label} is closed by resort"
+            } else {
+                "${destination.label} is currently avoided"
+            }
+            return RouteSearchResult(routes = emptyList(), failureReason = reason)
+        }
+
+        val summitNodeIdx = endpoints.summitNodeIndex
+        val baseNodeIdx = endpoints.baseNodeIndex
+        if (summitNodeIdx == baseNodeIdx) {
+            return RouteSearchResult(
+                routes = emptyList(),
+                failureReason = "No connected route available to ${destination.label}"
+            )
+        }
+
+        val leg1Split = VirtualEdgeSplitter.prepareSplitQueryToNodeIndex(
+            graph = graph,
+            origin = origin,
+            destNodeIndex = summitNodeIdx,
+            destLabel = destination.label,
+            overlay = overlay
+        )
+        if (leg1Split.failureReason != null) {
+            return RouteSearchResult(routes = emptyList(), failureReason = leg1Split.failureReason)
+        }
+
+        val summitNode = graph.nodes[summitNodeIdx]
+        val baseNode = graph.nodes[baseNodeIdx]
+        val leg2Split = VirtualEdgeSplitter.prepareSplitQueryToNodeIndex(
+            graph = graph,
+            origin = RouteOrigin.GraphNodeOrigin(summitNode.nodeId),
+            destNodeIndex = baseNodeIdx,
+            destLabel = destination.label,
+            overlay = overlay
+        )
+        if (leg2Split.failureReason != null) {
+            return RouteSearchResult(routes = emptyList(), failureReason = leg2Split.failureReason)
+        }
+
+        val routesBySemanticKey = LinkedHashMap<List<String>, SkiRoute>(3)
+        val orderedKeys = ArrayList<List<String>>(3)
+        val strategies = listOf(
+            RouteTradeOff.FASTEST,
+            RouteTradeOff.EASIER,
+            RouteTradeOff.FEWEST_LIFTS
+        )
+
+        for (tradeOff in strategies) {
+            val combined = solveLapCompositeForStrategy(
+                graph = graph,
+                leg1Split = leg1Split,
+                leg2Split = leg2Split,
+                tradeOff = tradeOff,
+                profile = profile,
+                overlay = overlay,
+                forbiddenDescentLiftEntityIds = endpoints.chainEntityIds
+            ) ?: continue
+
+            val built = RouteStepBuilder.buildRoute(
+                graph = graph,
+                tradeOff = tradeOff,
+                destinationLabel = destination.label,
+                segments = combined,
+                fallbackEndPoint = com.malamute.ski.graph.GeoPoint(baseNode.lat, baseNode.lon),
+                profile = profile,
+                overlay = overlay
+            )
+            val key = built.semanticRouteSignature
+            val existing = routesBySemanticKey[key]
+            if (existing == null) {
+                routesBySemanticKey[key] = built.copy(matchedTradeOffs = listOf(tradeOff))
+                orderedKeys.add(key)
+            } else {
+                val mergedMatched = (existing.matchedTradeOffs + tradeOff).distinct()
+                routesBySemanticKey[key] = existing.copy(matchedTradeOffs = mergedMatched)
+            }
+        }
+        val routes = orderedKeys.mapNotNull { routesBySemanticKey[it] }
+        if (routes.isEmpty()) {
+            return RouteSearchResult(
+                routes = emptyList(),
+                failureReason = diagnoseEmptyLiftLapReason(
+                    graph = graph,
+                    origin = origin,
+                    destination = destination,
+                    endpoints = endpoints,
+                    leg1Split = leg1Split,
+                    leg2Split = leg2Split,
+                    profile = profile,
+                    overlay = overlay
+                )
+            )
+        }
+        return RouteSearchResult(routes = routes)
+    }
+
+    private fun solveLapCompositeForStrategy(
+        graph: SkiGraph,
+        leg1Split: SplitGraphQuery,
+        leg2Split: SplitGraphQuery,
+        tradeOff: RouteTradeOff,
+        profile: RiderProfile,
+        overlay: GraphOverlay,
+        forbiddenDescentLiftEntityIds: Set<String>
+    ): List<TraversedSegment>? {
+        val summitIdx = leg1Split.destNodeIndexExact
+        val alreadyAtSummit = summitIdx != null && leg1Split.originNodeIndexExact == summitIdx
+
+        if (tradeOff == RouteTradeOff.EASIER) {
+            val candidateCaps = DifficultyTier.selectableFor(graph.manifest.grading_system)
+                .filter { it.rank <= profile.maxDifficulty.rank }
+                .sortedBy { it.rank }
+            for (cap in candidateCaps) {
+                val capped = profile.copy(maxDifficulty = cap)
+                val leg1 = if (alreadyAtSummit) {
+                    emptyList()
+                } else {
+                    solveSingleStrategy(graph, leg1Split, RouteTradeOff.EASIER, capped, overlay) ?: continue
+                }
+                val leg2 = solveSingleStrategy(
+                    graph,
+                    leg2Split,
+                    RouteTradeOff.EASIER,
+                    capped,
+                    overlay,
+                    forbiddenLiftEntityIds = forbiddenDescentLiftEntityIds
+                ) ?: continue
+                return leg1 + leg2
+            }
+        }
+
+        val leg1 = if (alreadyAtSummit) {
+            emptyList()
+        } else {
+            solveSingleStrategy(graph, leg1Split, tradeOff, profile, overlay) ?: return null
+        }
+        val leg2 = solveSingleStrategy(
+            graph,
+            leg2Split,
+            tradeOff,
+            profile,
+            overlay,
+            forbiddenLiftEntityIds = forbiddenDescentLiftEntityIds
+        ) ?: return null
+        return leg1 + leg2
+    }
+
+    private fun diagnoseEmptyLiftLapReason(
+        graph: SkiGraph,
+        origin: RouteOrigin,
+        destination: RouteDestination.LiftLapTarget,
+        endpoints: VirtualEdgeSplitter.LiftLapEndpoints,
+        leg1Split: SplitGraphQuery,
+        leg2Split: SplitGraphQuery,
+        profile: RiderProfile,
+        overlay: GraphOverlay
+    ): String {
+        val uncappedProfile = profile.copy(maxDifficulty = DifficultyTier.DOUBLE_BLACK)
+        if (profile.maxDifficulty != DifficultyTier.DOUBLE_BLACK &&
+            solveLapCompositeForStrategy(
+                graph, leg1Split, leg2Split, RouteTradeOff.FASTEST, uncappedProfile, overlay, endpoints.chainEntityIds
+            ) != null
+        ) {
+            val effectiveCap = if (profile.maxDifficulty == DifficultyTier.RED &&
+                graph.manifest.grading_system == GradingSystem.NA
+            ) {
+                DifficultyTier.BLUE
+            } else {
+                profile.maxDifficulty
+            }
+            return "No open route within ${effectiveCap.displayLabel} difficulty cap"
+        }
+
+        if (overlay.avoidedEntityIds.isNotEmpty()) {
+            val noAvoidsOverlay = overlay.withoutAllAvoided()
+            val blockedAfter = endpoints.chainEntityIds.any { noAvoidsOverlay.isBlocked(it) }
+            if (!blockedAfter) {
+                val s1 = VirtualEdgeSplitter.prepareSplitQueryToNodeIndex(
+                    graph, origin, endpoints.summitNodeIndex, destination.label, noAvoidsOverlay
+                )
+                val s2 = VirtualEdgeSplitter.prepareSplitQueryToNodeIndex(
+                    graph, RouteOrigin.GraphNodeOrigin(graph.nodes[endpoints.summitNodeIndex].nodeId),
+                    endpoints.baseNodeIndex, destination.label, noAvoidsOverlay
+                )
+                if (s1.failureReason == null && s2.failureReason == null) {
+                    if (solveLapCompositeForStrategy(
+                            graph, s1, s2, RouteTradeOff.FASTEST, profile, noAvoidsOverlay, endpoints.chainEntityIds
+                        ) != null ||
+                        (profile.maxDifficulty != DifficultyTier.DOUBLE_BLACK &&
+                            solveLapCompositeForStrategy(
+                                graph, s1, s2, RouteTradeOff.FASTEST, uncappedProfile, noAvoidsOverlay, endpoints.chainEntityIds
+                            ) != null)
+                    ) {
+                        return "No open route with current avoided runs"
+                    }
+                }
+            }
+        }
+
+        if (overlay.liveClosedEntityIds.isNotEmpty()) {
+            val clearOverlay = GraphOverlay()
+            val s1 = VirtualEdgeSplitter.prepareSplitQueryToNodeIndex(
+                graph, origin, endpoints.summitNodeIndex, destination.label, clearOverlay
+            )
+            val s2 = VirtualEdgeSplitter.prepareSplitQueryToNodeIndex(
+                graph, RouteOrigin.GraphNodeOrigin(graph.nodes[endpoints.summitNodeIndex].nodeId),
+                endpoints.baseNodeIndex, destination.label, clearOverlay
+            )
+            if (s1.failureReason == null && s2.failureReason == null) {
+                if (solveLapCompositeForStrategy(
+                        graph, s1, s2, RouteTradeOff.FASTEST, profile, clearOverlay, endpoints.chainEntityIds
+                    ) != null ||
+                    (profile.maxDifficulty != DifficultyTier.DOUBLE_BLACK &&
+                        solveLapCompositeForStrategy(
+                            graph, s1, s2, RouteTradeOff.FASTEST, uncappedProfile, clearOverlay, endpoints.chainEntityIds
+                        ) != null)
+                ) {
+                    return "No open route due to resort closures"
+                }
+            }
+        }
+
+        val label = destination.label.ifBlank { "destination" }
+        return "No connected route available to $label"
     }
 
     private fun diagnoseEmptyRouteReason(
@@ -248,8 +494,16 @@ object SkiRouter {
         profile: RiderProfile,
         overlay: GraphOverlay,
         forcedMidLiftCabinNodeIdx: Int?,
-        forcedMidLiftEntityIds: Set<String>
+        forcedMidLiftEntityIds: Set<String>,
+        forbiddenLiftEntityIds: Set<String> = emptySet()
     ): Boolean {
+        if (forbiddenLiftEntityIds.isNotEmpty() &&
+            edge.edgeKind.isLiftFamily &&
+            edge.logicalEntityId in forbiddenLiftEntityIds
+        ) {
+            return false
+        }
+
         val allowForcedAlight = forcedMidLiftCabinNodeIdx != null &&
             edge.edgeKind == EdgeKind.LIFT_ALIGHT &&
             edge.fromIndex == forcedMidLiftCabinNodeIdx &&
@@ -329,7 +583,8 @@ object SkiRouter {
         split: SplitGraphQuery,
         tradeOff: RouteTradeOff,
         profile: RiderProfile,
-        overlay: GraphOverlay
+        overlay: GraphOverlay,
+        forbiddenLiftEntityIds: Set<String> = emptySet()
     ): List<TraversedSegment>? {
         val nCount = graph.nodeCount
         if (nCount == 0) return null
@@ -338,7 +593,7 @@ object SkiRouter {
         var bestDirectCost = Double.POSITIVE_INFINITY
         var bestDirectEdge: DirectVirtualEdge? = null
         for (de in split.directEdges) {
-            if (!isEdgePermitted(graph, de.baseEdge, profile, overlay, null, emptySet())) continue
+            if (!isEdgePermitted(graph, de.baseEdge, profile, overlay, null, emptySet(), forbiddenLiftEntityIds)) continue
             val (_, baseCost) = computeEdgeEtaAndCost(
                 graph,
                 de.baseEdge,
@@ -569,7 +824,8 @@ object SkiRouter {
                         profile,
                         overlay,
                         split.forcedMidLiftCabinNodeIdx,
-                        split.forcedMidLiftEntityIds
+                        split.forcedMidLiftEntityIds,
+                        forbiddenLiftEntityIds
                     )
                 ) {
                     continue

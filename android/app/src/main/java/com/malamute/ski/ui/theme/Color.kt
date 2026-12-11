@@ -109,4 +109,9 @@ object MalamuteColors {
     val ChipSafetyBgNight = Color(0xFF3B1518)
     val ChipSafetyBorderNight = Color(0xFF7F1D1D)
     val ChipSafetyInkNight = Color(0xFFFCA5A5)
+
+    // Location Breadcrumbs (Alpine Glacier Teal)
+    val BreadcrumbTealDay = Color(0xFF006D75)
+    val BreadcrumbTealNight = Color(0xFF1ED4D8)
+    val BreadcrumbTealAerial = Color(0xFF2CE6D8)
 }

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -274,7 +275,7 @@ fun NavigationScreen(
     val density = LocalDensity.current
 
     val activeHint = if (localHoldHintVisible) {
-        "Hold 0.7s to end navigation"
+        if (snapshot.isLapMode) "Hold 0.7s to end lap" else "Hold 0.7s to end navigation"
     } else {
         externalHintMessage
     }
@@ -429,6 +430,9 @@ fun NavigationScreen(
                                             destinationLabel = snapshot.destinationLabel,
                                             gradingSystem = gradingSystem,
                                             isNight = isNight,
+                                            isLapMode = snapshot.isLapMode,
+                                            lapLiftName = snapshot.lapLiftName,
+                                            isOnLappedLiftChain = snapshot.isOnLappedLiftChain,
                                             modifier = if (canExpandQuiet) {
                                                 Modifier.clickable(
                                                     onClickLabel = if (isStepsExpanded) "Collapse route steps" else "Expand route steps"
@@ -483,7 +487,7 @@ fun NavigationScreen(
                                                 .fillMaxWidth()
                                                 .padding(start = 16.dp, end = 14.dp, top = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Text(
                                                 text = turnVerb,
@@ -501,6 +505,12 @@ fun NavigationScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
+                                            if (snapshot.isLapMode) {
+                                                LapModeBadge(
+                                                    lapLiftName = snapshot.lapLiftName,
+                                                    isNight = isNight
+                                                )
+                                            }
                                             if (canExpandSteps && navSessionMode != NavSessionMode.STEP_PREVIEW) {
                                                 Icon(
                                                     imageVector = if (isStepsExpanded) {
@@ -680,6 +690,37 @@ fun NavigationScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.padding(start = 80.dp, end = 16.dp, bottom = 10.dp)
                                             )
+                                        } else if (snapshot.isLapMode &&
+                                            snapshot.isQuietLineSwitchActive &&
+                                            snapshot.lapLiftName.isNotBlank()
+                                        ) {
+                                            val alpenglowOnContainer = if (isNight) {
+                                                MalamuteColors.AlpenglowOnContainerNight
+                                            } else {
+                                                MalamuteColors.AlpenglowOnContainer
+                                            }
+                                            Row(
+                                                modifier = Modifier.padding(start = 80.dp, end = 16.dp, bottom = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Loop,
+                                                    contentDescription = null,
+                                                    tint = alpenglowOnContainer,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "Line updated · back to ${snapshot.lapLiftName}",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = 12.5.sp,
+                                                        lineHeight = 16.sp
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = if (density.fontScale >= 1.2f) 2 else 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1021,6 +1062,7 @@ fun NavigationScreen(
                     StartNavGlovePad(
                         alpenglowColor = alpenglowColor,
                         isNight = isNight,
+                        isLapMode = snapshot.isLapMode,
                         reduceMotion = reduceMotion,
                         onClick = onStartNavFromStepPreview
                     )
@@ -1112,6 +1154,7 @@ fun NavigationScreen(
                         )
                         HoldToEndGlovePad(
                             isNight = isNight,
+                            isLapMode = snapshot.isLapMode,
                             reduceMotion = reduceMotion,
                             onShortTap = { localHoldHintVisible = true },
                             onConfirmedHold = onEndNavigation,
@@ -1391,6 +1434,58 @@ private fun SimTransportFooter(
 }
 
 @Composable
+internal fun LapModeBadge(
+    lapLiftName: String,
+    isNight: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (isNight) MalamuteColors.AlpenglowContainerNight else MalamuteColors.AlpenglowContainer
+    val borderColor = if (isNight) {
+        MalamuteColors.AlpenglowNight.copy(alpha = 0.55f)
+    } else {
+        MalamuteColors.AlpenglowPrimary.copy(alpha = 0.45f)
+    }
+    val ink = if (isNight) MalamuteColors.AlpenglowOnContainerNight else MalamuteColors.AlpenglowOnContainer
+    val a11yDescription = if (lapLiftName.isNotBlank()) {
+        "Lap mode active on $lapLiftName"
+    } else {
+        "Lap mode active"
+    }
+    Surface(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = a11yDescription
+        },
+        shape = CircleShape,
+        color = bg,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Loop,
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = "LAP",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.05.em
+                ),
+                color = ink,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChairliftQuietModeContent(
     liftMeta: SkiStepMeta,
     nextMeta: SkiStepMeta?,
@@ -1400,7 +1495,10 @@ private fun ChairliftQuietModeContent(
     destinationLabel: String,
     gradingSystem: GradingSystem,
     isNight: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLapMode: Boolean = false,
+    lapLiftName: String = "",
+    isOnLappedLiftChain: Boolean = true
 ) {
     val surfaceColor = MaterialTheme.colorScheme.surface
     val subbarColor = if (isNight) MalamuteColors.NightSubbar else MalamuteColors.PorcelainSubbar
@@ -1416,20 +1514,18 @@ private fun ChairliftQuietModeContent(
         SkiManeuverModifier.RIGHT, SkiManeuverModifier.SLIGHT_RIGHT, SkiManeuverModifier.SHARP_RIGHT -> "UNLOAD RIGHT"
         else -> "UNLOAD AHEAD"
     }
-    val unloadTarget = nextMeta?.name?.takeUnless { RouteStepBuilder.isUnnamedEntity(it) }
-        ?: liftMeta.maneuver.nextTitle?.takeUnless { RouteStepBuilder.isUnnamedEntity(it) }
-        ?: destinationLabel.ifBlank { "Summit" }
-    val (unloadDiff, unloadPisteRef) = run {
-        val steps = activeSkiRoute?.steps.orEmpty()
-        val liftIdx = steps.indexOfFirst { it.stepId == liftMeta.stepId }
-        if (liftIdx >= 0) {
-            resolveDownstreamBadgeStep(steps, liftIdx + 1)
-        } else if (nextMeta != null && nextMeta.kind != StepKind.ARRIVE && nextMeta.kind != StepKind.LIFT && nextMeta.kind != StepKind.WALK && nextMeta.difficulty != RawDifficulty.WALK) {
-            nextMeta.difficulty to nextMeta.pisteRef
-        } else {
-            null to ""
-        }
-    }
+    val unloadDisplay = resolveChairliftQuietUnloadTarget(
+        liftMeta = liftMeta,
+        nextMeta = nextMeta,
+        activeSkiRoute = activeSkiRoute,
+        destinationLabel = destinationLabel,
+        gradingSystem = gradingSystem,
+        isLapMode = isLapMode,
+        lapLiftName = lapLiftName
+    )
+    val unloadTarget = unloadDisplay.targetName
+    val unloadDiff = unloadDisplay.difficulty
+    val unloadPisteRef = unloadDisplay.pisteRef
 
     Column(
         modifier = modifier
@@ -1463,29 +1559,41 @@ private fun ChairliftQuietModeContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Surface(
-                shape = CircleShape,
-                color = quietBg
-            ) {
-                Text(
-                    text = "QUIET MODE",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    ),
-                    color = quietInk,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            if (isLapMode) {
+                LapModeBadge(
+                    lapLiftName = lapLiftName.ifBlank { liftMeta.name },
+                    isNight = isNight
                 )
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = quietBg
+                ) {
+                    Text(
+                        text = "QUIET MODE",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = quietInk,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
 
+        val quietCaption = when {
+            !isLapMode -> "Unload alert ready"
+            isOnLappedLiftChain || lapLiftName.isBlank() -> "Quiet mode · Unload alert ready"
+            else -> "Quiet mode · Returning to $lapLiftName"
+        }
         Text(
-            text = "Unload alert ready",
+            text = quietCaption,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = if (density.fontScale >= 1.2f) 2 else 1,
             overflow = TextOverflow.Ellipsis
         )
 
@@ -1559,6 +1667,7 @@ private fun ChairliftQuietModeContent(
 private fun StartNavGlovePad(
     alpenglowColor: Color,
     isNight: Boolean,
+    isLapMode: Boolean = false,
     reduceMotion: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1573,6 +1682,8 @@ private fun StartNavGlovePad(
         label = "startNavPadScale"
     )
     val haptic = LocalHapticFeedback.current
+    val label = if (isLapMode) "START LAP" else "START NAV"
+    val icon = if (isLapMode) Icons.Default.Loop else Icons.Default.Navigation
 
     Surface(
         modifier = modifier
@@ -1594,14 +1705,14 @@ private fun StartNavGlovePad(
             verticalArrangement = Arrangement.Center
         ) {
             Icon(
-                imageVector = Icons.Default.Navigation,
-                contentDescription = "START NAV",
+                imageVector = icon,
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "START NAV",
+                text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1658,7 +1769,7 @@ private fun ExitStepPreviewGlovePad(
         ) {
             Icon(
                 imageVector = Icons.Default.Close,
-                contentDescription = "EXIT",
+                contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(20.dp)
             )
@@ -1744,7 +1855,7 @@ private fun GlovePadButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier.size(20.dp)
             )
@@ -1767,6 +1878,7 @@ private fun GlovePadButton(
 @Composable
 private fun HoldToEndGlovePad(
     isNight: Boolean,
+    isLapMode: Boolean = false,
     reduceMotion: Boolean = false,
     onShortTap: () -> Unit,
     onConfirmedHold: () -> Unit,
@@ -1794,7 +1906,7 @@ private fun HoldToEndGlovePad(
             .clip(shape)
             .semantics {
                 role = Role.Button
-                contentDescription = "Hold to end navigation"
+                contentDescription = if (isLapMode) "Hold to end lap" else "Hold to end navigation"
                 onLongClick {
                     onConfirmedHold()
                     true
@@ -1854,7 +1966,7 @@ private fun HoldToEndGlovePad(
             ) {
                 Icon(
                     imageVector = Icons.Default.Stop,
-                    contentDescription = "Hold to End Navigation",
+                    contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
@@ -1916,7 +2028,7 @@ private fun ArrivalCompleteBanner(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "Arrived",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(26.dp)
                 )
@@ -2185,3 +2297,140 @@ private fun isClosableStepMeta(meta: SkiStepMeta): Boolean =
 
 private fun isAvoidableEntityId(entityId: String): Boolean =
     entityId.isNotBlank() && !com.malamute.ski.graph.isSyntheticEntityId(entityId)
+
+internal data class QuietUnloadTargetDisplay(
+    val targetName: String,
+    val difficulty: RawDifficulty?,
+    val pisteRef: String
+)
+
+internal fun resolveChairliftQuietUnloadTarget(
+    liftMeta: SkiStepMeta,
+    nextMeta: SkiStepMeta?,
+    activeSkiRoute: com.malamute.ski.routing.SkiRoute?,
+    destinationLabel: String,
+    gradingSystem: GradingSystem,
+    isLapMode: Boolean,
+    lapLiftName: String = ""
+): QuietUnloadTargetDisplay {
+    val steps = activeSkiRoute?.steps.orEmpty()
+    val liftIdx = steps.indexOfFirst { it.stepId == liftMeta.stepId }
+    val afterLiftSteps = if (liftIdx >= 0) steps.drop(liftIdx + 1) else emptyList()
+
+    data class DownstreamCandidate(
+        val kind: StepKind,
+        val name: String,
+        val difficulty: RawDifficulty,
+        val pisteRef: String,
+        val lookaheadName: String?
+    )
+
+    val downstream: DownstreamCandidate? = if (liftIdx >= 0) {
+        afterLiftSteps
+            .firstOrNull { it.kind == StepKind.ARRIVE || (it.kind != StepKind.WALK && it.difficulty != RawDifficulty.WALK) }
+            ?.let { step ->
+                DownstreamCandidate(
+                    kind = step.kind,
+                    name = step.name,
+                    difficulty = step.difficulty,
+                    pisteRef = step.pisteRef,
+                    lookaheadName = step.lookahead?.targetName
+                )
+            }
+    } else {
+        nextMeta
+            ?.takeIf { it.kind == StepKind.ARRIVE || (it.kind != StepKind.WALK && it.difficulty != RawDifficulty.WALK) }
+            ?.let { meta ->
+                DownstreamCandidate(
+                    kind = meta.kind,
+                    name = meta.name,
+                    difficulty = meta.difficulty,
+                    pisteRef = meta.pisteRef,
+                    lookaheadName = meta.lookahead?.targetName
+                )
+            }
+    }
+
+    if (downstream?.kind == StepKind.ARRIVE) {
+        val arriveTarget = destinationLabel.ifBlank {
+            downstream.name.takeUnless { RouteStepBuilder.isUnnamedEntity(it) } ?: "Summit"
+        }
+        return QuietUnloadTargetDisplay(
+            targetName = arriveTarget,
+            difficulty = null,
+            pisteRef = ""
+        )
+    }
+
+    val unloadDiff: RawDifficulty? = when {
+        downstream == null -> null
+        downstream.kind == StepKind.LIFT -> RawDifficulty.LIFT
+        else -> downstream.difficulty
+    }
+    val unloadPisteRef = downstream?.pisteRef.orEmpty()
+
+    if (downstream != null && !RouteStepBuilder.isUnnamedEntity(downstream.name)) {
+        return QuietUnloadTargetDisplay(
+            targetName = RouteStepBuilder.formatEntityDisplayName(
+                name = downstream.name,
+                difficulty = downstream.difficulty,
+                isLift = downstream.kind == StepKind.LIFT,
+                gradingSystem = gradingSystem
+            ),
+            difficulty = unloadDiff,
+            pisteRef = unloadPisteRef
+        )
+    }
+
+    fun isValidLookaheadName(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        if (trimmed.isEmpty() || RouteStepBuilder.isUnnamedEntity(trimmed)) return false
+        if (isLapMode) {
+            if (trimmed.equals(liftMeta.name.trim(), ignoreCase = true)) return false
+            if (lapLiftName.isNotBlank() && trimmed.equals(lapLiftName.trim(), ignoreCase = true)) return false
+        }
+        return true
+    }
+
+    val lookaheadCandidates = buildList {
+        add(liftMeta.lookahead?.targetName)
+        if (liftIdx >= 0) {
+            for (step in afterLiftSteps) {
+                if (step.kind == StepKind.ARRIVE) break
+                if (step.kind == StepKind.WALK || step.difficulty == RawDifficulty.WALK) {
+                    add(step.lookahead?.targetName)
+                } else {
+                    add(step.lookahead?.targetName)
+                    break
+                }
+            }
+        } else {
+            add(nextMeta?.lookahead?.targetName)
+        }
+        add(downstream?.lookaheadName)
+    }
+    val validLookahead = lookaheadCandidates
+        .asSequence()
+        .mapNotNull { it?.trim() }
+        .firstOrNull(::isValidLookaheadName)
+
+    if (validLookahead != null) {
+        return QuietUnloadTargetDisplay(
+            targetName = "Toward $validLookahead",
+            difficulty = unloadDiff,
+            pisteRef = unloadPisteRef
+        )
+    }
+
+    val fallbackName = when {
+        downstream?.kind == StepKind.LIFT -> "Next Lift"
+        unloadDiff != null && unloadDiff != RawDifficulty.WALK && unloadDiff != RawDifficulty.LIFT ->
+            "${unloadDiff.toRiderTier(gradingSystem).displayLabel} Run"
+        else -> "Summit"
+    }
+    return QuietUnloadTargetDisplay(
+        targetName = fallbackName,
+        difficulty = unloadDiff,
+        pisteRef = unloadPisteRef
+    )
+}

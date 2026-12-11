@@ -178,5 +178,10 @@ data class ActiveNavUiSnapshot(
     val userGeoPoint: GeoPoint? = null,
     val userBearingDeg: Double? = null,
     val lastCue: CueEvent? = null,
-    val destinationLabel: String = ""
+    val destinationLabel: String = "",
+    val isLapMode: Boolean = false,
+    val lapLiftName: String = "",
+    val isOnLappedLiftChain: Boolean = false,
+    val isQuietLineSwitchActive: Boolean = false,
+    val lapRolloverCount: Int = 0
 )

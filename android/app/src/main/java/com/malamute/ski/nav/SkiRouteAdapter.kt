@@ -1,5 +1,6 @@
 package com.malamute.ski.nav
 
+import com.malamute.ski.diag.NavDiagnosticsLogger
 import com.malamute.ski.graph.GraphOverlay
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
@@ -15,6 +16,7 @@ import com.malamute.ski.routing.SkiRoute
 import com.malamute.ski.routing.SkiRouteStep
 import com.malamute.ski.routing.SkiRouter
 import com.malamute.ski.routing.StepKind
+import com.malamute.ski.routing.VirtualEdgeSplitter
 import com.stadiamaps.ferrostar.core.AlternativeRouteProcessor
 import com.stadiamaps.ferrostar.core.CustomRouteProvider
 import com.stadiamaps.ferrostar.core.FerrostarCore
@@ -45,10 +47,14 @@ data class AdaptedSkiRoute(
  * serves offline reroutes via [CustomRouteProvider], and maintains a thread-safe
  * Kotlin side-table keyed by step UUID surviving reroutes.
  */
-class SkiRouteAdapter : CustomRouteProvider {
+class SkiRouteAdapter(
+    @Volatile private var motionTracker: RiderMotionTracker? = null,
+    @Volatile private var diagnosticsLogger: NavDiagnosticsLogger? = null
+) : CustomRouteProvider {
     private val stepMetaByUuid = ConcurrentHashMap<String, SkiStepMeta>()
     private val routeByUuid = ConcurrentHashMap<String, SkiRoute>()
     private val routeUuidByFirstStepUuid = ConcurrentHashMap<String, String>()
+    private val quietLineSwitchByRouteUuid = ConcurrentHashMap<String, Boolean>()
 
     @Volatile
     private var graph: SkiGraph? = null
@@ -70,6 +76,26 @@ class SkiRouteAdapter : CustomRouteProvider {
 
     @Volatile
     private var latestAltitudeM: Double? = null
+
+    @Volatile
+    var isOnLapDownhillLeg: Boolean = false
+
+    fun attachSessionCollaborators(
+        tracker: RiderMotionTracker?,
+        logger: NavDiagnosticsLogger?
+    ) {
+        if (tracker != null) this.motionTracker = tracker
+        if (logger != null) this.diagnosticsLogger = logger
+    }
+
+    fun currentOverlay(): GraphOverlay = overlay
+
+    fun currentDestination(): RouteDestination? = destination
+
+    fun currentProfile(): RiderProfile = profile
+
+    fun isQuietLineSwitch(routeUuid: String?): Boolean =
+        if (routeUuid.isNullOrBlank()) false else quietLineSwitchByRouteUuid[routeUuid] == true
 
     fun updateRoutingContext(
         graph: SkiGraph,
@@ -287,33 +313,102 @@ class SkiRouteAdapter : CustomRouteProvider {
         } ?: return emptyList()
 
         val activeMeta = activeStepMeta
-        val origin: RouteOrigin = if (activeMeta?.kind == StepKind.LIFT) {
-            RouteOrigin.MidLift(
+        val motionSnap = motionTracker?.snapshot(g)
+        val matchedLift = motionSnap?.matchedLift
+        val origin: RouteOrigin = when {
+            matchedLift != null -> RouteOrigin.MidLift(
+                liftEntityId = matchedLift.liftEntityId,
+                rideEdgeId = matchedLift.rideEdgeId,
+                lat = userLocation.coordinates.lat,
+                lon = userLocation.coordinates.lng,
+                liftEntityIds = matchedLift.linkedLiftEntityIds
+            )
+            activeMeta?.kind == StepKind.LIFT && motionSnap?.isActiveDescent != true -> RouteOrigin.MidLift(
                 liftEntityId = activeMeta.primaryEntityId,
                 lat = userLocation.coordinates.lat,
                 lon = userLocation.coordinates.lng,
                 liftEntityIds = activeMeta.logicalEntityIds.filter { it.startsWith("lift:") }
             )
-        } else {
-            RouteOrigin.SurfacePoint(
+            else -> RouteOrigin.SurfacePoint(
                 lat = userLocation.coordinates.lat,
                 lon = userLocation.coordinates.lng,
-                bearingDeg = userLocation.courseOverGround?.degrees?.toDouble(),
-                eleM = latestAltitudeM,
+                bearingDeg = motionSnap?.bearingDeg ?: userLocation.courseOverGround?.degrees?.toDouble(),
+                eleM = motionSnap?.latestEleM ?: latestAltitudeM,
                 isActiveDescent = true
             )
         }
 
-        val result = SkiRouter.route(g, origin, dest, profile, overlay)
-        if (result.routes.isEmpty()) return emptyList()
+        val lapEndpoints = if (dest is RouteDestination.LiftLapTarget) {
+            VirtualEdgeSplitter.resolveLiftLapEndpoints(g, dest.liftEntityId)
+        } else {
+            null
+        }
+        val lappedChainIds = lapEndpoints?.chainEntityIds
+            ?: (dest as? RouteDestination.LiftLapTarget)?.let { setOf(it.liftEntityId) }
+            ?: emptySet()
+
+        val effectiveDest: RouteDestination = if (dest is RouteDestination.LiftLapTarget) {
+            val ridingLappedLift = origin is RouteOrigin.MidLift && (
+                origin.liftEntityId in lappedChainIds ||
+                    origin.liftEntityIds.any { it in lappedChainIds }
+                )
+            if (isOnLapDownhillLeg && !ridingLappedLift) {
+                RouteDestination.LogicalEntityTarget(dest.liftEntityId, dest.label, preferTop = false)
+            } else {
+                dest
+            }
+        } else {
+            dest
+        }
+
+        val result = SkiRouter.route(g, origin, effectiveDest, profile, overlay)
+        if (result.routes.isEmpty()) {
+            diagnosticsLogger?.logAutoRerouteFailed(
+                resortId = g.manifest.resort_id,
+                routeUuid = activeMeta?.routeUuid,
+                destinationLabel = activeMeta?.destinationLabel ?: when (dest) {
+                    is RouteDestination.LiftLapTarget -> dest.label
+                    is RouteDestination.LogicalEntityTarget -> dest.label
+                    is RouteDestination.PoiTarget -> dest.poi.name
+                    is RouteDestination.SurfacePoint -> dest.label
+                },
+                reason = result.failureReason ?: "No alternate open route",
+                lat = userLocation.coordinates.lat,
+                lon = userLocation.coordinates.lng
+            )
+            return emptyList()
+        }
 
         val ordered = result.routes.sortedBy { if (it.tradeOff == preferredTradeOff) 0 else 1 }
         return ordered.map { skiRoute ->
-            toFerrostarRoute(skiRoute, gradingSystem = g.manifest.grading_system).ferrostarRoute
+            val adapted = toFerrostarRoute(skiRoute, gradingSystem = g.manifest.grading_system)
+            if (dest is RouteDestination.LiftLapTarget) {
+                val ridingLappedLift = origin is RouteOrigin.MidLift && (
+                    origin.liftEntityId in lappedChainIds ||
+                        origin.liftEntityIds.any { it in lappedChainIds }
+                    )
+                val additionalLifts = if (isOnLapDownhillLeg && !ridingLappedLift) {
+                    skiRoute.liftCount
+                } else {
+                    countAdditionalLiftsBeyond(skiRoute, lappedChainIds)
+                }
+                quietLineSwitchByRouteUuid[adapted.routeUuid] = additionalLifts == 0
+            } else {
+                quietLineSwitchByRouteUuid.remove(adapted.routeUuid)
+            }
+            adapted.ferrostarRoute
         }
     }
 
     companion object {
+        fun countAdditionalLiftsBeyond(
+            skiRoute: SkiRoute,
+            allowedLiftEntityIds: Set<String>
+        ): Int = skiRoute.steps.count { step ->
+            step.kind == StepKind.LIFT &&
+                step.primaryEntityId !in allowedLiftEntityIds &&
+                step.logicalEntityIds.none { it in allowedLiftEntityIds }
+        }
         fun stepUuid(step: RouteStep?): String? =
             step?.annotations?.firstOrNull()?.takeIf { it.isNotBlank() }
 

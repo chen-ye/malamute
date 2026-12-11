@@ -9,6 +9,7 @@ import com.malamute.ski.graph.GraphOverlay
 import com.malamute.ski.graph.NodeKind
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.graph.SkiGraph
+import com.malamute.ski.nav.RiderMotionTracker
 import kotlin.math.max
 import kotlin.math.min
 
@@ -251,6 +252,37 @@ object VirtualEdgeSplitter {
         origin: RouteOrigin,
         destination: RouteDestination,
         overlay: GraphOverlay
+    ): SplitGraphQuery = prepareSplitQueryInternal(
+        graph = graph,
+        origin = origin,
+        destination = destination,
+        explicitDestNodeIndex = null,
+        explicitDestLabel = null,
+        overlay = overlay
+    )
+
+    internal fun prepareSplitQueryToNodeIndex(
+        graph: SkiGraph,
+        origin: RouteOrigin,
+        destNodeIndex: Int,
+        destLabel: String,
+        overlay: GraphOverlay
+    ): SplitGraphQuery = prepareSplitQueryInternal(
+        graph = graph,
+        origin = origin,
+        destination = RouteDestination.SurfacePoint(0.0, 0.0, destLabel),
+        explicitDestNodeIndex = destNodeIndex,
+        explicitDestLabel = destLabel,
+        overlay = overlay
+    )
+
+    private fun prepareSplitQueryInternal(
+        graph: SkiGraph,
+        origin: RouteOrigin,
+        destination: RouteDestination,
+        explicitDestNodeIndex: Int?,
+        explicitDestLabel: String?,
+        overlay: GraphOverlay
     ): SplitGraphQuery {
         // 1. Resolve Origin
         var originPt = GeoPoint(graph.manifest.centerLat, graph.manifest.centerLon)
@@ -389,7 +421,21 @@ object VirtualEdgeSplitter {
             destination
         }
 
-        when (effectiveDestination) {
+        if (explicitDestNodeIndex != null) {
+            val targetNode = graph.nodes.getOrNull(explicitDestNodeIndex)
+                ?: return SplitGraphQuery(
+                    originPoint = originPt,
+                    destPoint = originPt,
+                    originLabel = originLabel,
+                    destLabel = explicitDestLabel ?: destLabel,
+                    failureReason = "Destination node index $explicitDestNodeIndex not found"
+                )
+            destPt = GeoPoint(targetNode.lat, targetNode.lon)
+            destLabel = explicitDestLabel ?: destLabel
+            destNodeExact = explicitDestNodeIndex
+            destNodeIndicesExact = setOf(explicitDestNodeIndex)
+            destGoalRadiusM = 0.0
+        } else when (effectiveDestination) {
             is RouteDestination.PoiTarget -> {
                 val poi = effectiveDestination.poi
                 destLabel = poi.name
@@ -435,6 +481,38 @@ object VirtualEdgeSplitter {
                 destNodeExact = resolvedTarget.primaryNodeIndex
                 destNodeIndicesExact = resolvedTarget.acceptedNodeIndices
                 destGoalRadiusM = resolvedTarget.goalRadiusM
+            }
+
+            is RouteDestination.LiftLapTarget -> {
+                destLabel = effectiveDestination.label
+                val endpoints = resolveLiftLapEndpoints(graph, effectiveDestination.liftEntityId)
+                    ?: return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = destLabel,
+                        failureReason = "Destination ${effectiveDestination.label} has no routable graph node"
+                    )
+                val blockedId = endpoints.chainEntityIds.firstOrNull { overlay.isBlocked(it) }
+                if (blockedId != null) {
+                    val reason = if (overlay.isLiveClosed(blockedId)) {
+                        "${effectiveDestination.label} is closed by resort"
+                    } else {
+                        "${effectiveDestination.label} is currently avoided"
+                    }
+                    return SplitGraphQuery(
+                        originPoint = originPt,
+                        destPoint = originPt,
+                        originLabel = originLabel,
+                        destLabel = destLabel,
+                        failureReason = reason
+                    )
+                }
+                val targetNode = graph.nodes[endpoints.baseNodeIndex]
+                destPt = GeoPoint(targetNode.lat, targetNode.lon)
+                destNodeExact = endpoints.baseNodeIndex
+                destNodeIndicesExact = setOf(endpoints.baseNodeIndex)
+                destGoalRadiusM = 0.0
             }
 
             is RouteDestination.SurfacePoint -> {
@@ -576,6 +654,110 @@ object VirtualEdgeSplitter {
             }
         }
         return rideEdges.minByOrNull { graph.nodes[it.fromIndex].eleM }
+    }
+
+    data class LiftLapEndpoints(
+        val baseNodeIndex: Int,
+        val summitNodeIndex: Int,
+        val chainEntityIds: Set<String>
+    )
+
+    fun resolveRouteOrigin(
+        graph: SkiGraph,
+        motionTracker: RiderMotionTracker,
+        fallbackLat: Double = graph.manifest.centerLat,
+        fallbackLon: Double = graph.manifest.centerLon,
+        fallbackBearingDeg: Double? = null,
+        fallbackEleM: Double? = null
+    ): RouteOrigin = motionTracker.resolveRouteOrigin(
+        graph = graph,
+        fallbackLat = fallbackLat,
+        fallbackLon = fallbackLon,
+        fallbackBearingDeg = fallbackBearingDeg,
+        fallbackEleM = fallbackEleM
+    )
+
+    fun resolveLiftLapEndpoints(
+        graph: SkiGraph,
+        liftEntityId: String
+    ): LiftLapEndpoints? {
+        val initialIndices = graph.edgesByLogicalEntityId[liftEntityId] ?: return null
+        if (initialIndices.isEmpty()) return null
+
+        val chainEntityIds = LinkedHashSet<String>()
+        chainEntityIds.add(liftEntityId)
+        val visitedNodes = HashSet<Int>()
+        val queue = ArrayDeque<Int>()
+        for (ei in initialIndices) {
+            val e = graph.edges[ei]
+            if (e.edgeKind == EdgeKind.LIFT_RIDE || e.edgeKind == EdgeKind.LIFT_STAY_ON) {
+                if (e.fromIndex >= 0 && visitedNodes.add(e.fromIndex)) queue.addLast(e.fromIndex)
+                if (e.toIndex >= 0 && visitedNodes.add(e.toIndex)) queue.addLast(e.toIndex)
+            }
+        }
+        var hops = 0
+        while (queue.isNotEmpty() && hops < 24) {
+            hops++
+            val nIdx = queue.removeFirst()
+            if (nIdx in graph.outgoingEdgeIndices.indices) {
+                for (ei in graph.outgoingEdgeIndices[nIdx]) {
+                    val e = graph.edges[ei]
+                    if (e.edgeKind == EdgeKind.LIFT_RIDE || e.edgeKind == EdgeKind.LIFT_STAY_ON) {
+                        if (e.edgeKind == EdgeKind.LIFT_RIDE && e.logicalEntityId.startsWith("lift:")) {
+                            chainEntityIds.add(e.logicalEntityId)
+                        }
+                        if (e.toIndex >= 0 && visitedNodes.add(e.toIndex)) queue.addLast(e.toIndex)
+                    }
+                }
+            }
+            if (nIdx in graph.incomingEdgeIndices.indices) {
+                for (ei in graph.incomingEdgeIndices[nIdx]) {
+                    val e = graph.edges[ei]
+                    if (e.edgeKind == EdgeKind.LIFT_RIDE || e.edgeKind == EdgeKind.LIFT_STAY_ON) {
+                        if (e.edgeKind == EdgeKind.LIFT_RIDE && e.logicalEntityId.startsWith("lift:")) {
+                            chainEntityIds.add(e.logicalEntityId)
+                        }
+                        if (e.fromIndex >= 0 && visitedNodes.add(e.fromIndex)) queue.addLast(e.fromIndex)
+                    }
+                }
+            }
+        }
+
+        val allLiftEdges = chainEntityIds.flatMap { eid ->
+            graph.edgesByLogicalEntityId[eid]?.map { graph.edges[it] }.orEmpty()
+        }
+        if (allLiftEdges.isEmpty()) return null
+
+        val baseIdx = allLiftEdges
+            .filter { it.edgeKind == EdgeKind.LIFT_BOARD && it.fromIndex >= 0 }
+            .map { it.fromIndex }
+            .minByOrNull { graph.nodes[it].eleM }
+            ?: allLiftEdges
+                .filter { it.edgeKind == EdgeKind.LIFT_RIDE && it.eleDeltaM >= 0.0 && it.fromIndex >= 0 }
+                .map { it.fromIndex }
+                .minByOrNull { graph.nodes[it].eleM }
+            ?: allLiftEdges.firstOrNull { it.fromIndex >= 0 }?.fromIndex
+            ?: return null
+
+        val summitIdx = allLiftEdges
+            .filter { it.edgeKind == EdgeKind.LIFT_ALIGHT && it.toIndex >= 0 }
+            .map { it.toIndex }
+            .maxByOrNull { graph.nodes[it].eleM }
+            ?: allLiftEdges
+                .filter { it.edgeKind == EdgeKind.LIFT_RIDE && it.eleDeltaM >= 0.0 && it.toIndex >= 0 }
+                .map { it.toIndex }
+                .maxByOrNull { graph.nodes[it].eleM }
+            ?: allLiftEdges
+                .map { it.toIndex }
+                .filter { it >= 0 }
+                .maxByOrNull { graph.nodes[it].eleM }
+            ?: return null
+
+        return LiftLapEndpoints(
+            baseNodeIndex = baseIdx,
+            summitNodeIndex = summitIdx,
+            chainEntityIds = chainEntityIds
+        )
     }
 
     private data class ResolvedEntityTarget(

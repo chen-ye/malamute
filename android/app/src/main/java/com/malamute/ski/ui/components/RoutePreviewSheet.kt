@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,8 +53,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -170,7 +173,9 @@ fun RoutePreviewSheet(
     undoSnackbarContent: (@Composable () -> Unit)? = null,
     onTopBarHeightChanged: (Int) -> Unit = {},
     isAerialOffline: Boolean = false,
-    isOrientationTrackingActive: Boolean = orientationMode != MapCameraMode.FREE_PAN
+    isOrientationTrackingActive: Boolean = orientationMode != MapCameraMode.FREE_PAN,
+    isLapMode: Boolean = false,
+    onLapModeChange: ((Boolean) -> Unit)? = null
 ) {
     val displayRoutes = routes.take(3)
     val safeIndex = if (displayRoutes.isNotEmpty()) selectedRouteIndex.coerceIn(0, displayRoutes.lastIndex) else 0
@@ -194,9 +199,23 @@ fun RoutePreviewSheet(
 
     val density = LocalDensity.current
     val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    var topPillHeightPx by remember { mutableIntStateOf(0) }
+    var liftPillHeightPx by remember { mutableIntStateOf(0) }
     var topBarMeasuredHeightPx by remember { mutableIntStateOf(0) }
     var currentSheetHeightPx by remember { mutableIntStateOf(0) }
     var collapsedSheetHeightPx by remember { mutableIntStateOf(0) }
+    val showLiftModeSwitch = destinationBadge == DestinationBadgeMeta.Lift && onLapModeChange != null
+    val measuredTopOverlayPx = topPillHeightPx + if (showLiftModeSwitch && liftPillHeightPx > 0) {
+        liftPillHeightPx + with(density) { 2.dp.roundToPx() }
+    } else {
+        0
+    }
+    LaunchedEffect(measuredTopOverlayPx) {
+        if (measuredTopOverlayPx > 0) {
+            topBarMeasuredHeightPx = measuredTopOverlayPx
+            onTopBarHeightChanged(measuredTopOverlayPx)
+        }
+    }
     val reduceMotion = MalamuteMotion.rememberReduceMotion()
     val alpenglowColor = if (isNight) MalamuteColors.AlpenglowNight else MalamuteColors.AlpenglowPrimary
     val alpenglowOnContainer = if (isNight) MalamuteColors.AlpenglowOnContainerNight else MalamuteColors.AlpenglowOnContainer
@@ -234,7 +253,7 @@ fun RoutePreviewSheet(
             onSheetHeightChanged(reported)
         }
 
-        // Pure Top Floating Destination Pill (measured separately) + 2-button right rail
+        // Pure Top Floating Destination Pill (measured separately) + Top Row 2 (LiftModeSegmentedPill + right rail)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -244,10 +263,7 @@ fun RoutePreviewSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onSizeChanged {
-                        topBarMeasuredHeightPx = it.height
-                        onTopBarHeightChanged(it.height)
-                    }
+                    .onSizeChanged { topPillHeightPx = it.height }
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
@@ -285,7 +301,8 @@ fun RoutePreviewSheet(
                         DestinationHeaderIcon(
                             badge = destinationBadge,
                             gradingSystem = gradingSystem,
-                            isNight = isNight
+                            isNight = isNight,
+                            isLapMode = isLapMode
                         )
 
                         Text(
@@ -300,31 +317,50 @@ fun RoutePreviewSheet(
                 }
             }
 
-            if (onToggleOrientationMode != null || onToggleLightingMode != null) {
-                Column(
+            if (showLiftModeSwitch || onToggleOrientationMode != null || onToggleLightingMode != null) {
+                Row(
                     modifier = Modifier
-                        .align(Alignment.End)
-                        .padding(top = 2.dp, end = 12.dp)
-                        .width(IntrinsicSize.Max),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, start = 12.dp, end = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    if (onToggleOrientationMode != null) {
-                        MapOrientationRailButton(
-                            displayMode = orientationMode,
+                    if (showLiftModeSwitch) {
+                        LiftModeSegmentedPill(
+                            isLapMode = isLapMode,
                             isNight = isNight,
-                            onClick = onToggleOrientationMode,
-                            modifier = Modifier.fillMaxWidth(),
-                            isTrackingActive = isOrientationTrackingActive
+                            onSelectLapMode = { wantLap -> onLapModeChange(wantLap) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .onSizeChanged { liftPillHeightPx = it.height }
                         )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
-                    if (onToggleLightingMode != null) {
-                        MapLightingRailButton(
-                            lightingMode = lightingMode,
-                            isNight = isNight,
-                            onClick = onToggleLightingMode,
-                            modifier = Modifier.fillMaxWidth(),
-                            isOffline = isAerialOffline
-                        )
+                    if (onToggleOrientationMode != null || onToggleLightingMode != null) {
+                        Column(
+                            modifier = Modifier.width(IntrinsicSize.Max),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (onToggleOrientationMode != null) {
+                                MapOrientationRailButton(
+                                    displayMode = orientationMode,
+                                    isNight = isNight,
+                                    onClick = onToggleOrientationMode,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    isTrackingActive = isOrientationTrackingActive
+                                )
+                            }
+                            if (onToggleLightingMode != null) {
+                                MapLightingRailButton(
+                                    lightingMode = lightingMode,
+                                    isNight = isNight,
+                                    onClick = onToggleLightingMode,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    isOffline = isAerialOffline
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -932,16 +968,19 @@ fun RoutePreviewSheet(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Navigation,
+                            imageVector = if (isLapMode) Icons.Default.Loop else Icons.Default.Navigation,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (selectedRoute != null) {
-                                "Start Navigation · ${UnitFormatter.formatEta(selectedRoute.totalDurationSeconds)}"
-                            } else {
-                                "Start Navigation"
+                            text = when {
+                                isLapMode && selectedRoute != null ->
+                                    "Start Lap · ${UnitFormatter.formatEta(selectedRoute.totalDurationSeconds)}"
+                                isLapMode -> "Start Lap"
+                                selectedRoute != null ->
+                                    "Start Navigation · ${UnitFormatter.formatEta(selectedRoute.totalDurationSeconds)}"
+                                else -> "Start Navigation"
                             },
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 16.sp,
@@ -951,6 +990,155 @@ fun RoutePreviewSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiftModeSegmentedPill(
+    isLapMode: Boolean,
+    isNight: Boolean,
+    onSelectLapMode: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val trackBg = if (isNight) MalamuteColors.NightSubbar else MalamuteColors.PorcelainSubbar
+    val trackBorder = if (isNight) MalamuteColors.NightOutline else MalamuteColors.SlateOutline
+    val routeThumbBg = if (isNight) MalamuteColors.PillBgNight else MalamuteColors.PorcelainSurface
+    val routeThumbBorder = if (isNight) MalamuteColors.NightOutline else MalamuteColors.SlateOutline
+    val routeSelectedInk = if (isNight) MalamuteColors.NightInk else MalamuteColors.SlateInk
+    val lapThumbBg = if (isNight) MalamuteColors.AlpenglowContainerNight else MalamuteColors.AlpenglowContainer
+    val lapThumbBorder = if (isNight) MalamuteColors.AlpenglowNight else MalamuteColors.AlpenglowPrimary
+    val lapSelectedInk = if (isNight) MalamuteColors.AlpenglowOnContainerNight else MalamuteColors.AlpenglowOnContainer
+    val unselectedInk = if (isNight) MalamuteColors.NightInkSecondary else MalamuteColors.SlateInkSecondary
+    val fontScale = LocalDensity.current.fontScale
+
+    Surface(
+        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = trackBg,
+        border = BorderStroke(1.dp, trackBorder),
+        shadowElevation = if (isNight) 0.dp else 4.dp
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useCompactWeights = fontScale >= 1.2f && maxWidth < 290.dp
+            val routeWeight = if (useCompactWeights) 1.18f else 1f
+            val lapWeight = if (useCompactWeights) 0.82f else 1f
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max)
+                    .padding(horizontal = 4.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(routeWeight)
+                        .fillMaxHeight()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .selectable(
+                            selected = !isLapMode,
+                            onClick = { onSelectLapMode(false) },
+                            role = Role.RadioButton
+                        )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val selected = !isLapMode
+                    val ink = if (selected) routeSelectedInk else unselectedInk
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .defaultMinSize(minHeight = 40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) routeThumbBg else Color.Transparent,
+                        border = if (selected) BorderStroke(1.dp, routeThumbBorder) else null
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Route,
+                                contentDescription = null,
+                                tint = ink,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Route to Lift",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(lapWeight)
+                        .fillMaxHeight()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .selectable(
+                            selected = isLapMode,
+                            onClick = { onSelectLapMode(true) },
+                            role = Role.RadioButton
+                        )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val selected = isLapMode
+                    val ink = if (selected) lapSelectedInk else unselectedInk
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .defaultMinSize(minHeight = 40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) lapThumbBg else Color.Transparent,
+                        border = if (selected) BorderStroke(1.5.dp, lapThumbBorder) else null
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Loop,
+                                contentDescription = null,
+                                tint = ink,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Lap Lift",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

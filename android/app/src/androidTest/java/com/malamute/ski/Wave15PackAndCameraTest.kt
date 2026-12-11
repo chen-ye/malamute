@@ -67,6 +67,13 @@ class Wave15PackAndCameraTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val testCtx = inst.context
         val targetCtx = inst.targetContext
+        listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS
+        ).forEach { perm ->
+            runCatching { inst.uiAutomation.grantRuntimePermission(targetCtx.packageName, perm) }
+        }
         val packsRoot = File(targetCtx.filesDir, "packs")
         val prefs = MalamutePreferencesStore(targetCtx)
         val originalSettings = prefs.load()
@@ -281,6 +288,8 @@ class Wave15PackAndCameraTest {
                 inst.waitForIdleSync()
                 val packChip = waitForAccessibilityBounds("Mammoth Mountain", timeoutMs = 15_000L)
                 tapRect(packChip)
+                waitForAccessibilityBounds("Offline Resort Packs", timeoutMs = 8_000L)
+                Thread.sleep(450L)
                 val removeBtn = waitForAccessibilityContentDescription("Remove Mammoth Mountain", timeoutMs = 8_000L)
                 tapRect(Rect().also { removeBtn.getBoundsInScreen(it) })
                 waitForAccessibilityBounds("Remove Mammoth Mountain?")
@@ -307,6 +316,13 @@ class Wave15PackAndCameraTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val testCtx = inst.context
         val targetCtx = inst.targetContext
+        listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS
+        ).forEach { perm ->
+            runCatching { inst.uiAutomation.grantRuntimePermission(targetCtx.packageName, perm) }
+        }
         val packsRoot = File(targetCtx.filesDir, "packs")
         val prefs = MalamutePreferencesStore(targetCtx)
         val originalSettings = prefs.load()

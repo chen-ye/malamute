@@ -29,7 +29,8 @@ import java.util.concurrent.atomic.AtomicReference
 class SkiRouteDeviationDetector(
     private val stepMetaLookup: (String) -> SkiStepMeta?,
     private val bowlLookup: (String) -> BowlPolygon?,
-    private val config: SkiNavigationConfig = SkiNavigationConfig()
+    private val config: SkiNavigationConfig = SkiNavigationConfig(),
+    private val motionSnapshotProvider: (() -> MotionSnapshot?)? = null
 ) : RouteDeviationDetector {
 
     private data class ConsecutiveStepMatchState(
@@ -76,10 +77,26 @@ class SkiRouteDeviationDetector(
             )
         }
 
-        val distToCurrent = projectToStep(lat, lon, currentStep).distanceM
+        val projCurrent = projectToStep(lat, lon, currentStep)
+        val distToCurrent = projCurrent.distanceM
         val threshold = when (currentMeta?.kind) {
             StepKind.LIFT -> config.offRouteThresholdLiftM
             else -> config.offRouteThresholdRunM
+        }
+
+        if (currentMeta?.kind == StepKind.LIFT) {
+            return evaluateLiftDeviation(
+                lat = lat,
+                lon = lon,
+                userBearingDeg = userBearingDeg,
+                userSpeedMps = userLoc.speed?.value,
+                projCurrent = projCurrent,
+                currentStep = currentStep,
+                currentStepId = currentStepId,
+                currentMeta = currentMeta,
+                remainingSteps = remainingSteps,
+                threshold = threshold
+            )
         }
 
         if (distToCurrent <= threshold) {
@@ -87,23 +104,116 @@ class SkiRouteDeviationDetector(
             return RouteDeviation.NoDeviation
         }
 
-        // For non-lift steps, detect course-aligned shortcuts onto any future non-ARRIVE step
-        if (currentMeta?.kind != StepKind.LIFT) {
+        // Detect course-aligned shortcuts onto any future non-ARRIVE step
+        val futureMatch = findBestAlignedFutureMatch(
+            lat = lat,
+            lon = lon,
+            userBearingDeg = userBearingDeg,
+            remainingSteps = remainingSteps,
+            maxDistM = config.shortcutStepMatchM,
+            maxBearingDiffDeg = config.shortcutMaxBearingDiffDeg
+        )
+        if (futureMatch != null) {
+            val (targetIdx, targetStepId, _) = futureMatch
+            recordConsecutiveMatchAndMaybeEmit(currentStepId, targetStepId, targetIdx)
+            return RouteDeviation.Deviation(
+                DeviationKind.OffStepOnRoute(deviationFromStepLine = distToCurrent)
+            )
+        }
+
+        resetMatchState()
+        return RouteDeviation.Deviation(
+            DeviationKind.CompletelyOffRoute(deviationFromRouteLine = distToCurrent)
+        )
+    }
+
+    private fun evaluateLiftDeviation(
+        lat: Double,
+        lon: Double,
+        userBearingDeg: Double?,
+        userSpeedMps: Double?,
+        projCurrent: PolylineProjection,
+        currentStep: RouteStep,
+        currentStepId: String,
+        currentMeta: SkiStepMeta,
+        remainingSteps: List<RouteStep>,
+        threshold: Double
+    ): RouteDeviation {
+        val distToCurrent = projCurrent.distanceM
+        val motion = motionSnapshotProvider?.invoke()
+        val matchedLift = motion?.matchedLift
+        val effectiveBearing = motion?.bearingDeg ?: userBearingDeg
+        val angleDiffFromLift = effectiveBearing?.let {
+            GeoMath.absAngleDiffDegrees(it, projCurrent.segmentBearingDeg)
+        }
+        val matchesMetaEntity = matchedLift != null && (
+            matchedLift.liftEntityId == currentMeta.primaryEntityId ||
+                matchedLift.liftEntityId in currentMeta.logicalEntityIds ||
+                matchedLift.linkedLiftEntityIds.any {
+                    it == currentMeta.primaryEntityId || it in currentMeta.logicalEntityIds
+                }
+            )
+        val sameLiftDirection = matchedLift != null &&
+            ((currentMeta.eleDeltaMeters < -5.0) == matchedLift.isDownload)
+        val wrongLiftContradiction = matchedLift != null && (!matchesMetaEntity || !sameLiftDirection)
+        if (wrongLiftContradiction) {
+            resetMatchState()
+            return RouteDeviation.Deviation(
+                DeviationKind.CompletelyOffRoute(deviationFromRouteLine = distToCurrent)
+            )
+        }
+        val isRidingThisLift = matchedLift != null &&
+            matchesMetaEntity &&
+            sameLiftDirection &&
+            (angleDiffFromLift == null || angleDiffFromLift <= 75.0)
+
+        val downhillContradiction = !isRidingThisLift && (
+            (motion != null && motion.directionState == MotionDirectionState.MOVING &&
+                (motion.isActiveDescent || (angleDiffFromLift != null && angleDiffFromLift > 75.0))) ||
+                (userSpeedMps != null && userSpeedMps >= 8.5 && angleDiffFromLift != null && angleDiffFromLift > 95.0)
+            )
+
+        val summitPt = currentStep.geometry.lastOrNull()
+        val distToSummitM = summitPt?.let { GeoMath.haversineMeters(lat, lon, it.lat, it.lng) } ?: Double.POSITIVE_INFINITY
+        val inSummitExitZone = projCurrent.fractionT >= 0.85 || distToSummitM <= 45.0
+
+        // Prompt summit exit or downhill shortcut onto the post-lift trail
+        if (inSummitExitZone || downhillContradiction || distToCurrent > threshold) {
             val futureMatch = findBestAlignedFutureMatch(
                 lat = lat,
                 lon = lon,
-                userBearingDeg = userBearingDeg,
+                userBearingDeg = effectiveBearing,
                 remainingSteps = remainingSteps,
-                maxDistM = config.shortcutStepMatchM,
+                maxDistM = maxOf(config.shortcutStepMatchM, config.bowlNextStepMatchM),
                 maxBearingDiffDeg = config.shortcutMaxBearingDiffDeg
             )
             if (futureMatch != null) {
-                val (targetIdx, targetStepId, _) = futureMatch
-                recordConsecutiveMatchAndMaybeEmit(currentStepId, targetStepId, targetIdx)
-                return RouteDeviation.Deviation(
-                    DeviationKind.OffStepOnRoute(deviationFromStepLine = distToCurrent)
-                )
+                val (targetIdx, targetStepId, futureDist) = futureMatch
+                val isSummitStepAdvance = inSummitExitZone && targetIdx == 1 &&
+                    (!isRidingThisLift || (projCurrent.fractionT >= 0.90 && futureDist + 3.0 < distToCurrent))
+                if (isSummitStepAdvance || downhillContradiction || distToCurrent > threshold) {
+                    recordConsecutiveMatchAndMaybeEmit(currentStepId, targetStepId, targetIdx)
+                    return if (distToCurrent <= threshold && !downhillContradiction) {
+                        RouteDeviation.NoDeviation
+                    } else {
+                        RouteDeviation.Deviation(
+                            DeviationKind.OffStepOnRoute(deviationFromStepLine = distToCurrent)
+                        )
+                    }
+                }
             }
+        }
+
+        if (downhillContradiction) {
+            resetMatchState()
+            return RouteDeviation.Deviation(
+                DeviationKind.CompletelyOffRoute(deviationFromRouteLine = distToCurrent)
+            )
+        }
+
+        if (distToCurrent <= threshold) {
+            resetMatchState()
+            return RouteDeviation.NoDeviation
         }
 
         resetMatchState()

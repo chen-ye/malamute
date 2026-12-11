@@ -191,17 +191,37 @@ object SkiRouteSimulator {
         val full = fullTrack.points
         if (currentPosition == null || full.size <= 1) return fullTrack
 
+        val distToFirst = GeoMath.haversineMeters(
+            currentPosition.lat,
+            currentPosition.lon,
+            full.first().lat,
+            full.first().lon
+        )
+        val firstToLastDist = GeoMath.haversineMeters(
+            full.first().lat,
+            full.first().lon,
+            full.last().lat,
+            full.last().lon
+        )
+        val isLapCycleStart = newRoute.steps.firstOrNull()?.kind == StepKind.LIFT &&
+            distToFirst <= 60.0 &&
+            firstToLastDist <= 100.0
+
         var bestIdx = 0
         var bestDist = Double.POSITIVE_INFINITY
-        for (i in full.indices) {
-            val d = GeoMath.haversineMeters(currentPosition.lat, currentPosition.lon, full[i].lat, full[i].lon)
-            if (d < bestDist) {
-                bestDist = d
-                bestIdx = i
+        if (!isLapCycleStart) {
+            for (i in full.indices) {
+                val d = GeoMath.haversineMeters(currentPosition.lat, currentPosition.lon, full[i].lat, full[i].lon)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = i
+                }
             }
         }
 
-        val startIdx = if (bestIdx + 1 < full.size) {
+        val startIdx = if (isLapCycleStart) {
+            0
+        } else if (bestIdx + 1 < full.size) {
             val dNext = GeoMath.haversineMeters(
                 currentPosition.lat,
                 currentPosition.lon,
@@ -388,16 +408,27 @@ class SkiRouteSimulationController(
     @Volatile
     private var currentTrack: SimulatedRouteTrack? = null
 
+    internal val currentSimulatedTrack: SimulatedRouteTrack?
+        get() = currentTrack
+
     @Volatile
     private var activeRoute: SkiRoute? = null
 
     @Volatile
     private var lastEmittedPointIndex: Int = 0
 
+    @Volatile
+    private var activeLapRolloverCount: Int = 0
+
     private val lock = Any()
     private var replayJob: Job? = null
 
-    fun startRouteSimulation(route: SkiRoute, routeUuid: String?, startStepIndex: Int = 0) {
+    fun startRouteSimulation(
+        route: SkiRoute,
+        routeUuid: String?,
+        startStepIndex: Int = 0,
+        lapRolloverCount: Int = 0
+    ) {
         synchronized(lock) {
             replayJob?.cancel()
             locationProvider.setUpstreamSuppressed(true)
@@ -419,6 +450,7 @@ class SkiRouteSimulationController(
             activeRoute = route
             currentTrack = track
             lastEmittedPointIndex = startPtIdx
+            activeLapRolloverCount = lapRolloverCount
             val initialPt = track.points.getOrNull(startPtIdx)
             lastSimulatedGeoPoint = initialPt?.let { GeoPoint(it.lat, it.lon) }
                 ?: route.geometry.firstOrNull()
@@ -458,7 +490,11 @@ class SkiRouteSimulationController(
      * or `Undo`) and smoothly continues playback along the newly active path near the current
      * simulated position.
      */
-    fun onActiveRouteUpdated(newRoute: SkiRoute?, newRouteUuid: String?) {
+    fun onActiveRouteUpdated(
+        newRoute: SkiRoute?,
+        newRouteUuid: String?,
+        lapRolloverCount: Int = activeLapRolloverCount
+    ) {
         synchronized(lock) {
             if (!_isSimulating.value || mode != SimulationMode.ROUTE || newRoute == null) return
             if (newRouteUuid != null && newRouteUuid == activeRouteUuid) return
@@ -470,17 +506,26 @@ class SkiRouteSimulationController(
                 return
             }
 
+            val isLapRollover = lapRolloverCount > activeLapRolloverCount
+            activeLapRolloverCount = lapRolloverCount
             activeRouteUuid = newRouteUuid
             activeFirstStepId = newFirstStepId
             activeSignature = newRoute.canonicalEntitySignature
             activeRoute = newRoute
 
             val resumeTimeMs = maxOf(System.currentTimeMillis(), lastSimulatedTimeMs + 300L)
-            val sliced = SkiRouteSimulator.sliceTrackFromPositionWithStepIndices(
-                newRoute = newRoute,
-                currentPosition = lastSimulatedGeoPoint,
-                startTimeMs = resumeTimeMs
-            )
+            val sliced = if (isLapRollover) {
+                SkiRouteSimulator.buildTrackPointsWithStepIndices(
+                    route = newRoute,
+                    startTimeMs = resumeTimeMs
+                )
+            } else {
+                SkiRouteSimulator.sliceTrackFromPositionWithStepIndices(
+                    newRoute = newRoute,
+                    currentPosition = lastSimulatedGeoPoint,
+                    startTimeMs = resumeTimeMs
+                )
+            }
             if (sliced.points.isNotEmpty()) {
                 currentTrack = sliced
                 lastEmittedPointIndex = 0
@@ -601,6 +646,7 @@ class SkiRouteSimulationController(
             activeRoute = null
             currentTrack = null
             lastEmittedPointIndex = 0
+            activeLapRolloverCount = 0
             lastSimulatedGeoPoint = null
             lastSimulatedTimeMs = 0L
             _isPaused.value = false

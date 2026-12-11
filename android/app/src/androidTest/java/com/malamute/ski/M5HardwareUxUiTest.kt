@@ -1,5 +1,6 @@
 package com.malamute.ski
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Rect
 import android.net.Uri
@@ -89,8 +90,16 @@ class M5HardwareUxUiTest {
         @JvmStatic
         @BeforeClass
         fun setUp() {
-            val testCtx = InstrumentationRegistry.getInstrumentation().context
-            val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val testCtx = inst.context
+            val targetCtx = inst.targetContext
+            listOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.POST_NOTIFICATIONS
+            ).forEach { perm ->
+                runCatching { inst.uiAutomation.grantRuntimePermission(targetCtx.packageName, perm) }
+            }
             val outDir = File(targetCtx.cacheDir, "m5-ux-pack")
             if (outDir.exists()) outDir.deleteRecursively()
             testCtx.assets.open("mammoth.skipack").use { input ->

@@ -146,7 +146,8 @@ fun DestinationHeaderIcon(
     badge: DestinationBadgeMeta,
     gradingSystem: GradingSystem,
     isNight: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLapMode: Boolean = false
 ) {
     val alpenglowTint = if (isNight) MalamuteColors.AlpenglowNight else MalamuteColors.AlpenglowPrimary
     val liftTint = if (isNight) MalamuteColors.LiftSlateNight else MalamuteColors.LiftSlate
@@ -178,7 +179,7 @@ fun DestinationHeaderIcon(
         DestinationBadgeMeta.Lift -> {
             SkiLiftIcon(
                 contentDescription = "Lift",
-                tint = liftTint,
+                tint = if (isLapMode) alpenglowTint else liftTint,
                 modifier = modifier.size(20.dp)
             )
         }

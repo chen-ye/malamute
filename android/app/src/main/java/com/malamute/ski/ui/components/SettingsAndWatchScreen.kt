@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +53,10 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -92,6 +98,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.malamute.ski.diag.NavDiagEntry
+import com.malamute.ski.diag.NavDiagEventType
+import com.malamute.ski.diag.NavDiagSummary
 import com.malamute.ski.graph.RawDifficulty
 import com.malamute.ski.nav.CueEvent
 import com.malamute.ski.nav.CueType
@@ -112,6 +121,9 @@ import com.malamute.ski.ui.theme.MalamuteColors
 import com.malamute.ski.ui.theme.MalamuteMotion
 import com.malamute.ski.ui.theme.MalamuteTheme
 import com.malamute.ski.ui.theme.malamuteSwitchColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -155,7 +167,13 @@ fun SettingsAndWatchScreen(
     modifier: Modifier = Modifier,
     gpxReplayError: String? = null,
     onReplayGpxClick: (() -> Unit)? = null,
-    backHandlerEnabled: Boolean = true
+    backHandlerEnabled: Boolean = true,
+    hasBreadcrumbsToday: Boolean = false,
+    onClearBreadcrumbsClick: () -> Unit = {},
+    navDiagSummary: NavDiagSummary? = null,
+    navDiagRecentFailures: List<NavDiagEntry> = emptyList(),
+    onShareDiagnosticsClick: (() -> Unit)? = null,
+    onClearDiagnosticsClick: (() -> Unit)? = null
 ) {
     BackHandler(enabled = backHandlerEnabled, onBack = onDismiss)
     val context = LocalContext.current
@@ -178,7 +196,10 @@ fun SettingsAndWatchScreen(
 
         var sampleKind by remember { mutableStateOf(WatchPreviewSample.TURN) }
         var watchTipsExpanded by remember { mutableStateOf(false) }
+        var diagnosticsExpanded by remember { mutableStateOf(false) }
         var deskTestingExpanded by remember { mutableStateOf(false) }
+        var showClearBreadcrumbsDialog by remember { mutableStateOf(false) }
+        var showClearDiagnosticsDialog by remember { mutableStateOf(false) }
         var draftManifestUrl by remember(settings.manifestUrl) { mutableStateOf(settings.manifestUrl) }
 
         val isImperial = riderProfile.unitSystem == UnitSystem.IMPERIAL
@@ -566,6 +587,62 @@ fun SettingsAndWatchScreen(
                                     onSettingsChange(settings.copy(dimOffRouteTrails = enabled))
                                 }
                             )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Location Breadcrumbs",
+                                subtitle = "Show today's GPS track on the map",
+                                checked = settings.showBreadcrumbs,
+                                onCheckedChange = { enabled ->
+                                    onSettingsChange(
+                                        if (enabled) {
+                                            settings.copy(showBreadcrumbs = true)
+                                        } else {
+                                            settings.copy(showBreadcrumbs = false, pocketTrackingEnabled = false)
+                                        }
+                                    )
+                                }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            ClearTodayBreadcrumbsRow(
+                                hasBreadcrumbsToday = hasBreadcrumbsToday,
+                                onClearClick = { showClearBreadcrumbsDialog = true }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Track Location in Pocket",
+                                subtitle = if (settings.showBreadcrumbs) {
+                                    "Track GPS off-screen via silent notification"
+                                } else {
+                                    "Enable Location Breadcrumbs to record off-screen"
+                                },
+                                checked = settings.showBreadcrumbs && settings.pocketTrackingEnabled,
+                                enabled = settings.showBreadcrumbs,
+                                onCheckedChange = { enabled ->
+                                    onSettingsChange(settings.copy(pocketTrackingEnabled = enabled))
+                                }
+                            )
+                            AnimatedVisibility(
+                                visible = settings.showBreadcrumbs && settings.pocketTrackingEnabled,
+                                enter = if (reduceMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                                exit = if (reduceMotion) ExitTransition.None else shrinkVertically() + fadeOut()
+                            ) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Text(
+                                        text = "Keeps a static silent notification in your status bar outside navigation so breadcrumbs record in your pocket. Uses extra battery.",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -631,6 +708,28 @@ fun SettingsAndWatchScreen(
                                         }
                                     )
                                 }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                            RoutingDiagnosticsDisclosureRow(
+                                summary = navDiagSummary,
+                                expanded = diagnosticsExpanded,
+                                isDark = isDark,
+                                onClick = { diagnosticsExpanded = !diagnosticsExpanded }
+                            )
+
+                            AnimatedVisibility(
+                                visible = diagnosticsExpanded,
+                                enter = if (reduceMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                                exit = if (reduceMotion) ExitTransition.None else shrinkVertically() + fadeOut()
+                            ) {
+                                RoutingDiagnosticsBody(
+                                    summary = navDiagSummary,
+                                    recentFailures = navDiagRecentFailures,
+                                    onShareClick = onShareDiagnosticsClick,
+                                    onClearClick = { showClearDiagnosticsDialog = true }
+                                )
                             }
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -764,6 +863,116 @@ fun SettingsAndWatchScreen(
                         )
                     }
                 }
+            }
+
+            if (showClearBreadcrumbsDialog) {
+                AlertDialog(
+                    onDismissRequest = { showClearBreadcrumbsDialog = false },
+                    shape = RoundedCornerShape(28.dp),
+                    containerColor = if (isDark) MalamuteColors.PillBgNight else MaterialTheme.colorScheme.surface,
+                    title = {
+                        Text(
+                            text = "Clear today's breadcrumbs?",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Removes today's GPS breadcrumb dots from the map. This can't be undone.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showClearBreadcrumbsDialog = false },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showClearBreadcrumbsDialog = false
+                                onClearBreadcrumbsClick()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (showClearDiagnosticsDialog) {
+                AlertDialog(
+                    onDismissRequest = { showClearDiagnosticsDialog = false },
+                    shape = RoundedCornerShape(28.dp),
+                    containerColor = if (isDark) MalamuteColors.PillBgNight else MaterialTheme.colorScheme.surface,
+                    title = {
+                        Text(
+                            text = "Clear routing diagnostics?",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Deletes the local .jsonl diagnostic log from this device.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showClearDiagnosticsDialog = false },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showClearDiagnosticsDialog = false
+                                onClearDiagnosticsClick?.invoke()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                )
             }
         }
     }
@@ -1146,7 +1355,8 @@ private fun SettingsSwitchRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    verticalPadding: Dp = 2.dp
+    verticalPadding: Dp = 2.dp,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
@@ -1155,6 +1365,7 @@ private fun SettingsSwitchRow(
             .clip(RoundedCornerShape(10.dp))
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 onValueChange = onCheckedChange,
                 role = Role.Switch
             )
@@ -1172,7 +1383,11 @@ private fun SettingsSwitchRow(
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
                 ),
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                }
             )
             Text(
                 text = subtitle,
@@ -1180,18 +1395,458 @@ private fun SettingsSwitchRow(
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                },
+                maxLines = if (LocalDensity.current.fontScale >= 1.2f) 3 else 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = null,
             colors = malamuteSwitchColors()
         )
     }
 }
+
+@Composable
+private fun ClearTodayBreadcrumbsRow(
+    hasBreadcrumbsToday: Boolean,
+    onClearClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = "Clear Today's Breadcrumbs",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                ),
+                color = if (hasBreadcrumbsToday) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                }
+            )
+            Text(
+                text = if (hasBreadcrumbsToday) {
+                    "Recorded today · resets automatically overnight"
+                } else {
+                    "No breadcrumbs recorded today"
+                },
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                ),
+                color = if (hasBreadcrumbsToday) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                },
+                maxLines = if (LocalDensity.current.fontScale >= 1.2f) 3 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        OutlinedButton(
+            onClick = onClearClick,
+            enabled = hasBreadcrumbsToday,
+            modifier = Modifier.defaultMinSize(minWidth = 68.dp, minHeight = 48.dp),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(
+                1.dp,
+                if (hasBreadcrumbsToday) {
+                    MaterialTheme.colorScheme.outline
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                }
+            ),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = MaterialTheme.colorScheme.error,
+                disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "Clear",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoutingDiagnosticsDisclosureRow(
+    summary: NavDiagSummary?,
+    expanded: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit
+) {
+    val totalEvents = summary?.totalEvents ?: 0
+    val failureCount = summary?.failureCount ?: 0
+    val totalBytes = summary?.totalBytes ?: 0L
+    val summarySubtitle = if (totalEvents == 0) {
+        "No routing or navigation events recorded"
+    } else {
+        val evLabel = if (totalEvents == 1) "event" else "events"
+        val failLabel = if (failureCount == 1) "failure" else "failures"
+        "$totalEvents $evLabel · $failureCount $failLabel · ${formatDiagBytes(totalBytes)}"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Routing Diagnostics",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                if (failureCount > 0) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        shape = CircleShape,
+                        color = if (isDark) MalamuteColors.ChipSafetyBgNight else MalamuteColors.ChipSafetyBgDay,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDark) MalamuteColors.ChipSafetyBorderNight else MalamuteColors.ChipSafetyBorderDay
+                        )
+                    ) {
+                        Text(
+                            text = "$failureCount failed",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (isDark) MalamuteColors.ChipSafetyInkNight else MalamuteColors.ChipSafetyInkDay,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = summarySubtitle,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (LocalDensity.current.fontScale >= 1.2f) 3 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "Collapse Routing Diagnostics" else "Expand Routing Diagnostics",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun RoutingDiagnosticsBody(
+    summary: NavDiagSummary?,
+    recentFailures: List<NavDiagEntry>,
+    onShareClick: (() -> Unit)?,
+    onClearClick: () -> Unit
+) {
+    val totalEvents = summary?.totalEvents ?: 0
+    val shownFailures = remember(recentFailures) { recentFailures.take(5) }
+    val fontScale = LocalDensity.current.fontScale
+    val hasLogs = totalEvents > 0
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.background,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent Failures",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (shownFailures.isNotEmpty()) {
+                        Text(
+                            text = "Latest ${shownFailures.size}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                when {
+                    totalEvents == 0 -> {
+                        Text(
+                            text = "Local .jsonl ring buffer is empty. Captures route requests, reroutes, and errors on-device.",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    shownFailures.isEmpty() -> {
+                        Text(
+                            text = "No recent routing or navigation failures.",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        shownFailures.forEachIndexed { idx, entry ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = formatDiagFailureTitle(entry),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = formatDiagTime(entry.timestampMs),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                Text(
+                                    text = formatDiagFailureContext(entry),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (fontScale >= 1.2f) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticsShareButton(
+                    enabled = hasLogs && onShareClick != null,
+                    onClick = { onShareClick?.invoke() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                DiagnosticsClearButton(
+                    label = "Clear Log",
+                    enabled = hasLogs,
+                    onClick = onClearClick,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticsShareButton(
+                    enabled = hasLogs && onShareClick != null,
+                    onClick = { onShareClick?.invoke() },
+                    modifier = Modifier.weight(1f)
+                )
+                DiagnosticsClearButton(
+                    label = "Clear",
+                    enabled = hasLogs,
+                    onClick = onClearClick,
+                    modifier = Modifier.defaultMinSize(minWidth = 88.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsShareButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+        ),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Share,
+            contentDescription = null,
+            tint = if (enabled) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "Share Log (.jsonl)",
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticsClearButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+        ),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = MaterialTheme.colorScheme.error,
+            disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Delete,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+private fun formatDiagBytes(bytes: Long): String = if (bytes < 1024L) {
+    "$bytes B"
+} else {
+    String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+}
+
+private fun formatDiagTime(timestampMs: Long): String =
+    SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(timestampMs))
+
+private fun formatDiagFailureTitle(entry: NavDiagEntry): String = when (entry.eventType) {
+    NavDiagEventType.PREVIEW_NO_ROUTE -> "No route found"
+    NavDiagEventType.AUTO_REROUTE_FAILED -> "Off-route reroute failed"
+    NavDiagEventType.MANUAL_DETOUR_FAILED -> "Detour failed"
+    else -> entry.eventType.name
+}
+
+private fun formatDiagFailureContext(entry: NavDiagEntry): String =
+    listOfNotNull(
+        entry.resortId?.takeIf { it.isNotBlank() },
+        entry.destinationLabel?.takeIf { it.isNotBlank() },
+        entry.failureReason?.takeIf { it.isNotBlank() }
+    ).joinToString(" · ").ifBlank { entry.detail ?: "Diagnostic failure" }
 
 private fun buildPreviewCueEvent(sample: WatchPreviewSample, isImperial: Boolean): CueEvent {
     val distLabel = if (isImperial) "390ft" else "120m"

@@ -99,8 +99,8 @@ ANDROID_SERIAL=emulator-5554 ./android/gradlew -p android connectedDebugAndroidT
 
 ### Android Test Suites
 
-- **JVM Unit Tests (`android/app/src/test/java/com/malamute/ski/`):** `PackExtractorTest`, `PackRepositoryTest`, `PackDownloadQueueTest`, `SkiGraphAndRouterTest`, `SkiRouteAdapterTest`, `SkiCueSchedulerTest`, `SkiRouteSimulatorTest`, `AndroidCueSpeakerAndBtTest`, `MalamuteNavServiceAndNotificationTest`, `BaseDownAndPolishUnitTest`, `TerrainDemSamplerTest`, and `Wave18PolishAndSearchUnitTest`.
-- **Instrumentation Tests (`android/app/src/androidTest/java/com/malamute/ski/`):** `SkiMapRenderTest`, `SkiNavigationReplayTest`, `NavigationBannerUiTest`, `M5HardwareUxUiTest`, `Wave5UxAndVoiceTest`, `Wave15PackAndCameraTest`, `Wave16ProtoCTest`, `Wave17ZeroShiftRoutingTest`, `Wave18PolishAndPoiTest`, and `ReadmeScreenshotCaptureTest`.
+- **JVM Unit Tests (`android/app/src/test/java/com/malamute/ski/`):** `PackExtractorTest`, `PackRepositoryTest`, `PackDownloadQueueTest`, `SkiGraphAndRouterTest`, `SkiRouteAdapterTest`, `SkiCueSchedulerTest`, `SkiRouteSimulatorTest`, `AndroidCueSpeakerAndBtTest`, `MalamuteNavServiceAndNotificationTest`, `BaseDownAndPolishUnitTest`, `TerrainDemSamplerTest`, `Wave18PolishAndSearchUnitTest`, `Wave20BBackendCoreUnitTest`, and `Wave20BLapAndMotionUnitTest`.
+- **Instrumentation Tests (`android/app/src/androidTest/java/com/malamute/ski/`):** `SkiMapRenderTest`, `SkiNavigationReplayTest`, `NavigationBannerUiTest`, `M5HardwareUxUiTest`, `Wave5UxAndVoiceTest`, `Wave15PackAndCameraTest`, `Wave16ProtoCTest`, `Wave17ZeroShiftRoutingTest`, `Wave18PolishAndPoiTest`, `Wave20LapBreadcrumbsAndSettingsTest`, and `ReadmeScreenshotCaptureTest`.
 
 ---
 

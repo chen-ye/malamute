@@ -48,13 +48,16 @@ Map surfaces stay independent from Android's system dark mode so bright daylight
 
 *(Non-map screens—Search, Offline Resort Packs sheet, Avoided This Session sheet, and Settings—automatically follow Android's system Light/Dark theme.)*
 
-### Out-of-Resort World Map & Active Route Clarity
+### Out-of-Resort World Map, Route Clarity & Location Breadcrumbs
 
-Under **Settings → Maps & Resort Packs**, three map toggles control surrounding context and active route legibility:
+Under **Settings → Maps & Resort Packs**, six toggles and controls govern surrounding map context, active route legibility, and same-day GPS breadcrumbs:
 
 - **Out-of-Resort World Map** *(on by default)*: Renders surrounding highways, towns, lakes, and terrain hillshade around resort borders in `DAY` and `NIGHT` modes (and provides basemap context before any `.skipack` is loaded), while automatically masking external hillshade inside the active resort pack boundary so offline resort terrain shading never double-darkens. Turn it off for strictly offline resort cartography with zero out-of-resort map requests.
 - **Show Trail Color on Route** *(on by default)*: Shows each run's difficulty color (Green, Blue, Red, Black, Double-Black dashed) framed inside a crisp white/dark separator collar and a magenta highlight halo, paired with dashed steel lift segments, haloed directional chevrons, and prioritized inline route labels. Turn it off for a classic solid magenta route line.
-- **Dim Off-Route Trails** *(on by default)*: Softens distant unrelated runs and lifts (`~55–60%` opacity) while previewing or navigating so your route and upcoming fork branches stay clear, without ever dimming cliffs, closures, avoids, or pins. Turn it off to keep all map trails at `100%` brightness.
+- **Dim Off-Route Trails** *(on by default)*: Softens distant unrelated runs and lifts (`~55–60%` opacity, and attenuates breadcrumbs to `0.72×`) while previewing or navigating so your route and upcoming fork branches stay clear, without ever dimming cliffs, closures, avoids, or pins. Turn it off to keep all map trails at `100%` brightness.
+- **Location Breadcrumbs** *(on by default)*: Shows today's on-resort GPS trail as a Glacier Teal (`BreadcrumbTeal`) cased thread with dotted beads that fade gently across 4 age buckets (`<= 30m`, `<= 90m`, `<= 180m`, `> 180m`), split cleanly across `> 45 s` / `> 200 m` pauses, and reset automatically at `04:00` local time. While Malamute is open in Explore (or during live navigation), valid `GPS_PROVIDER` fixes inside the resort pack bounds record automatically without running a background service.
+- **Clear Today's Breadcrumbs**: Removes today's saved breadcrumb track for the active resort after confirmation.
+- **Track Location in Pocket** *(off by default; requires Location Breadcrumbs ON)*: Opt-in Pocket Mode foreground service that keeps recording breadcrumbs when your phone is locked or in a jacket pocket outside active navigation, posting a static silent notification (`Malamute · Pocket breadcrumbs active`) with a 1-tap **Stop** button directly in Android's notification shade (never firing watch alerts).
 
 ### Orientation Modes (`BASE`, `N-UP`, `CRS`)
 
@@ -71,7 +74,7 @@ Tap the top button on the right-edge map rail to change how the map rotates:
 ### Picking a Destination
 
 - **Quick Base shortcut:** Tap the bottom-right **`Base · <Lot/Lodge>`** capsule in Explore to immediately preview routes back to the resort base or parking area.
-- **Tap on the map:** Tap any trail, lift, lodge, restaurant, peak, or parking icon/label directly on the 2D map to open its card. Trails and lifts display attribute badges (**Gladed**, **Moguls**, **Lit**) plus **Avoid** and **Route here** (**Route anyway** if previously avoided or on hold); lodges and landmarks show their category, elevation (such as `Lodge · 684 m`), semantic capability badges (**Restrooms**, **Dining**, **Ski Patrol**, **First Aid**, **Info**, etc.), and hosted venues (`Inside: ...`) with a full-width **Route here** button; bare terrain taps display an offline elevation, slope, and aspect readout (`ELEV`, `SLOPE`, `ASPECT` in 3 columns, shifting to `ELEV`/`ASPECT` above `SLOPE` at `1.1×+` text scale) sampled from the resort pack DEM. Press Android Back to dismiss.
+- **Tap on the map:** Tap any trail, lift, lodge, restaurant, peak, or parking icon/label directly on the 2D map to open its card. Runs and bowls display attribute badges (**Gladed**, **Moguls**, **Lit**) plus **Avoid** and **Route here** (**Route anyway** if previously avoided or on hold); **lifts** display **Route to Lift** + **Lap Lift** (to start a **Guided Lift Loop**) above **Avoid**; lodges and landmarks show their category, elevation (such as `Lodge · 684 m`), semantic capability badges (**Restrooms**, **Dining**, **Ski Patrol**, **First Aid**, **Info**, etc.), and hosted venues (`Inside: ...`) with a full-width **Route here** button; bare terrain taps display an offline elevation, slope, and aspect readout (`ELEV`, `SLOPE`, `ASPECT` in 3 columns, shifting to `ELEV`/`ASPECT` above `SLOPE` at `1.1×+` text scale) sampled from the resort pack DEM. Press Android Back to dismiss.
 - **Search Overlay:** Tap `"Search lifts, runs, lodges, restrooms, GPS..."` at the top of Explore to access:
   - **Back to Base / Car** quick card
   - **Pick Pin on Map** (`Tap any trail or spot`)
@@ -102,18 +105,20 @@ Choose your default **Preview** mode in **Settings → Preview & Desk Testing �
 
 | Capability | `Step Preview` (Default) | `High-Fidelity Sim` | `Live` (`Start Navigation`) |
 |---|---|---|---|
-| **GPS & Foreground Service** | Off (no background battery draw) | Simulated GPS stream | Live device GPS + FGS |
-| **Voice & Watch Turn Alerts** | Silent | Active (full voice cues + watch alerts) | Active |
-| **Top Dock** | `Prev \| Step X / N \| Next` (plus horizontal swipe) | `SIM 1x/3x/5x \| Pause/Play \| Next` | Active turn banner + `THEN` strip |
-| **Bottom Controls** | `START NAV` · `DETOUR` · single-tap `EXIT` | `REPEAT` · `MUTE` · `DETOUR` · `HOLD TO END` | `REPEAT` · `MUTE` · `DETOUR` · `HOLD TO END` |
+| **GPS & Foreground Service** | Off (no background battery draw) | Simulated GPS stream | Live `GPS_PROVIDER` (`LocationJumpGuard` + `RiderMotionTracker` lift vectors) + FGS (Explore breadcrumbs run foreground-only unless **Track Location in Pocket** is enabled) |
+| **Voice & Watch Turn Alerts** | Silent | Active (full voice cues + watch alerts) | Active (also supports **Guided Lift Loop** + silent **Quiet Line Switch** within the lapped pod) |
+| **Top Dock** | `Prev \| Step X / N \| Next` (plus horizontal swipe) | `SIM 1x/3x/5x \| Pause/Play \| Next` | Active turn banner + `THEN` strip (or `LAP` quiet mode / `"Line updated · back to <Lift>"`) |
+| **Bottom Controls** | `START NAV` (or `START LAP`) · `DETOUR` · single-tap `EXIT` | `REPEAT` · `MUTE` · `DETOUR` · `HOLD TO END` | `REPEAT` · `MUTE` · `DETOUR` · `HOLD TO END` |
 
-### Using `.gpx` Track Replay
+### Using `.gpx` Track Replay & Routing Diagnostics
 
 Expand **Settings → Preview & Desk Testing → Desk Testing & Custom Feed** to access **Replay .gpx Track** (always available regardless of your selected preview mode):
 
 1. Load the resort pack that matches your `.gpx` recording.
 2. Optionally select **High-Fidelity Sim** to set your preferred playback **Default Speed** (`1x`, `3x`, or `5x`).
 3. Tap **Replay .gpx Track** and choose a `.gpx` file via Android's file picker to desk-test spoken turns, lift unload prompts, and smartwatch notifications before traveling.
+
+In the same **Settings → Preview & Desk Testing** card, **Routing Diagnostics** inspects a local-only `512 KB` (`2 x 256 KB`) `.jsonl` ring buffer recording route previews, reroutes, GPS jump rejections, and failures (`PREVIEW_NO_ROUTE`, `AUTO_REROUTE_FAILED`, `MANUAL_DETOUR_FAILED`) with **Share Log (.jsonl)** and **Clear** controls.
 
 ---
 
@@ -128,12 +133,13 @@ Primary navigation buttons anchor to the bottom-left and bottom-right corners (`
 - **DETOUR** (bottom-right): Single-tap avoids your current run or upcoming leg, recalculates a bypass route immediately, announces the new leg, and displays a 5-second **UNDO** bar.
 - **HOLD TO END** (bottom-right): Requires holding continuously for **`700 ms`** while a bottom progress bar fills so pocket friction or mitten bumps never end navigation accidentally (a quick tap flashes `"Hold 0.7s to end navigation"`).
 
-### Chairlift Quiet Mode
+### Chairlift Quiet Mode & Guided Lift Loops (`Lap Lift`)
 
 When you board a lift or gondola, the urgent turn banner swaps into **Chairlift Quiet Mode**:
 
-- Displays the lift name, a **`QUIET MODE`** badge, **`Unload alert ready`** status, a lift progress bar, and your summit preparation line (for example, `UNLOAD LEFT → Meadowlark` with estimated ride time remaining).
+- Displays the lift name, a **`QUIET MODE`** badge (replaced by a **`LAP`** badge in **Guided Lift Loop** mode), **`Unload alert ready`** status (or **`Quiet mode · Unload alert ready`** / **`Quiet mode · Returning to <Lift>`** during Lap transfer rides), a lift progress bar, and your true downstream unload target (for example, `UNLOAD LEFT → Meadowlark` or `Toward Roger's Ridge` with estimated ride time remaining).
 - Voice cues stay quiet during the ride after confirming `"Riding on <LiftName>."`, then wake ~100–140 m before the top bullwheel with your unload side and next trail.
+- **Guided Lift Loops (`Lap Lift`):** Switch between **Route to Lift** and **Lap Lift** on any lift card or in Route Preview (`Start Lap · <N> min`). In Lap Mode, arrival chimes are suppressed, returning via an alternate downhill run inside the same lift pod triggers a silent **Quiet Line Switch** (`"Line updated · back to <Lift>"`, zero `REROUTED` chatter), and returning to the lift base or re-boarding mid-lift rolls automatically into the next lap while honoring any active **DETOUR** avoids. `RiderMotionTracker` lift-vector matching also detects mid-lift rides in Explore and prevents downhill skiing directly beneath a lift line from falsely locking onto the lift.
 
 ### Lock-Screen Navigation
 

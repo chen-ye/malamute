@@ -12,6 +12,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.session.MediaSessionManager
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
@@ -208,7 +209,9 @@ class AndroidCueSpeakerAndBtTest {
                 longitude = -119.0326
                 bearing = -45.0f
                 speed = 11.5f
+                accuracy = 6.0f
                 time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, rawLoc)
 
@@ -235,6 +238,9 @@ class AndroidCueSpeakerAndBtTest {
                 latitude = 37.6350
                 longitude = -119.0350
                 bearing = 360.0f
+                accuracy = 6.0f
+                time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             shadowLm.simulateLocation(liveLoc)
             shadowOf(Looper.getMainLooper()).idle()
@@ -281,7 +287,9 @@ class AndroidCueSpeakerAndBtTest {
                 latitude = 37.6300
                 longitude = -119.0300
                 speed = 0.0f
+                accuracy = 6.0f
                 time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             provider.emitLocation(anchorLoc)
             delay(50L)
@@ -301,7 +309,9 @@ class AndroidCueSpeakerAndBtTest {
                 longitude = -119.0310
                 bearing = 120.0f
                 speed = 9.2f
+                accuracy = 6.0f
                 time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             shadowLm.simulateLocation(gpsFix)
             shadowOf(Looper.getMainLooper()).idle()
@@ -358,13 +368,17 @@ class AndroidCueSpeakerAndBtTest {
                 longitude = -119.0350
                 speed = 9.5f
                 bearing = 180.0f
+                accuracy = 6.0f
                 time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             provider.emitLocation(simLoc)
             val hwInterleave = Location(LocationManager.GPS_PROVIDER).apply {
                 latitude = 37.3861
                 longitude = -122.0839
+                accuracy = 6.0f
                 time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, hwInterleave)
             shadowLm.simulateLocation(hwInterleave)
@@ -388,7 +402,9 @@ class AndroidCueSpeakerAndBtTest {
             val resumedHw = Location(LocationManager.GPS_PROVIDER).apply {
                 latitude = 37.6499
                 longitude = -119.0399
+                accuracy = 6.0f
                 time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
             }
             shadowLm.simulateLocation(resumedHw)
             shadowOf(Looper.getMainLooper()).idle()

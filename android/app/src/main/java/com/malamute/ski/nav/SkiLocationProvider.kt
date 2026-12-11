@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
@@ -26,13 +27,15 @@ import kotlinx.coroutines.flow.shareIn
  * (or pushed fixes) to Ferrostar while exposing a raw [Location] tee that preserves `Location.speed`
  * (bypassing Ferrostar `UserLocation.kt` dropping `speed` when `!hasSpeedAccuracy()`).
  *
- * Normalizes every emitted bearing into `[0f, 360f)` and starts/stops upstream collection lazily
- * while active subscribers exist (`SharingStarted.WhileSubscribed`).
+ * Normalizes every emitted bearing into `[0f, 360f)`, applies [LocationJumpGuard] upstream of
+ * consumers, and starts/stops upstream collection lazily while active subscribers exist
+ * (`SharingStarted.WhileSubscribed`).
  */
 class SkiLocationProvider(
     private val upstream: com.stadiamaps.ferrostar.core.location.NavigationLocationProviding? = null,
     initialLocation: Location? = null,
-    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    val jumpGuard: LocationJumpGuard = LocationJumpGuard()
 ) : com.stadiamaps.ferrostar.core.location.NavigationLocationProviding {
 
     private val _latestRawLocation = MutableStateFlow(initialLocation?.let(::sanitizedCopy))
@@ -65,6 +68,9 @@ class SkiLocationProvider(
                 }
             }
             .map(::sanitizedCopy)
+            .mapNotNull { loc ->
+                if (loc.provider == "gpx-replay" || jumpGuard.accept(loc)) loc else null
+            }
             .onEach { _latestRawLocation.value = it }
     } ?: emptyFlow()
 
@@ -79,6 +85,7 @@ class SkiLocationProvider(
         )
 
     fun refreshPermissions() {
+        jumpGuard.reset()
         permissionEpoch.value++
     }
 
@@ -87,6 +94,7 @@ class SkiLocationProvider(
         val wasSuppressed = _upstreamSuppressed.value
         _upstreamSuppressed.value = suppressed
         if (wasSuppressed && !suppressed) {
+            jumpGuard.reset()
             _latestRawLocation.value = null
             pushedLocations.resetReplayCache()
         }

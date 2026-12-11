@@ -110,6 +110,11 @@ sealed interface RouteDestination {
         val label: String,
         val preferTop: Boolean = true
     ) : RouteDestination
+
+    data class LiftLapTarget(
+        val liftEntityId: String,
+        val label: String
+    ) : RouteDestination
 }
 
 enum class StepKind {

@@ -37,6 +37,17 @@ class GarminNotificationManager(
     context: Context,
     private val settingsProvider: () -> MalamuteSettings
 ) {
+    private var isPassivePocketMode: () -> Boolean = {
+        MalamuteNavService.currentMode == ServiceMode.PASSIVE_POCKET
+    }
+
+    constructor(
+        context: Context,
+        settingsProvider: () -> MalamuteSettings,
+        isPassivePocketMode: () -> Boolean
+    ) : this(context, settingsProvider) {
+        this.isPassivePocketMode = isPassivePocketMode
+    }
     private val appContext = context.applicationContext
     private val notificationManager =
         appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -81,13 +92,14 @@ class GarminNotificationManager(
     /**
      * Builds the strictly static Channel 1 FGS notification posted once at `startForeground()`.
      */
-    fun buildForegroundStatusNotification(): Notification {
+    fun buildForegroundStatusNotification(
+        mode: ServiceMode = ServiceMode.ACTIVE_NAVIGATION,
+        isLapMode: Boolean = false
+    ): Notification {
         ensureChannels()
-        return NotificationCompat.Builder(appContext, CHANNEL_STATUS_ID)
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_STATUS_ID)
             .setSmallIcon(R.drawable.ic_malamute_nav)
             .setColor(NOTIFICATION_ACCENT_COLOR)
-            .setContentTitle(STATIC_STATUS_COPY)
-            .setContentText(STATIC_STATUS_SUBTEXT)
             .setSilent(true)
             .setOngoing(true)
             .setLocalOnly(true)
@@ -96,17 +108,45 @@ class GarminNotificationManager(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openMainActivityPendingIntent())
-            .addAction(
-                R.drawable.ic_action_repeat,
-                "Repeat",
-                serviceActionPendingIntent(MalamuteNavService.ACTION_REPEAT, REQ_CODE_REPEAT)
-            )
-            .addAction(
-                R.drawable.ic_action_mute,
-                "Mute",
-                serviceActionPendingIntent(MalamuteNavService.ACTION_MUTE, REQ_CODE_MUTE)
-            )
-            .build()
+
+        return when (mode) {
+            ServiceMode.ACTIVE_NAVIGATION -> builder
+                .setContentTitle(if (isLapMode) LAP_STATUS_COPY else STATIC_STATUS_COPY)
+                .setContentText(STATIC_STATUS_SUBTEXT)
+                .addAction(
+                    R.drawable.ic_action_repeat,
+                    "Repeat",
+                    serviceActionPendingIntent(MalamuteNavService.ACTION_REPEAT, REQ_CODE_REPEAT)
+                )
+                .addAction(
+                    R.drawable.ic_action_mute,
+                    "Mute",
+                    serviceActionPendingIntent(MalamuteNavService.ACTION_MUTE, REQ_CODE_MUTE)
+                )
+                .build()
+
+            ServiceMode.PASSIVE_POCKET -> {
+                val stopIntent = Intent(appContext, MalamuteNavService::class.java).apply {
+                    action = MalamuteNavService.ACTION_STOP
+                    putExtra(MalamuteNavService.EXTRA_STOP_FROM_NOTIFICATION, true)
+                }
+                val stopPendingIntent = PendingIntent.getService(
+                    appContext,
+                    REQ_CODE_STOP_POCKET,
+                    stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder
+                    .setContentTitle(PASSIVE_STATUS_COPY)
+                    .setContentText(PASSIVE_STATUS_SUBTEXT)
+                    .addAction(
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                        "Stop",
+                        stopPendingIntent
+                    )
+                    .build()
+            }
+        }
     }
 
     /**
@@ -121,6 +161,10 @@ class GarminNotificationManager(
         currentActiveStepId: String?,
         gradingSystem: GradingSystem = GradingSystem.NA
     ): Int? {
+        if (isPassivePocketMode()) {
+            cancelActiveTurnNotification()
+            return null
+        }
         if (event.isRepeat || !GarminAlertFormatter.isWatchAlertType(event.type)) {
             return null
         }
@@ -239,11 +283,15 @@ class GarminNotificationManager(
         private const val TURN_NOTIFICATION_BASE_ID = 2000
 
         const val STATIC_STATUS_COPY = "Malamute · Navigation active"
+        const val LAP_STATUS_COPY = "Malamute · Lap guidance active"
         const val STATIC_STATUS_SUBTEXT = "Tap to open · Audio & watch guidance"
+        const val PASSIVE_STATUS_COPY = "Malamute · Pocket breadcrumbs active"
+        const val PASSIVE_STATUS_SUBTEXT = "Tap to open · Silent GPS tracking"
 
         private const val REQ_CODE_OPEN_APP = 100
         private const val REQ_CODE_REPEAT = 101
         private const val REQ_CODE_MUTE = 102
+        private const val REQ_CODE_STOP_POCKET = 103
 
         fun hasPostNotificationsPermission(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

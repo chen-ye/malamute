@@ -40,6 +40,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
@@ -115,10 +117,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.malamute.ski.diag.NavDiagEntry
+import com.malamute.ski.diag.NavDiagSummary
+import com.malamute.ski.diag.NavDiagnosticsLogger
 import com.malamute.ski.graph.GeoPoint
 import com.malamute.ski.graph.GraphOverlay
 import com.malamute.ski.graph.NodeKind
@@ -136,6 +142,7 @@ import com.malamute.ski.map.TerrainDemSampler
 import com.malamute.ski.map.emptyPackStyleJson
 import com.malamute.ski.nav.ActiveNavUiSnapshot
 import com.malamute.ski.nav.AndroidCueSpeaker
+import com.malamute.ski.nav.BreadcrumbTracker
 import com.malamute.ski.nav.BtMediaButtonController
 import com.malamute.ski.nav.GarminNotificationManager
 import com.malamute.ski.nav.GpxParser
@@ -145,6 +152,8 @@ import com.malamute.ski.nav.NavServiceCommand
 import com.malamute.ski.nav.NavServiceCommandBus
 import com.malamute.ski.nav.NavSessionMode
 import com.malamute.ski.nav.ResortBoundedLocationSource
+import com.malamute.ski.nav.RiderMotionTracker
+import com.malamute.ski.nav.ServiceMode
 import com.malamute.ski.nav.SkiCueScheduler
 import com.malamute.ski.nav.SkiLocationProvider
 import com.malamute.ski.nav.SkiNavigationSession
@@ -172,7 +181,9 @@ import com.malamute.ski.routing.SkiRoute
 import com.malamute.ski.routing.SkiRouter
 import com.malamute.ski.routing.StepKind
 import com.malamute.ski.routing.UnitSystem
+import com.malamute.ski.routing.VirtualEdgeSplitter
 import com.malamute.ski.settings.MalamutePreferencesStore
+import com.malamute.ski.settings.MalamuteSettings
 import com.malamute.ski.settings.RoutePreviewMode
 import com.malamute.ski.ui.components.AvoidUndoSnackbar
 import com.malamute.ski.ui.components.AvoidedEntityDisplayItem
@@ -411,6 +422,7 @@ fun MalamuteApp(
     var showAvoidedSheet by remember { mutableStateOf(false) }
 
     var activeTarget by remember { mutableStateOf<ActiveRouteTarget?>(null) }
+    val latestActiveTarget by rememberUpdatedState(activeTarget)
     var routeResult by remember { mutableStateOf(RouteSearchResult(emptyList())) }
     var selectedRouteIndex by remember { mutableIntStateOf(0) }
     var exploreTopOverlayPx by remember { mutableIntStateOf(0) }
@@ -423,6 +435,7 @@ fun MalamuteApp(
 
     var pendingAvoidUndo by remember { mutableStateOf<PendingAvoidUndo?>(null) }
     var navSessionMode by remember { mutableStateOf<NavSessionMode?>(null) }
+    val latestNavSessionMode by rememberUpdatedState(navSessionMode)
     var stepPreviewRoute by remember { mutableStateOf<SkiRoute?>(null) }
     var stepPreviewIndex by remember { mutableIntStateOf(0) }
     val isNavShellVisible = navSessionMode != null
@@ -435,6 +448,23 @@ fun MalamuteApp(
     }
     var isKeyguardLocked by remember {
         mutableStateOf(keyguardManager?.isKeyguardLocked == true)
+    }
+
+    val diagnosticsLogger = remember(context) { NavDiagnosticsLogger(context) }
+    val motionTracker = remember { RiderMotionTracker() }
+    val breadcrumbTracker = remember(context) { BreadcrumbTracker(context) }
+    val breadcrumbSnapshot by breadcrumbTracker.snapshot.collectAsState()
+    var breadcrumbAgeTick by remember { mutableIntStateOf(0) }
+    var diagRefreshNonce by remember { mutableIntStateOf(0) }
+    var navDiagSummary by remember { mutableStateOf<NavDiagSummary?>(null) }
+    var navDiagRecentFailures by remember { mutableStateOf<List<NavDiagEntry>>(emptyList()) }
+    var hasOriginAnchorOverride by remember { mutableStateOf(false) }
+    val latestHasOriginAnchorOverride by rememberUpdatedState(hasOriginAnchorOverride)
+    var lastLoggedPreviewKey by remember { mutableStateOf<String?>(null) }
+    val latestSkiGraph by rememberUpdatedState(skiGraph)
+
+    LaunchedEffect(demSampler) {
+        motionTracker.setDemSampler(demSampler)
     }
 
     val hardwareLocationSource = remember(context) {
@@ -455,13 +485,21 @@ fun MalamuteApp(
     val garminNotificationManager = remember(context) {
         GarminNotificationManager(context = context) { latestSettings }
     }
-    val navSession = remember(navLocationProvider, cueScheduler, garminNotificationManager) {
+    val navSession = remember(
+        navLocationProvider,
+        cueScheduler,
+        garminNotificationManager,
+        motionTracker,
+        diagnosticsLogger
+    ) {
         SkiNavigationSession(
             locationProvider = navLocationProvider,
             cueScheduler = cueScheduler,
             graphProvider = { skiGraph },
             scope = scope,
-            garminNotificationManager = garminNotificationManager
+            garminNotificationManager = garminNotificationManager,
+            motionTracker = motionTracker,
+            diagnosticsLogger = diagnosticsLogger
         )
     }
     val navUiState by navSession.uiState.collectAsState()
@@ -472,21 +510,85 @@ fun MalamuteApp(
         )
     }
     val isSimulating by routeSimulator.isSimulating.collectAsState()
+    val latestIsSimulating by rememberUpdatedState(isSimulating)
     val isSimulationPaused by routeSimulator.isPaused.collectAsState()
     val simulationSpeedMultiplier by routeSimulator.speedMultiplier.collectAsState()
-    val latestRawNavLocation by navLocationProvider.latestRawLocation.collectAsState()
     var gpxReplayError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(latestRawNavLocation, navSessionMode, isSimulating) {
-        val loc = latestRawNavLocation ?: return@LaunchedEffect
-        if (navSessionMode == NavSessionMode.LIVE &&
-            !isSimulating &&
-            !navLocationProvider.isUpstreamSuppressed.value &&
-            loc.provider != "malamute-anchor" &&
-            loc.provider != "gpx-replay" &&
-            loc.provider != "malamute-step-skip"
-        ) {
-            userOriginPoint = GeoPoint(loc.latitude, loc.longitude)
+    var isLifecycleStarted by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    var pendingPocketPermissionPrompt by remember { mutableStateOf(false) }
+    var permissionGrantEpoch by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(navLocationProvider, diagnosticsLogger) {
+        navLocationProvider.jumpGuard.setOnJumpRejectedListener { jumpEvent ->
+            diagnosticsLogger.logGpsJumpRejected(latestSkiGraph?.manifest?.resort_id, jumpEvent)
+            diagRefreshNonce++
+        }
+        onDispose {
+            navLocationProvider.jumpGuard.setOnJumpRejectedListener(null)
+        }
+    }
+
+    val shouldCollectLocationUpdates = shouldCollectLocationUpdates(
+        isLifecycleStarted = isLifecycleStarted,
+        showBreadcrumbs = appSettings.showBreadcrumbs,
+        isActiveLiveOrSim = isActiveLiveOrSim,
+        pocketTrackingEnabled = appSettings.pocketTrackingEnabled
+    )
+    LaunchedEffect(shouldCollectLocationUpdates) {
+        if (!shouldCollectLocationUpdates) return@LaunchedEffect
+        navLocationProvider.rawLocationUpdates.collect { loc ->
+            val isSimulatedOrAnchor = latestIsSimulating ||
+                navLocationProvider.isUpstreamSuppressed.value ||
+                loc.provider == "malamute-anchor" ||
+                loc.provider == "gpx-replay" ||
+                loc.provider == "malamute-step-skip"
+            if (!isSimulatedOrAnchor) {
+                val mode = latestNavSessionMode
+                if (!latestHasOriginAnchorOverride) {
+                    userOriginPoint = GeoPoint(loc.latitude, loc.longitude)
+                }
+                val g = latestSkiGraph
+                val updateMotion = mode == null || mode == NavSessionMode.STEP_PREVIEW
+                val recordBc = latestSettings.showBreadcrumbs && g != null
+                if (updateMotion || recordBc) {
+                    withContext(Dispatchers.IO) {
+                        if (updateMotion) {
+                            motionTracker.onLocation(loc, g)
+                        }
+                        if (g != null && latestSettings.showBreadcrumbs) {
+                            breadcrumbTracker.recordLocation(
+                                resortId = g.manifest.resort_id,
+                                location = loc,
+                                alreadyGuarded = true,
+                                resortBbox = g.manifest.bbox
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isLifecycleStarted, appSettings.showBreadcrumbs, breadcrumbSnapshot.totalPointCount) {
+        if (!isLifecycleStarted || !appSettings.showBreadcrumbs || breadcrumbSnapshot.totalPointCount < 2) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(60_000L)
+            breadcrumbAgeTick++
+        }
+    }
+
+    LaunchedEffect(showSettingsScreen, diagRefreshNonce) {
+        if (showSettingsScreen) {
+            val (sum, failures) = withContext(Dispatchers.IO) {
+                diagnosticsLogger.summary() to diagnosticsLogger.recentFailures(5)
+            }
+            navDiagSummary = sum
+            navDiagRecentFailures = failures
         }
     }
 
@@ -508,22 +610,94 @@ fun MalamuteApp(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         navLocationProvider.refreshPermissions()
-        if (latestIsActiveLiveOrSim) {
-            val isForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            MalamuteNavService.startIfPermitted(context, isForeground = isForeground)
+        permissionGrantEpoch++
+        val hasLoc = HardwareLocationDataSource.hasLocationPermission(context)
+        if (pendingPocketPermissionPrompt) {
+            pendingPocketPermissionPrompt = false
+            if (!hasLoc && latestSettings.pocketTrackingEnabled) {
+                val reverted = latestSettings.copy(pocketTrackingEnabled = false)
+                appSettings = reverted
+                prefsStore.save(reverted)
+            }
+        }
+        val isForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        when {
+            latestIsActiveLiveOrSim -> {
+                val isLap = latestActiveTarget?.destination is RouteDestination.LiftLapTarget
+                MalamuteNavService.startIfPermitted(
+                    context = context,
+                    isForeground = isForeground,
+                    mode = ServiceMode.ACTIVE_NAVIGATION,
+                    isLapMode = isLap
+                )
+            }
+            latestSettings.showBreadcrumbs && latestSettings.pocketTrackingEnabled -> {
+                MalamuteNavService.startIfPermitted(
+                    context = context,
+                    isForeground = isForeground,
+                    mode = ServiceMode.PASSIVE_POCKET
+                )
+            }
         }
     }
 
     DisposableEffect(lifecycleOwner, context, keyguardManager) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
-                isKeyguardLocked = keyguardManager?.isKeyguardLocked == true
-            }
-            if (event == Lifecycle.Event.ON_RESUME) {
-                navLocationProvider.refreshPermissions()
-                if (latestIsActiveLiveOrSim && !MalamuteNavService.isServiceRunning) {
-                    MalamuteNavService.startIfPermitted(context, isForeground = true)
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    isLifecycleStarted = true
+                    isKeyguardLocked = keyguardManager?.isKeyguardLocked == true
+                    if (!prefsStore.hasPromptedLocationOnStart() &&
+                        !HardwareLocationDataSource.hasLocationPermission(context)
+                    ) {
+                        prefsStore.markLocationPromptedOnStart()
+                        navPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleStarted = true
+                    isKeyguardLocked = keyguardManager?.isKeyguardLocked == true
+                    navLocationProvider.refreshPermissions()
+                    val persistedPocket = prefsStore.load().pocketTrackingEnabled
+                    if (latestSettings.pocketTrackingEnabled != persistedPocket) {
+                        appSettings = latestSettings.copy(pocketTrackingEnabled = persistedPocket)
+                    }
+                    when (
+                        resolveResumeServiceReconciliationMode(
+                            isActiveLiveOrSim = latestIsActiveLiveOrSim,
+                            showBreadcrumbs = latestSettings.showBreadcrumbs,
+                            pocketTrackingEnabled = persistedPocket,
+                            isServiceRunning = MalamuteNavService.isServiceRunning
+                        )
+                    ) {
+                        ServiceMode.ACTIVE_NAVIGATION -> {
+                            val isLap = latestActiveTarget?.destination is RouteDestination.LiftLapTarget
+                            MalamuteNavService.startIfPermitted(
+                                context = context,
+                                isForeground = true,
+                                mode = ServiceMode.ACTIVE_NAVIGATION,
+                                isLapMode = isLap
+                            )
+                        }
+                        ServiceMode.PASSIVE_POCKET -> {
+                            MalamuteNavService.startIfPermitted(
+                                context = context,
+                                isForeground = true,
+                                mode = ServiceMode.PASSIVE_POCKET
+                            )
+                        }
+                        null -> Unit
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecycleStarted = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -551,6 +725,51 @@ fun MalamuteApp(
         }
     }
 
+    LaunchedEffect(Unit) {
+        MalamuteNavService.passiveStopEvents.collect {
+            if (latestSettings.pocketTrackingEnabled) {
+                val updated = latestSettings.copy(pocketTrackingEnabled = false)
+                appSettings = updated
+                prefsStore.save(updated)
+            }
+            MalamuteNavService.stop(context)
+        }
+    }
+
+    val isActiveLapNav = isActiveLiveOrSim && activeTarget?.destination is RouteDestination.LiftLapTarget
+    LaunchedEffect(
+        isActiveLiveOrSim,
+        isActiveLapNav,
+        appSettings.showBreadcrumbs,
+        appSettings.pocketTrackingEnabled,
+        isLifecycleStarted,
+        permissionGrantEpoch
+    ) {
+        val shouldPassivePocket = !isActiveLiveOrSim &&
+            appSettings.showBreadcrumbs &&
+            appSettings.pocketTrackingEnabled
+        when {
+            isActiveLiveOrSim -> {
+                MalamuteNavService.startIfPermitted(
+                    context = context,
+                    isForeground = isLifecycleStarted,
+                    mode = ServiceMode.ACTIVE_NAVIGATION,
+                    isLapMode = isActiveLapNav
+                )
+            }
+            shouldPassivePocket -> {
+                MalamuteNavService.startIfPermitted(
+                    context = context,
+                    isForeground = isLifecycleStarted,
+                    mode = ServiceMode.PASSIVE_POCKET
+                )
+            }
+            else -> {
+                MalamuteNavService.stop(context)
+            }
+        }
+    }
+
     LaunchedEffect(navSession) {
         NavServiceCommandBus.commands.collect { cmd ->
             when (cmd) {
@@ -573,7 +792,7 @@ fun MalamuteApp(
     DisposableEffect(navSession, btMediaController, cueSpeaker, routeSimulator) {
         onDispose {
             routeSimulator.stop()
-            navSession.stopNavigation()
+            navSession.stopNavigation(reason = "DISPOSED")
             MalamuteNavService.stop(context)
             btMediaController.release()
             cueSpeaker.shutdown()
@@ -581,9 +800,13 @@ fun MalamuteApp(
         }
     }
 
-    LaunchedEffect(isSimulating, navUiState.routeUuid, navUiState.activeSkiRoute) {
+    LaunchedEffect(isSimulating, navUiState.routeUuid, navUiState.activeSkiRoute, navUiState.lapRolloverCount) {
         if (isSimulating) {
-            routeSimulator.onActiveRouteUpdated(navUiState.activeSkiRoute, navUiState.routeUuid)
+            routeSimulator.onActiveRouteUpdated(
+                newRoute = navUiState.activeSkiRoute,
+                newRouteUuid = navUiState.routeUuid,
+                lapRolloverCount = navUiState.lapRolloverCount
+            )
         }
     }
 
@@ -593,6 +816,18 @@ fun MalamuteApp(
             navHintMessage = null
         }
     }
+
+    fun resolveUserOrigin(graph: SkiGraph, fallback: GeoPoint): RouteOrigin =
+        if (hasOriginAnchorOverride) {
+            RouteOrigin.SurfacePoint(fallback.lat, fallback.lon)
+        } else {
+            VirtualEdgeSplitter.resolveRouteOrigin(
+                graph = graph,
+                motionTracker = motionTracker,
+                fallbackLat = fallback.lat,
+                fallbackLon = fallback.lon
+            )
+        }
 
     fun startActiveNavigation(
         graph: SkiGraph,
@@ -604,9 +839,7 @@ fun MalamuteApp(
     ) {
         routeSimulator.stop()
         val isReplay = simulate || !gpxReplayPoints.isNullOrEmpty()
-        if (isReplay) {
-            navLocationProvider.setUpstreamSuppressed(true)
-        }
+        navLocationProvider.setUpstreamSuppressed(isReplay)
         val clampedStepIdx = if (route.steps.isNotEmpty()) {
             startStepIndex.coerceIn(0, route.steps.lastIndex)
         } else {
@@ -679,8 +912,14 @@ fun MalamuteApp(
         val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         val hasLocation = HardwareLocationDataSource.hasLocationPermission(context)
         val hasNotif = GarminNotificationManager.hasPostNotificationsPermission(context)
+        val isLapNav = target.destination is RouteDestination.LiftLapTarget
         if (hasLocation) {
-            MalamuteNavService.startIfPermitted(context, isForeground = isResumed)
+            MalamuteNavService.startIfPermitted(
+                context = context,
+                isForeground = isResumed,
+                mode = ServiceMode.ACTIVE_NAVIGATION,
+                isLapMode = isLapNav
+            )
         }
         val needLocationPrompt = !isReplay && !hasLocation
         val needNotifPrompt = !hasNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -701,11 +940,27 @@ fun MalamuteApp(
         }
     }
 
-    fun endActiveNavigation(returnToRoutePreview: Boolean = false) {
+    fun endActiveNavigation(
+        returnToRoutePreview: Boolean = false,
+        endReason: String? = null
+    ) {
+        val reason = endReason ?: when {
+            navUiState.isComplete -> "ARRIVED"
+            navSessionMode == NavSessionMode.HIGH_FIDELITY_SIM && returnToRoutePreview -> "SIM_EXIT"
+            else -> "USER_HOLD_END"
+        }
         activeDetourJob?.cancel()
         routeSimulator.stop()
-        navSession.stopNavigation()
-        MalamuteNavService.stop(context)
+        navSession.stopNavigation(reason = reason)
+        if (latestSettings.showBreadcrumbs && latestSettings.pocketTrackingEnabled) {
+            MalamuteNavService.startIfPermitted(
+                context = context,
+                isForeground = isLifecycleStarted,
+                mode = ServiceMode.PASSIVE_POCKET
+            )
+        } else {
+            MalamuteNavService.stop(context)
+        }
         btMediaController.setEnabled(false)
         navSessionMode = null
         stepPreviewRoute = null
@@ -775,11 +1030,20 @@ fun MalamuteApp(
         activeDetourJob?.cancel()
         selectedTapTarget = null
         pinDemSampleState = null
+        lastLoggedPreviewKey = null
         val pack = activePack
         if (pack == null) {
             routeSimulator.stop()
-            navSession.stopNavigation()
-            MalamuteNavService.stop(context)
+            navSession.stopNavigation(reason = "PACK_SWITCH")
+            if (latestSettings.showBreadcrumbs && latestSettings.pocketTrackingEnabled) {
+                MalamuteNavService.startIfPermitted(
+                    context = context,
+                    isForeground = isLifecycleStarted,
+                    mode = ServiceMode.PASSIVE_POCKET
+                )
+            } else {
+                MalamuteNavService.stop(context)
+            }
             btMediaController.setEnabled(false)
             navSessionMode = null
             stepPreviewRoute = null
@@ -795,6 +1059,8 @@ fun MalamuteApp(
             pendingAvoidUndo = null
             showAvoidedSheet = false
             baseEtaSeconds = null
+            hasOriginAnchorOverride = false
+            motionTracker.reset()
             val fixtureAerial = withContext(Dispatchers.IO) {
                 PackExtractor.resolveAerialStyleFile(context, null)
             }
@@ -804,14 +1070,24 @@ fun MalamuteApp(
         val loadedPair = withContext(Dispatchers.IO) {
             val g = runCatching { SkiGraphStore.load(pack.rootDir) }.getOrNull() ?: return@withContext null
             val aerialFile = PackExtractor.resolveAerialStyleFile(context, pack)
+            breadcrumbTracker.setActiveResort(g.manifest.resort_id, g.manifest.bbox)
             g to aerialFile
         } ?: return@LaunchedEffect
         val (loaded, resolvedAerialFile) = loadedPair
         aerialStyleUri = resolvedAerialFile?.let { Uri.fromFile(it).toString() }
 
         routeSimulator.stop()
-        navSession.stopNavigation()
-        MalamuteNavService.stop(context)
+        navSession.stopNavigation(reason = "PACK_SWITCH")
+        if (latestSettings.showBreadcrumbs && latestSettings.pocketTrackingEnabled) {
+            MalamuteNavService.startIfPermitted(
+                context = context,
+                isForeground = isLifecycleStarted,
+                mode = ServiceMode.PASSIVE_POCKET
+            )
+        } else {
+            MalamuteNavService.stop(context)
+        }
+        motionTracker.reset()
         navSessionMode = null
         stepPreviewRoute = null
         stepPreviewIndex = 0
@@ -831,6 +1107,7 @@ fun MalamuteApp(
         val intentOrigLat = pendingDebugIntent?.getDoubleExtra("origin_lat", Double.NaN) ?: Double.NaN
         val intentOrigLon = pendingDebugIntent?.getDoubleExtra("origin_lon", Double.NaN) ?: Double.NaN
         val hasIntentOrigin = !intentOrigLat.isNaN() && !intentOrigLon.isNaN()
+        hasOriginAnchorOverride = hasIntentOrigin
 
         val defaultAnchor = if (hasIntentOrigin) {
             GeoPoint(intentOrigLat, intentOrigLon)
@@ -904,10 +1181,11 @@ fun MalamuteApp(
                     activeTarget = target
                     if (autoStartNav) {
                         val orig = userOriginPoint ?: GeoPoint(loaded.manifest.centerLat, loaded.manifest.centerLon)
+                        val routeOrig = resolveUserOrigin(loaded, orig)
                         val computed = withContext(Dispatchers.Default) {
                             SkiRouter.route(
                                 loaded,
-                                RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                                routeOrig,
                                 target.destination,
                                 riderProfile,
                                 GraphOverlay()
@@ -928,10 +1206,11 @@ fun MalamuteApp(
                     )
                     activeTarget = target
                     val orig = userOriginPoint ?: GeoPoint(loaded.manifest.centerLat, loaded.manifest.centerLon)
+                    val routeOrig = resolveUserOrigin(loaded, orig)
                     val computed = withContext(Dispatchers.Default) {
                         SkiRouter.route(
                             loaded,
-                            RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                            routeOrig,
                             target.destination,
                             riderProfile,
                             GraphOverlay()
@@ -983,13 +1262,15 @@ fun MalamuteApp(
         val orig = userOriginPoint ?: GeoPoint(g.manifest.centerLat, g.manifest.centerLon)
         val target = activeTarget
         if (target == null) {
+            lastLoggedPreviewKey = null
             routeResult = RouteSearchResult(emptyList())
             val baseDest = g.baseDestination
             baseEtaSeconds = if (baseDest != null) {
+                val baseOrig = resolveUserOrigin(g, orig)
                 withContext(Dispatchers.Default) {
                     SkiRouter.route(
                         g,
-                        RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                        baseOrig,
                         baseDest.toRouteDestination(),
                         riderProfile,
                         graphOverlay
@@ -1001,14 +1282,46 @@ fun MalamuteApp(
             return@LaunchedEffect
         }
 
+        val routeOrig = resolveUserOrigin(g, orig)
         val computed = withContext(Dispatchers.Default) {
             SkiRouter.route(
                 g,
-                RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                routeOrig,
                 target.destination,
                 riderProfile,
                 graphOverlay
             )
+        }
+        val (origLat, origLon) = when (routeOrig) {
+            is RouteOrigin.SurfacePoint -> routeOrig.lat to routeOrig.lon
+            is RouteOrigin.MidLift -> (routeOrig.lat ?: orig.lat) to (routeOrig.lon ?: orig.lon)
+            is RouteOrigin.GraphNodeOrigin -> {
+                val node = g.nodeById(routeOrig.nodeId)
+                (node?.lat ?: orig.lat) to (node?.lon ?: orig.lon)
+            }
+        }
+        val originBucket10m = "${kotlin.math.round(origLat * 10000.0).toLong()},${kotlin.math.round(origLon * 10000.0).toLong()}"
+        val overlaySig = buildString {
+            append(graphOverlay.avoidedEntityIds.sorted().joinToString(","))
+            append("|")
+            append(graphOverlay.liveClosedEntityIds.sorted().joinToString(","))
+            append("|")
+            append(graphOverlay.liveHoldEntityIds.sorted().joinToString(","))
+        }
+        val previewKey = "${g.manifest.resort_id}|$originBucket10m|${target.destination}|$riderProfile|$overlaySig|${computed.failureReason.orEmpty()}"
+        if (previewKey != lastLoggedPreviewKey) {
+            lastLoggedPreviewKey = previewKey
+            withContext(Dispatchers.IO) {
+                diagnosticsLogger.logPreviewResult(
+                    resortId = g.manifest.resort_id,
+                    destinationLabel = target.title,
+                    result = computed,
+                    isBackgroundProbe = false,
+                    lat = origLat,
+                    lon = origLon
+                )
+            }
+            diagRefreshNonce++
         }
         routeResult = computed
         if (selectedRouteIndex >= computed.routes.size) {
@@ -1151,6 +1464,7 @@ fun MalamuteApp(
                     is RouteDestination.SurfacePoint -> dest.label
                     is RouteDestination.PoiTarget -> dest.poi.name
                     is RouteDestination.LogicalEntityTarget -> dest.label
+                    is RouteDestination.LiftLapTarget -> dest.label
                 }
                 val pinPt = if (dest === endDest) {
                     GeoPoint(last.lat, last.lon)
@@ -1331,11 +1645,12 @@ fun MalamuteApp(
         if (navSessionMode != NavSessionMode.STEP_PREVIEW) return
         val prevTradeOff = stepPreviewRoute?.tradeOff
         val orig = userOriginPoint ?: GeoPoint(g.manifest.centerLat, g.manifest.centerLon)
+        val routeOrig = resolveUserOrigin(g, orig)
         scope.launch {
             val computed = withContext(Dispatchers.Default) {
                 SkiRouter.route(
                     g,
-                    RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                    routeOrig,
                     target.destination,
                     riderProfile,
                     nextOverlay
@@ -1410,7 +1725,17 @@ fun MalamuteApp(
         val adapted = adapter.toFerrostarRoute(route, "step-preview", gradingSystem)
         adapter to adapted
     }
-    val stepPreviewSnapshot = remember(stepPreviewContext, stepPreviewIndex) {
+    val stepPreviewLapTarget = activeTarget?.destination as? RouteDestination.LiftLapTarget
+    val stepPreviewLapChainIds = remember(skiGraph, stepPreviewLapTarget) {
+        val g = skiGraph
+        if (g != null && stepPreviewLapTarget != null) {
+            VirtualEdgeSplitter.resolveLiftLapEndpoints(g, stepPreviewLapTarget.liftEntityId)?.chainEntityIds
+                ?: setOf(stepPreviewLapTarget.liftEntityId)
+        } else {
+            emptySet()
+        }
+    }
+    val stepPreviewSnapshot = remember(stepPreviewContext, stepPreviewIndex, stepPreviewLapTarget, stepPreviewLapChainIds) {
         val pair = stepPreviewContext ?: return@remember ActiveNavUiSnapshot()
         val (adapter, adapted) = pair
         val route = adapted.skiRoute
@@ -1428,6 +1753,11 @@ fun MalamuteApp(
         val remDurationS = steps.drop(safeIdx).sumOf { it.durationSeconds }
         val isArrive = curStep.kind == StepKind.ARRIVE
         val isLift = curStep.kind == StepKind.LIFT
+        val isLap = stepPreviewLapTarget != null
+        val onLappedChain = isLap && isLift && (
+            curStep.primaryEntityId in stepPreviewLapChainIds ||
+                curStep.logicalEntityIds.any { it in stepPreviewLapChainIds }
+            )
 
         ActiveNavUiSnapshot(
             isNavigating = !isArrive,
@@ -1449,7 +1779,11 @@ fun MalamuteApp(
             userGeoPoint = curStep.geometry.firstOrNull(),
             userBearingDeg = null,
             lastCue = null,
-            destinationLabel = route.destinationLabel
+            destinationLabel = route.destinationLabel,
+            isLapMode = isLap,
+            lapLiftName = stepPreviewLapTarget?.label ?: route.destinationLabel,
+            isOnLappedLiftChain = onLappedChain,
+            isQuietLineSwitchActive = false
         )
     }
 
@@ -1651,15 +1985,24 @@ fun MalamuteApp(
     BackHandler(enabled = isNavShellVisible && !showSearch && !showSettingsScreen) {
         when (navSessionMode) {
             NavSessionMode.STEP_PREVIEW -> exitStepPreview()
-            NavSessionMode.HIGH_FIDELITY_SIM -> endActiveNavigation(returnToRoutePreview = true)
+            NavSessionMode.HIGH_FIDELITY_SIM -> endActiveNavigation(returnToRoutePreview = true, endReason = "SIM_EXIT")
             NavSessionMode.LIVE -> {
                 if (navUiState.isComplete) {
-                    endActiveNavigation(returnToRoutePreview = false)
+                    endActiveNavigation(returnToRoutePreview = false, endReason = "ARRIVED")
                 } else {
-                    navHintMessage = "Hold 0.7s to end navigation"
+                    val isLap = activeTarget?.destination is RouteDestination.LiftLapTarget
+                    navHintMessage = if (isLap) "Hold 0.7s to end lap" else "Hold 0.7s to end navigation"
                 }
             }
             null -> Unit
+        }
+    }
+
+    val breadcrumbFeatures = remember(breadcrumbSnapshot, appSettings.showBreadcrumbs, breadcrumbAgeTick) {
+        if (appSettings.showBreadcrumbs && breadcrumbSnapshot.totalPointCount >= 2) {
+            breadcrumbTracker.toFeatureCollection(breadcrumbSnapshot)
+        } else {
+            null
         }
     }
 
@@ -1730,6 +2073,8 @@ fun MalamuteApp(
                 dimOffRouteTrails = appSettings.dimOffRouteTrails,
                 activeStepIndex = activeMapStepIndex,
                 unitSystem = riderProfile.unitSystem,
+                breadcrumbFeatures = breadcrumbFeatures,
+                showBreadcrumbs = appSettings.showBreadcrumbs,
                 gesturesLocked = isLockScreenMode,
                 onLockedGestureAttempt = {
                     navHintMessage = "Unlock phone to pan map"
@@ -2193,6 +2538,16 @@ fun MalamuteApp(
             ) {
                 val target = activeTarget ?: lastRouteTargetHolder.value
                 if (target != null) {
+                    val liftIdAndLabel = when (val d = target.destination) {
+                        is RouteDestination.LiftLapTarget -> d.liftEntityId to d.label
+                        is RouteDestination.LogicalEntityTarget -> if (target.badgeMeta == DestinationBadgeMeta.Lift) {
+                            d.logicalEntityId to d.label
+                        } else {
+                            null
+                        }
+                        else -> null
+                    }
+                    val isLapPreview = target.destination is RouteDestination.LiftLapTarget
                     RoutePreviewSheet(
                         destinationTitle = target.title,
                         destinationBadge = target.badgeMeta,
@@ -2203,6 +2558,20 @@ fun MalamuteApp(
                         isNight = isNight,
                         failureReason = routeResult.failureReason,
                         onSelectRoute = { selectedRouteIndex = it },
+                        isLapMode = isLapPreview,
+                        onLapModeChange = liftIdAndLabel?.let { (liftId, liftLabel) ->
+                            { wantLap ->
+                                if (wantLap != isLapPreview) {
+                                    val nextDest = if (wantLap) {
+                                        RouteDestination.LiftLapTarget(liftId, liftLabel)
+                                    } else {
+                                        RouteDestination.LogicalEntityTarget(liftId, liftLabel, preferTop = false)
+                                    }
+                                    activeTarget = target.copy(destination = nextDest)
+                                    selectedRouteIndex = 0
+                                }
+                            }
+                        },
                         onQueueWaitChange = { preset ->
                             updateRiderProfile(riderProfile.copy(queueWaitPreset = preset))
                         },
@@ -2374,6 +2743,7 @@ fun MalamuteApp(
                 val prevPreview = stepPreviewRoute ?: return
                 val prevOverlay = graphOverlay
                 val orig = userOriginPoint ?: GeoPoint(g.manifest.centerLat, g.manifest.centerLon)
+                val routeOrig = resolveUserOrigin(g, orig)
 
                 activeDetourJob?.cancel()
                 activeDetourJob = scope.launch {
@@ -2386,7 +2756,7 @@ fun MalamuteApp(
                             }
                             val computed = SkiRouter.route(
                                 g,
-                                RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                                routeOrig,
                                 target.destination,
                                 riderProfile,
                                 testOverlay
@@ -2564,11 +2934,12 @@ fun MalamuteApp(
                                 val target = activeTarget
                                 if (g != null && target != null) {
                                     val orig = userOriginPoint ?: GeoPoint(g.manifest.centerLat, g.manifest.centerLon)
+                                    val routeOrig = resolveUserOrigin(g, orig)
                                     scope.launch {
                                         val computed = withContext(Dispatchers.Default) {
                                             SkiRouter.route(
                                                 g,
-                                                RouteOrigin.SurfacePoint(orig.lat, orig.lon),
+                                                routeOrig,
                                                 target.destination,
                                                 riderProfile,
                                                 undo.previousOverlay
@@ -2606,7 +2977,10 @@ fun MalamuteApp(
                         }
                     },
                     onEndNavigation = {
-                        endActiveNavigation(returnToRoutePreview = false)
+                        endActiveNavigation(
+                            returnToRoutePreview = false,
+                            endReason = if (navUiState.isComplete) "ARRIVED" else "USER_HOLD_END"
+                        )
                     },
                     isLockScreenMode = isLockScreenMode,
                     navSessionMode = displayNavMode,
@@ -2839,10 +3213,40 @@ fun MalamuteApp(
                     downloadQueueState = downloadQueueState,
                     importError = packImportError,
                     onSettingsChange = { updated ->
-                        appSettings = updated
-                        prefsStore.save(updated)
-                        if (!updated.watchTurnAlertsEnabled) {
+                        val normalized = if (!updated.showBreadcrumbs && updated.pocketTrackingEnabled) {
+                            updated.copy(pocketTrackingEnabled = false)
+                        } else {
+                            updated
+                        }
+                        val turnedOnBreadcrumbs = normalized.showBreadcrumbs && !appSettings.showBreadcrumbs
+                        val turnedOnPocket = normalized.pocketTrackingEnabled && !appSettings.pocketTrackingEnabled
+                        appSettings = normalized
+                        prefsStore.save(normalized)
+                        if (!normalized.watchTurnAlertsEnabled) {
                             garminNotificationManager.cancelActiveTurnNotification()
+                        }
+                        if (turnedOnBreadcrumbs || turnedOnPocket) {
+                            val hasLocation = HardwareLocationDataSource.hasLocationPermission(context)
+                            val needNotif = turnedOnPocket &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !GarminNotificationManager.hasPostNotificationsPermission(context)
+                            if (!hasLocation || needNotif) {
+                                if (!hasLocation && turnedOnPocket) {
+                                    pendingPocketPermissionPrompt = true
+                                }
+                                val missing = buildList {
+                                    if (!hasLocation) {
+                                        add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                    }
+                                    if (needNotif) {
+                                        add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }.toTypedArray()
+                                if (missing.isNotEmpty()) {
+                                    navPermissionLauncher.launch(missing)
+                                }
+                            }
                         }
                     },
                     onRiderProfileChange = { updated -> updateRiderProfile(updated) },
@@ -2866,7 +3270,52 @@ fun MalamuteApp(
                         gpxReplayError = null
                         gpxReplayLauncher.launch(arrayOf("*/*"))
                     },
-                    backHandlerEnabled = showSettingsScreen
+                    backHandlerEnabled = showSettingsScreen,
+                    hasBreadcrumbsToday = breadcrumbSnapshot.totalPointCount > 0,
+                    onClearBreadcrumbsClick = {
+                        scope.launch {
+                            val resortId = skiGraph?.manifest?.resort_id
+                            if (!resortId.isNullOrBlank()) {
+                                withContext(Dispatchers.IO) {
+                                    breadcrumbTracker.clearToday(resortId)
+                                }
+                            }
+                        }
+                    },
+                    navDiagSummary = navDiagSummary,
+                    navDiagRecentFailures = navDiagRecentFailures,
+                    onShareDiagnosticsClick = {
+                        scope.launch {
+                            val exported = withContext(Dispatchers.IO) {
+                                diagnosticsLogger.exportLogToCache(context.cacheDir)
+                            }
+                            runCatching {
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    exported
+                                )
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, "Malamute Routing Diagnostics (.jsonl)")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                val chooser = Intent.createChooser(sendIntent, "Share Routing Diagnostics").apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(chooser)
+                            }
+                        }
+                    },
+                    onClearDiagnosticsClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                diagnosticsLogger.clear()
+                            }
+                            diagRefreshNonce++
+                        }
+                    }
                 )
             }
 
@@ -3490,7 +3939,157 @@ internal fun SelectedFeatureCard(
                 }
             }
 
-            if (entityId != null) {
+            if (entityId != null && tapTarget is MapTapTarget.Edge && tapTarget.isLift) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                ) {
+                    val useCompactWeights = fontScale >= 1.2f && maxWidth < 340.dp
+                    val routeWeight = if (useCompactWeights) 1.18f else 1f
+                    val lapWeight = if (useCompactWeights) 0.82f else 1f
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (isAvoided) {
+                                    onAllow(entityId)
+                                }
+                                onRoute(dest)
+                            },
+                            modifier = Modifier
+                                .weight(routeWeight)
+                                .defaultMinSize(minHeight = 48.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Route,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isAvoided || isLiveHold) "Route anyway" else "Route to Lift",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (isAvoided) {
+                                    onAllow(entityId)
+                                }
+                                onRoute(
+                                    dest.copy(
+                                        destination = RouteDestination.LiftLapTarget(
+                                            liftEntityId = tapTarget.logicalEntityId,
+                                            label = title
+                                        )
+                                    )
+                                )
+                            },
+                            enabled = !isLiveClosed,
+                            modifier = Modifier
+                                .weight(lapWeight)
+                                .defaultMinSize(minHeight = 48.dp),
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                width = if (!isLiveClosed) 1.5.dp else 1.dp,
+                                color = if (!isLiveClosed) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                }
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Loop,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Lap Lift",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (isAvoided) {
+                            onAllow(entityId)
+                        } else {
+                            onAvoid(entityId, title, difficulty, isLift)
+                        }
+                    },
+                    enabled = !isLiveClosed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .defaultMinSize(minHeight = 48.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = if (isNight) MalamuteColors.NightOutline else MalamuteColors.SlateOutline
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isLiveClosed -> Icons.Default.Block
+                            isAvoided -> Icons.Default.Replay
+                            else -> Icons.AutoMirrored.Filled.AltRoute
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            isLiveClosed -> "Closed by resort"
+                            isAvoided -> "Stop avoiding"
+                            else -> "Avoid"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else if (entityId != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4329,4 +4928,26 @@ private fun applySystemBarsAppearance(
         isAppearanceLightNavigationBars = !darkNavigationBar
     }
     view.requestApplyInsets()
+}
+
+internal fun shouldCollectLocationUpdates(
+    isLifecycleStarted: Boolean,
+    showBreadcrumbs: Boolean,
+    isActiveLiveOrSim: Boolean,
+    pocketTrackingEnabled: Boolean
+): Boolean = isLifecycleStarted ||
+    (showBreadcrumbs && (isActiveLiveOrSim || pocketTrackingEnabled))
+
+internal fun resolveResumeServiceReconciliationMode(
+    isActiveLiveOrSim: Boolean,
+    showBreadcrumbs: Boolean,
+    pocketTrackingEnabled: Boolean,
+    isServiceRunning: Boolean
+): ServiceMode? {
+    if (isServiceRunning) return null
+    return when {
+        isActiveLiveOrSim -> ServiceMode.ACTIVE_NAVIGATION
+        showBreadcrumbs && pocketTrackingEnabled -> ServiceMode.PASSIVE_POCKET
+        else -> null
+    }
 }

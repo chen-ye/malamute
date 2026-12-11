@@ -21,9 +21,9 @@ Voice-first turn-by-turn navigation for:
 
 ## Features
 
-- **Offline Maps & Resort Packs:** Self-contained `.skipack` packs store ski runs (including gladed tree corridors, mogul zones, and night-lit slopes), lifts, bowls, elevation contours, hillshade, 16-category Alpine Signpost POIs, and routing graphs on your phone so maps, pin elevation/slope/aspect readouts, and routing work without cellular service. Switch between Daylight, Storm Night, and optional online Aerial imagery, with optional out-of-resort roads, towns, lakes, and relief.
-- **Route Planning & Personal Detours:** Compare **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats* for snowboarders) routes matched to your **Max Difficulty** cap, **Skier** or **Snowboarder** preset, **Avoid Flats**, **Avoid T-Bars**, **Avoid Moguls**, and **Avoid Glades** rules, plus assumed lift wait estimates (`Quiet 2m`, `Normal 5m`, `Busy 12m`) when a route uses lifts. Mark any run or lift to **Avoid** (`DETOUR` during navigation) with a 5-second **UNDO**, rendered separately from official resort closures.
-- **Turn-by-Turn Navigation & Step Preview:** Spoken turn, lift-boarding, and summit-unload cues with optional Bluetooth headset repeat/mute controls, **Step Preview** (plus **High-Fidelity Sim** and `.gpx` replay) to inspect turns before starting, large corner buttons for gloves, optional lock-screen mode (with map pan locked), **Chairlift Quiet Mode**, and smartwatch-friendly notifications.
+- **Offline Maps & Resort Packs:** Self-contained `.skipack` packs store ski runs (including gladed tree corridors, mogul zones, and night-lit slopes), lifts, bowls, elevation contours, hillshade, 16-category Alpine Signpost POIs, and routing graphs on your phone so maps, pin elevation/slope/aspect readouts, daily Alpine Glacier Teal **Location Breadcrumbs** (`BreadcrumbTeal`), and routing work without cellular service. Switch between Daylight, Storm Night, and optional online Aerial imagery, with optional out-of-resort roads, towns, lakes, and relief.
+- **Route Planning, Guided Lift Loops & Personal Detours:** Compare **Fastest**, **Easier**, and **Fewest Lifts** (*No Flats* for snowboarders) routes matched to your **Max Difficulty** cap, **Skier** or **Snowboarder** preset, **Avoid Flats**, **Avoid T-Bars**, **Avoid Moguls**, and **Avoid Glades** rules, plus assumed lift wait estimates (`Quiet 2m`, `Normal 5m`, `Busy 12m`) when a route uses lifts. Tap **Lap Lift** on any lift card (or toggle **Lap Lift** in Route Preview) for **Guided Lift Loop** guidance—continuing seamlessly across base rollovers and silently updating downhill lines inside the same lift pod via **Quiet Line Switch**. Mark any run or lift to **Avoid** (`DETOUR` during navigation) with a 5-second **UNDO**, rendered separately from official resort closures.
+- **Turn-by-Turn Navigation, Step Preview & Pocket Mode:** Spoken turn, lift-boarding, and summit-unload cues driven by `GPS_PROVIDER` + `LocationJumpGuard` + `RiderMotionTracker` lift-vector matching, optional Bluetooth headset repeat/mute controls, **Step Preview** (plus **High-Fidelity Sim** and `.gpx` replay) to inspect turns before starting, large corner buttons for gloves, optional lock-screen mode (with map pan locked), **Chairlift Quiet Mode**, optional **Track Location in Pocket** foreground breadcrumb recording (with a notification shade **Stop** action), and smartwatch-friendly notifications.
 
 ---
 
@@ -75,7 +75,7 @@ Low-glare **NIGHT** map theme for flat light and night skiing with a **THEN** ne
   <img src="docs/screenshots/settings-watch.png" width="250" alt="Settings screen showing Watch Turn Alerts bezel preview, On-Mountain Controls, and Rider and Routing section" />
 </p>
 
-**Settings** covering **Notifications & Watch** (live alert preview and **Show Difficulty Symbols** toggle), **On-Mountain Controls**, **Rider & Routing**, **Maps & Resort Packs**, and **Preview & Desk Testing**.
+**Settings** covering **Notifications & Watch** (live alert preview and **Show Difficulty Symbols** toggle), **On-Mountain Controls**, **Rider & Routing**, **Maps & Resort Packs** (including **Location Breadcrumbs**, **Clear Today's Breadcrumbs**, and opt-in **Track Location in Pocket**), and **Preview & Desk Testing** (including local **Routing Diagnostics** inspection and `.jsonl` export).
 
 ---
 
@@ -139,16 +139,16 @@ See [Architecture & Pack Compiler](./docs/architecture.md) to compile `.skipack`
 
 ## Offline behavior & permissions
 
-- **No accounts or tracking:** Malamute requires no login, collects no telemetry, and does not track fitness or vertical-feet history.
+- **No accounts or cloud tracking:** Malamute requires no login, collects zero remote telemetry or analytics, and does not track fitness, vertical-feet, or max-speed history. Daily **Location Breadcrumbs** (auto-pruned at `04:00` local rollover) and bounded local **Routing Diagnostics** (`NavDiagnosticsLogger`, `512 KB` `2 x 256 KB` `.jsonl` ring buffer under **Settings → Preview & Desk Testing**) stay strictly on-device unless you explicitly tap **Share Log (.jsonl)**.
 - **Offline on-mountain core:** Trail/lift maps, contours, hillshade, search, routing, personal detours, spoken voice prompts, and smartwatch turn notifications run on-device from `.skipack` files.
 - **Optional online layers & catalog sync:**
   - **Catalog sync:** Downloads `manifest.json` and `.skipack` files over HTTPS (with SHA-256 verification) only when you tap **Sync catalog** or update a pack.
   - **Out-of-Resort World Map:** Toggleable under **Settings → Maps & Resort Packs** (on by default); loads roads, lakes, towns, and terrain relief outside resort packs when online.
   - **Aerial View (`AERIAL`):** Selected via the map lighting rail (`DAY` → `AERIAL` → `NIGHT`); loads Esri World Imagery beneath offline ski layers and falls back to cached tiles offline.
 - **Android permissions:**
-  - **Location (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`):** Used during live navigation to snap your position to trails/lifts and trigger turn and unload cues.
-  - **Foreground Service (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`):** Keeps navigation and voice/watch cues running with the screen off or phone in a pocket.
-  - **Notifications (`POST_NOTIFICATIONS`):** Required on Android 13+ for the ongoing navigation notification (with **Repeat** and **Mute** actions) and smartwatch turn alerts.
+  - **Location (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`):** Prompted once on first launch for Explore map positioning and foreground **Location Breadcrumbs** (plus when starting **Live** navigation or enabling **Location Breadcrumbs** / **Track Location in Pocket** in Settings if not yet granted). Uses `GPS_PROVIDER` primary with `FUSED_PROVIDER` fallback after 8 s, jump-guarded and bounded to the active resort.
+  - **Foreground Service (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`):** Keeps active navigation voice/watch cues—and opt-in **Track Location in Pocket** passive breadcrumbs (with a silent notification shade **Stop** action)—running with the screen off or phone in a pocket.
+  - **Notifications (`POST_NOTIFICATIONS`):** Required on Android 13+ for the ongoing navigation/pocket-tracking notification (with **Repeat**/**Mute** during navigation or **Stop** in Pocket Mode) and smartwatch turn alerts.
   - **Network (`INTERNET`, `ACCESS_NETWORK_STATE`):** Used only for catalog pack downloads, **Out-of-Resort World Map**, and **Aerial** imagery.
   - **Bluetooth audio:** Voice cues play over Android's navigation audio stream without extra Bluetooth permissions; headset media buttons stay available for music unless **Bluetooth Media Button** is enabled in **Settings**.
 

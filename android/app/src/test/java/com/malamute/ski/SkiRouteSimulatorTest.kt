@@ -529,4 +529,148 @@ class SkiRouteSimulatorTest {
             simScope.cancel()
         }
     }
+
+    @Test
+    fun lapRolloverRestartsSimulationAtStepZeroInsteadOfStallingAtLapEnd(): Unit = runBlocking {
+        withTimeout(10_000L) {
+            fun makeLoopStep(
+                stepId: String,
+                kind: StepKind,
+                coords: List<GeoPoint>,
+                distM: Double
+            ): SkiRouteStep = SkiRouteStep(
+                stepId = stepId,
+                kind = kind,
+                logicalEntityIds = listOf(if (kind == StepKind.LIFT) "lift:loop" else "piste:$stepId"),
+                primaryEntityId = if (kind == StepKind.LIFT) "lift:loop" else "piste:$stepId",
+                name = if (kind == StepKind.LIFT) "Summit Six" else "Blue Express",
+                pisteRef = "",
+                difficulty = if (kind == StepKind.LIFT) RawDifficulty.LIFT else RawDifficulty.BLUE,
+                distanceMeters = distM,
+                durationSeconds = distM / 5.0,
+                eleDeltaMeters = if (kind == StepKind.LIFT) 200.0 else -200.0,
+                geometry = coords,
+                annotationsPerVertex = List(coords.size) { stepId },
+                maneuver = SkiManeuver(
+                    type = if (kind == StepKind.LIFT) SkiManeuverType.UNLOAD_LIFT else SkiManeuverType.ARRIVE,
+                    modifier = SkiManeuverModifier.RIGHT,
+                    turnAngleDeg = 90.0,
+                    bearingBeforeDeg = 0.0,
+                    bearingAfterDeg = 180.0,
+                    nextTitle = "Blue Express",
+                    nextDifficulty = RawDifficulty.BLUE,
+                    nextIsLift = false
+                )
+            )
+
+            val pBase = GeoPoint(37.6400, -119.0350)
+            val pSummit = GeoPoint(37.6410, -119.0350) // ~111m north
+            val pMidRun = GeoPoint(37.6405, -119.0342) // ~85m east of midpoint
+
+            fun buildLapRoute(tag: String): SkiRoute = SkiRoute(
+                tradeOff = RouteTradeOff.FASTEST,
+                destinationLabel = "Summit Six",
+                steps = listOf(
+                    makeLoopStep("$tag-lift", StepKind.LIFT, listOf(pBase, pSummit), 111.0),
+                    makeLoopStep("$tag-run", StepKind.RUN, listOf(pSummit, pMidRun, pBase), 180.0),
+                    makeLoopStep("$tag-arr", StepKind.ARRIVE, listOf(pBase), 0.0)
+                ),
+                geometry = listOf(pBase, pSummit, pMidRun, pBase),
+                canonicalEntitySignature = listOf("lift:loop", "piste:$tag-run"),
+                totalDurationSeconds = 58.0,
+                totalDistanceMeters = 291.0,
+                verticalDropMeters = 200.0,
+                liftCount = 1,
+                maxDifficulty = DifficultyTier.BLUE,
+                rawMaxDifficulty = RawDifficulty.BLUE,
+                legRibbons = emptyList(),
+                edgeIdsUsed = listOf(1L, 2L)
+            )
+
+            val lap1 = buildLapRoute("lap1")
+            val lap2 = buildLapRoute("lap2")
+            val fullLap2 = SkiRouteSimulator.buildTrackPointsWithStepIndices(lap2, startTimeMs = 1_735_000_000_000L)
+            assertTrue(fullLap2.points.size >= 15)
+
+            // 1. Even with currentPosition near pBase (end of Lap 1 / start & end of Lap 2),
+            //    sliceTrackFromPositionWithStepIndices must start at index 0 (not full.lastIndex - 2)!
+            val nearEndPos = GeoPoint(fullLap2.points[fullLap2.points.lastIndex - 2].lat, fullLap2.points[fullLap2.points.lastIndex - 2].lon)
+            val slicedLap2 = SkiRouteSimulator.sliceTrackFromPositionWithStepIndices(
+                newRoute = lap2,
+                currentPosition = nearEndPos,
+                startTimeMs = 1_735_000_060_000L
+            )
+            assertTrue(
+                "Sliced Lap 2 must retain full lap points (>= ${fullLap2.points.size}), got ${slicedLap2.points.size}",
+                slicedLap2.points.size >= fullLap2.points.size
+            )
+
+            // 2. SkiRouteSimulationController onActiveRouteUpdated on lap rollover restarts at Lap 2 Step 0 (full track)
+            val simScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val locProvider = SkiLocationProvider(upstream = null, scope = simScope)
+            val controller = SkiRouteSimulationController(locProvider, simScope)
+            val emitted = mutableListOf<android.location.Location>()
+            val collectorJob = simScope.launch {
+                locProvider.rawLocationUpdates.collect { loc ->
+                    synchronized(emitted) { emitted += loc }
+                }
+            }
+            delay(30L)
+
+            controller.setSpeedMultiplier(40.0)
+            controller.startRouteSimulation(lap1, "uuid-lap-1", lapRolloverCount = 0)
+            while (controller.isSimulating.value) {
+                delay(15L)
+            }
+            val lap1Count = synchronized(emitted) { emitted.size }
+            assertTrue(lap1Count >= 15)
+
+            // Simulate lap rollover during active sim: pause lap1 cleanly, roll over to lap2, and verify full Lap 2 track & emissions
+            synchronized(emitted) { emitted.clear() }
+            controller.setSpeedMultiplier(25.0)
+            controller.startRouteSimulation(lap1, "uuid-lap-1b", startStepIndex = 1, lapRolloverCount = 0)
+            while (synchronized(emitted) { emitted.isEmpty() }) {
+                delay(10L)
+            }
+            assertTrue(controller.togglePause())
+            delay(50L)
+            synchronized(emitted) { emitted.clear() }
+
+            controller.onActiveRouteUpdated(lap2, "uuid-lap-2", lapRolloverCount = 1)
+            val rolledTrack = controller.currentSimulatedTrack
+            assertNotNull(rolledTrack)
+            assertEquals(
+                "Lap 2 rollover track must keep all ${fullLap2.points.size} points from Step 0",
+                fullLap2.points.size,
+                rolledTrack!!.points.size
+            )
+            assertTrue(
+                "Lap 2 rollover track must start at lift base $pBase",
+                GeoMath.haversineMeters(pBase.lat, pBase.lon, rolledTrack.points.first().lat, rolledTrack.points.first().lon) <= 1.0
+            )
+            assertEquals(0, rolledTrack.stepStartPointIndices["lap2-lift"])
+
+            while (synchronized(emitted) { emitted.isEmpty() }) {
+                delay(10L)
+            }
+            delay(30L)
+            synchronized(emitted) { emitted.clear() }
+            assertFalse(controller.togglePause())
+            while (controller.isSimulating.value) {
+                delay(15L)
+            }
+            delay(50L)
+            val lap2Count = synchronized(emitted) { emitted.size }
+            assertEquals(
+                "Lap 2 rollover simulation must emit all ${fullLap2.points.size} points from Step 0 (not stall at ARRIVE)",
+                fullLap2.points.size,
+                lap2Count
+            )
+
+            controller.stop()
+            collectorJob.cancel()
+            locProvider.close()
+            simScope.cancel()
+        }
+    }
 }

@@ -828,4 +828,49 @@ class SkiCueSchedulerTest {
         assertNotNull(repLiftNoMins)
         assertEquals("Unload left onto Meadowlark.", repLiftNoMins!!.spokenText)
     }
+
+    @Test
+    fun liftUnloadMatchesActionDifficultyFallbackWhenNextStepIsUnnamedWalk() {
+        val scheduler = SkiCueScheduler(gradingSystem = GradingSystem.NA, unitSystem = UnitSystem.METRIC)
+        scheduler.onLocationSample(SkiLocationSample(37.63, -119.03, speedMps = 4.0f, timeMs = 1000L))
+
+        val liftStep = makeStepMeta(
+            stepId = "lift-walk-next",
+            kind = StepKind.LIFT,
+            name = "Stump Alley Express",
+            distanceM = 900.0,
+            maneuverType = SkiManeuverType.UNLOAD_LIFT,
+            modifier = SkiManeuverModifier.RIGHT,
+            nextTitle = "Connector",
+            nextDiff = RawDifficulty.WALK,
+            lookahead = LookaheadTarget("Roger's Ridge", RawDifficulty.BLACK, targetIsLift = false, stepsAhead = 2, distanceMeters = 55.0)
+        )
+        val walkStep = makeStepMeta(
+            stepId = "walk-55m",
+            kind = StepKind.WALK,
+            name = "Connector",
+            difficulty = RawDifficulty.WALK,
+            distanceM = 55.0
+        )
+        val ridgeStep = makeStepMeta(
+            stepId = "ridge",
+            kind = StepKind.RUN,
+            name = "Roger's Ridge",
+            difficulty = RawDifficulty.BLACK,
+            distanceM = 400.0
+        )
+
+        val unload = scheduler.onNavigationTick(
+            routeUuid = "r-walk",
+            remainingSteps = listOf(liftStep, walkStep, ridgeStep),
+            distanceToNextManeuverM = 115.0,
+            isOffRoute = false,
+            timestampMs = 2000L
+        )
+        assertNotNull(unload)
+        assertEquals(CueType.LIFT_UNLOAD, unload!!.type)
+        assertEquals(RawDifficulty.BLACK, unload.targetDifficulty)
+        assertEquals("Roger's Ridge", unload.targetName)
+        assertEquals("Roger's Ridge (Black) · Summit ahead", unload.garminBody)
+    }
 }
